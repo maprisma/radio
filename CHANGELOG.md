@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 — 2026-12-01
+
+- Added native bar icon (`bar/`): SNI tray (`maprisma-radio-tray`) for Hyprland / Maprisma Shell and KDE Plasma plus COSMIC panel applet (`maprisma-radio-applet`).
+- Symbolic globe icons (`-symbolic` and accent `-active-symbolic`) with 8-language tooltips and tray menu (`Open Maprisma Radio`, `Settings…`, `Quit tray`).
+
 ## 0.1.0 — 2026-12-01
 
 - Interactive 3D Earth globe (`Erdkugel`) powered by a custom GLSL raycast sphere shader (`shaders/earth.frag`) and runtime-tinted Natural Earth 50m coastline + country border texture.

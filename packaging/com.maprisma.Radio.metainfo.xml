@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.1.1" date="2026-12-01">
+      <description>
+        <p>Added native bar icon support (SNI tray for Hyprland/KDE Plasma and COSMIC panel applet) with 8-language menu and live window-active accent indicator.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-01">
       <description>
         <p>Initial release with interactive 3D Earth globe, Radio Browser directory, category filters, searchable reorderable favorites, live mpv streaming with ICY metadata, Maprisma desktop theming/glass support, and 8 interface languages.</p>
