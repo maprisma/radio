@@ -12,4 +12,11 @@
     <p>Explore and stream tens of thousands of international radio stations across an interactive 3D Earth globe. Filter by genre, search by station, country, or tag, and keep your favorite stations in a searchable, reorderable list.</p>
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
+  <releases>
+    <release version="0.1.0" date="2026-12-01">
+      <description>
+        <p>Initial release with interactive 3D Earth globe, Radio Browser directory, category filters, searchable reorderable favorites, live mpv streaming with ICY metadata, Maprisma desktop theming/glass support, and 8 interface languages.</p>
+      </description>
+    </release>
+  </releases>
 </component>

@@ -1,16 +1,18 @@
 #!/bin/bash
 # Build and install Maprisma Radio for the current user (no sudo):
 #   tools/install-local [--no-build]
+#   tools/install-local --stage <dir>    build into <dir> only (used by tools/build-release.py)
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 lib="$HOME/.local/lib/maprisma-radio"
 bin="$HOME/.local/bin"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
-build=1
+build=1 stage=""
 case "${1:-}" in
   --no-build) build=0 ;;
+  --stage) [[ $# -ge 2 && -n $2 ]] || { echo "--stage needs a folder" >&2; exit 2; }; stage=$2 ;;
   "") ;;
-  *) echo "usage: tools/install-local [--no-build]" >&2; exit 2 ;;
+  *) echo "usage: tools/install-local [--no-build | --stage <dir>]" >&2; exit 2 ;;
 esac
 export PATH="${FLUTTER:-/mnt/Data/flutter/bin}:$PATH"
 bundle="$root/flutter_app/build/linux/x64/release/bundle"
@@ -31,6 +33,16 @@ fi
 for f in maprisma-radio lib/libapp.so data/flutter_assets/version.json; do
   [[ -e $bundle/$f ]] || { echo "missing in the build: $f" >&2; exit 1; }
 done
+
+if [[ -n $stage ]]; then
+  if [[ -e $stage ]] && [[ -n $(ls -A "$stage") ]]; then echo "$stage is not empty" >&2; exit 1; fi
+  mkdir -p "$stage/bundle" "$stage/packaging"
+  cp -a "$bundle/." "$stage/bundle/"
+  install -m644 "$root/packaging/"*.desktop "$root/packaging/"*.svg "$stage/packaging/"
+  [[ -f $root/packaging/com.maprisma.Radio.metainfo.xml ]] && install -m644 "$root/packaging/com.maprisma.Radio.metainfo.xml" "$stage/packaging/"
+  echo "Staged Maprisma Radio in $stage"
+  exit 0
+fi
 
 for pid in $(pgrep -u "$(id -u)" -x maprisma-radio 2>/dev/null || true); do
   exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
