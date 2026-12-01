@@ -1,6 +1,7 @@
 #include "my_application.h"
 
 #include "desktop_session.h"
+#include "mpris.h"
 
 #include <flutter_linux/flutter_linux.h>
 #include <glib/gstdio.h>
@@ -20,6 +21,7 @@ struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
   FlMethodChannel* window_channel;
+  MprisBridge* mpris;
   gboolean busy;
   gboolean guard;
   gboolean closing;
@@ -314,6 +316,8 @@ static void my_application_activate(GApplication* application) {
       FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(self->window_channel, window_call_cb, self,
                                             nullptr);
+  self->mpris = mpris_bridge_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)), application);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -440,6 +444,7 @@ static void my_application_shutdown(GApplication* application) {
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+  g_clear_pointer(&self->mpris, mpris_bridge_free);
   g_clear_object(&self->window_channel);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }

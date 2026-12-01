@@ -12,12 +12,14 @@ class RadioSettingsPage extends StatelessWidget {
     required this.model,
     required this.onSetting,
     required this.onBack,
+    this.onSyncEarthRadioMap,
   });
 
   final Map<String, dynamic> settings;
   final RadioModel model;
   final void Function(String key, Object? value) onSetting;
   final VoidCallback onBack;
+  final VoidCallback? onSyncEarthRadioMap;
 
   @override
   Widget build(BuildContext context) {
@@ -29,6 +31,7 @@ class RadioSettingsPage extends StatelessWidget {
     final mapSkin = settings['map_skin'] as String? ?? 'auto';
     final showBorders = settings['show_borders'] != false;
     final autoRotate = settings['auto_rotate'] != false;
+    final dayNight = settings['day_night'] != false;
     final f12 = settings['screenshot_key'] != false;
 
     final sourceText = switch (model.catalogSource) {
@@ -131,6 +134,14 @@ class RadioSettingsPage extends StatelessWidget {
                     value: autoRotate,
                     onChanged: (v) => onSetting('auto_rotate', v),
                   ),
+                  SettingsToggle(
+                    title: tr('Live Day/Night terminator'),
+                    description: tr(
+                      'Shade the 3D Earth Atlas using the real-time UTC sun position',
+                    ),
+                    value: dayNight,
+                    onChanged: (v) => onSetting('day_night', v),
+                  ),
                   SettingsRow(
                     title: tr('Station directory'),
                     description: trf('{0} stations loaded · {1}', [
@@ -151,6 +162,18 @@ class RadioSettingsPage extends StatelessWidget {
                       label: Text(tr('Refresh now')),
                     ),
                   ),
+                  if (onSyncEarthRadioMap != null)
+                    SettingsRow(
+                      title: tr('Shared Favorites'),
+                      description: tr(
+                        'Import saved favorites from Earth Radio Map without duplicating existing entries',
+                      ),
+                      trailing: OutlinedButton.icon(
+                        onPressed: onSyncEarthRadioMap,
+                        icon: const Icon(Icons.sync_rounded, size: 17),
+                        label: Text(tr('Import from Earth Radio Map')),
+                      ),
+                    ),
                 ],
               ),
               Padding(

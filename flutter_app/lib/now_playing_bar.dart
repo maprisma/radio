@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
@@ -5,6 +7,93 @@ import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'radio_model.dart';
 import 'station_badge.dart';
 import 'theme.dart';
+
+/// Compact 5-bar animated live audio meter shown next to the station name while playing.
+class _LiveEqualizer extends StatefulWidget {
+  const _LiveEqualizer({required this.color, required this.playing});
+
+  final Color color;
+  final bool playing;
+
+  @override
+  State<_LiveEqualizer> createState() => _LiveEqualizerState();
+}
+
+class _LiveEqualizerState extends State<_LiveEqualizer>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.playing) _ctrl.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LiveEqualizer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.playing && !_ctrl.isAnimating) {
+      _ctrl.repeat();
+    } else if (!widget.playing && _ctrl.isAnimating) {
+      _ctrl.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.playing) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        builder: (_, _) => CustomPaint(
+          size: const Size(18, 12),
+          painter: _EqPainter(phase: _ctrl.value * 2 * math.pi, color: widget.color),
+        ),
+      ),
+    );
+  }
+}
+
+class _EqPainter extends CustomPainter {
+  const _EqPainter({required this.phase, required this.color});
+  final double phase;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const bars = 5;
+    const gap = 1.5;
+    final barW = (size.width - gap * (bars - 1)) / bars;
+    final paint = Paint()..color = color;
+    const freqs = [1.0, 2.0, 1.0, 2.0, 1.0];
+    const offsets = [0.0, 1.2, 2.4, 0.7, 1.9];
+    for (var i = 0; i < bars; i++) {
+      final v = 0.28 + 0.72 * math.sin(phase * freqs[i] + offsets[i]).abs();
+      final bh = math.max(2.0, size.height * v);
+      final x = i * (barW + gap);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, size.height - bh, barW, bh),
+          const Radius.circular(1),
+        ),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_EqPainter old) => old.phase != phase || old.color != color;
+}
 
 /// Responsive floating bottom Now Playing bar with live ICY stream title copy, quality pill,
 /// favorite star toggle, Prev/Next surfing, Play/Pause/Retry + Stop transport buttons, and scroll volume.
@@ -20,6 +109,8 @@ class NowPlayingBar extends StatelessWidget {
     this.onRetry,
     this.onCopyTrack,
     this.onToggleFavorite,
+    this.onToggleScan,
+    this.onSetSleepTimer,
   });
 
   final RadioModel model;
@@ -29,6 +120,8 @@ class NowPlayingBar extends StatelessWidget {
   final VoidCallback? onRetry;
   final VoidCallback? onCopyTrack;
   final void Function(RadioStation station)? onToggleFavorite;
+  final VoidCallback? onToggleScan;
+  final void Function(int minutes)? onSetSleepTimer;
 
   @override
   Widget build(BuildContext context) {
@@ -133,6 +226,10 @@ class NowPlayingBar extends StatelessWidget {
                       shape: BoxShape.circle,
                       color: statusColor,
                     ),
+                  ),
+                  _LiveEqualizer(
+                    color: marks.running,
+                    playing: snap.status == PlaybackStatus.playing,
                   ),
                   Flexible(
                     child: Tooltip(
@@ -345,6 +442,74 @@ class NowPlayingBar extends StatelessWidget {
                     : scheme.onSurfaceVariant.withValues(alpha: 0.38),
               ),
             ),
+            if (onToggleScan != null)
+              Tooltip(
+                message: tr('Auto-scan stations every 12s (X)'),
+                child: model.scanActive
+                    ? TextButton(
+                        key: const ValueKey('scan-button'),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          backgroundColor: scheme.primary.withValues(alpha: 0.16),
+                        ),
+                        onPressed: onToggleScan,
+                        child: Text(
+                          '${tr('Scan')} · ${model.scanSecondsLeft}s',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      )
+                    : IconButton(
+                        key: const ValueKey('scan-button'),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onToggleScan,
+                        icon: Icon(
+                          Icons.radar_rounded,
+                          size: 19,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+              ),
+            if (onSetSleepTimer != null)
+              PopupMenuButton<int>(
+                key: const ValueKey('sleep-timer-button'),
+                tooltip: tr('Sleep timer (T)'),
+                onSelected: onSetSleepTimer,
+                itemBuilder: (_) => [
+                  PopupMenuItem(value: 0, child: Text(tr('Off'))),
+                  for (final m in const [15, 30, 60, 90])
+                    PopupMenuItem(value: m, child: Text(trf('{0} min', [m]))),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.bedtime_outlined,
+                        size: 18,
+                        color: model.sleepSecondsLeft > 0
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
+                      ),
+                      if (model.sleepSecondsLeft > 0) ...[
+                        const SizedBox(width: 3),
+                        Text(
+                          '${model.sleepSecondsLeft ~/ 60}:${(model.sleepSecondsLeft % 60).toString().padLeft(2, '0')}',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontFamily: monoFont(context),
+                            fontWeight: FontWeight.w700,
+                            color: scheme.primary,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
             const SizedBox(width: 4),
             Listener(
               onPointerSignal: (signal) {

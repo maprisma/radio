@@ -398,3 +398,50 @@ List<GlobeCluster> clusterStationsForOsm(
   clusters.sort((a, b) => a.count.compareTo(b.count));
   return clusters;
 }
+
+/// Computes approximate subsolar `(latDeg, lonDeg)` for the given UTC time.
+(double latDeg, double lonDeg) subsolarPoint([DateTime? utcTime]) {
+  final dt = (utcTime ?? DateTime.now().toUtc()).toUtc();
+  final jan1 = DateTime.utc(dt.year, 1, 1);
+  final doy = dt.difference(jan1).inDays + 1;
+  final utcHours = dt.hour + dt.minute / 60.0 + dt.second / 3600.0;
+  final gamma = (2.0 * math.pi / 365.0) * (doy - 1 + (utcHours - 12.0) / 24.0);
+  final declRad =
+      0.006918 -
+      0.399912 * math.cos(gamma) +
+      0.070257 * math.sin(gamma) -
+      0.006758 * math.cos(2.0 * gamma) +
+      0.000907 * math.sin(2.0 * gamma) -
+      0.002697 * math.cos(3.0 * gamma) +
+      0.00148 * math.sin(3.0 * gamma);
+  final eqTime =
+      229.18 *
+      (0.000075 +
+          0.001868 * math.cos(gamma) -
+          0.032077 * math.sin(gamma) -
+          0.014615 * math.cos(2.0 * gamma) -
+          0.040849 * math.sin(2.0 * gamma));
+  final latDeg = declRad * _radToDeg;
+  final lonDeg = GlobeCamera.wrapLongitude(
+    180.0 - (utcHours * 15.0 + eqTime * 0.25),
+  );
+  return (latDeg, lonDeg);
+}
+
+/// Unit vector pointing toward the live Sun in Earth world coordinates (matching `earth.frag`).
+Vec3 subsolarVector([DateTime? utcTime]) {
+  final (latDeg, lonDeg) = subsolarPoint(utcTime);
+  return GlobeCamera.latLonToUnit(latDeg, lonDeg);
+}
+
+/// Great-circle distance in kilometers between two geographic coordinates.
+double haversineKm(double lat1, double lon1, double lat2, double lon2) {
+  final p1 = lat1 * _degToRad;
+  final p2 = lat2 * _degToRad;
+  final dp = (lat2 - lat1) * _degToRad;
+  final dl = (lon2 - lon1) * _degToRad;
+  final sinDp = math.sin(dp * 0.5);
+  final sinDl = math.sin(dl * 0.5);
+  final a = sinDp * sinDp + math.cos(p1) * math.cos(p2) * sinDl * sinDl;
+  return 6371.0 * 2.0 * math.atan2(math.sqrt(a), math.sqrt(math.max(0.0, 1.0 - a)));
+}

@@ -12,6 +12,8 @@ uniform float uCenterLon;
 uniform float uIsDark;
 uniform vec3 uAccent;
 uniform float uPixelScale;
+uniform vec3 uSunDir;
+uniform float uDayNight;
 
 uniform sampler2D uTex;
 
@@ -92,6 +94,15 @@ void main() {
   );
 
   vec3 lit = baseCol * shade + vec3(spec);
+  if (uDayNight > 0.5) {
+    float sunDot = dot(vec3(wx, wy, wz), normalize(uSunDir));
+    float nightFloor = uIsDark > 0.5 ? 0.36 : 0.48;
+    float daySmooth = smoothstep(-0.14, 0.14, sunDot);
+    float solarFactor = mix(nightFloor, 1.08, daySmooth);
+    float twilight = exp(-(sunDot * 6.5) * (sunDot * 6.5)) * (uIsDark > 0.5 ? 0.14 : 0.09);
+    vec3 twilightCol = vec3(0.96, 0.55, 0.28);
+    lit = baseCol * shade * solarFactor + vec3(spec * (0.35 + 0.65 * daySmooth)) + twilightCol * twilight;
+  }
   lit = mix(lit, rimColor, fresnel * (uIsDark > 0.5 ? 0.55 : 0.36));
 
   float limb = smoothstep(0.96, 1.0, r) * 0.18;

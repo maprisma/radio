@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 — 2026-12-01
+
+- **Native MPRIS2 / D-Bus media integration:** Exposes `org.mpris.MediaPlayer2.MaprismaRadio` directly from the Linux runner so hardware media keys, `playerctl`, KDE/GNOME/Hyprland media applets, and lock-screen controls work seamlessly—even while playing in the background.
+- **Sleep timer with gentle 10s fade-out (`T`):** Choose 15, 30, 60, or 90 minutes from the Now Playing bar with a live countdown badge; volume smoothly fades over the final 10 seconds before stopping and restoring your saved level.
+- **Songs I Heard discovery log:** New **Favorites | Recent | Songs** rail automatically records up to 200 heard ICY song titles with station and timestamp, one-click copy, MusicBrainz / YouTube Music / Spotify lookup, and formula-safe CSV export.
+- **Custom streams, playlist import/export & Earth Radio Map sync:** Add any custom `http://`/`https://` radio stream directly, import `.m3u`/`.m3u8`/`.pls`/`.json` playlists, export favorites to `.m3u` or `.json`, or import favorites from **Earth Radio Map** in one click.
+- **Live Day/Night solar terminator on 3D Atlas:** Real-time UTC solar illumination with twilight glow rendered in the GLSL Earth shader, toggleable via Settings or the globe HUD button.
+- **Station sorting, HD/GPS filters & Car-Radio Scan Mode (`X`):** Sort station lists by **Popular**, **Bitrate**, **A–Z**, or **Nearest**; filter by **HD** (≥128 kbps) and exact **GPS** coordinates; auto-preview stations every 12 seconds with Scan Mode skipping unreachable streams.
+- **Live mini equalizer & Mood Collections:** Animated 5-bar equalizer in the Now Playing bar while playing, plus customizable Favorites group/collection tags (`Focus`, `Chill`, `News`, etc.) with filter chips.
+
 ## 0.4.0 — 2026-12-01
 
 - **Recently Played history:** New **Favorites | Recent** switcher in the left rail persisting the last 25 listened stations along with the last song title heard on each, quick star pinning, and one-click clear.

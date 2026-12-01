@@ -364,4 +364,167 @@ void main() {
       expect(find.text('Keyboard shortcuts'), findsNothing);
     },
   );
+
+  testWidgets(
+    'switches to Songs tab in FavoritesPanel and logs heard live tracks',
+    (tester) async {
+      await pumpRadioApp(tester, size: const Size(1280, 800));
+
+      // Switch to Songs tab in the left rail (initially empty)
+      await tester.tap(find.text('Songs'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('0 songs'), findsOneWidget);
+      expect(
+        find.text('Song titles heard on live radio will be logged here.'),
+        findsOneWidget,
+      );
+
+      // Start playback and emit a live ICY song title
+      await tester.tap(find.byKey(const ValueKey('next-station-button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      fakePlayer.emitForTest(
+        fakePlayer.snapshot.copyWith(
+          status: PlaybackStatus.playing,
+          streamTitle: 'Miles Davis - So What',
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.text('2 songs'), findsOneWidget);
+      expect(find.text('Miles Davis - So What'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'toggles HD / GPS filters and Sort menu in StationDrawer',
+    (tester) async {
+      await pumpRadioApp(tester, size: const Size(1280, 800));
+
+      // Open StationDrawer
+      await tester.tap(find.byKey(const ValueKey('toggle-drawer')));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final hdChipFinder = find.byKey(const ValueKey('drawer-hd-chip'));
+      final gpsChipFinder = find.byKey(const ValueKey('drawer-gps-chip'));
+      final sortFinder = find.byKey(const ValueKey('drawer-sort'));
+      expect(hdChipFinder, findsOneWidget);
+      expect(gpsChipFinder, findsOneWidget);
+      expect(sortFinder, findsOneWidget);
+
+      // Toggle HD filter on
+      expect(tester.widget<FilterChip>(hdChipFinder).selected, isFalse);
+      await tester.tap(hdChipFinder);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.widget<FilterChip>(hdChipFinder).selected, isTrue);
+
+      // Toggle GPS filter on
+      expect(tester.widget<FilterChip>(gpsChipFinder).selected, isFalse);
+      await tester.tap(gpsChipFinder);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.widget<FilterChip>(gpsChipFinder).selected, isTrue);
+
+      // Change sort order from Popular -> A–Z -> Bitrate
+      expect(find.text('Popular'), findsOneWidget);
+      await tester.tap(sortFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('A–Z').last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('A–Z'), findsOneWidget);
+
+      await tester.tap(sortFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('Bitrate').last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Bitrate'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'activates and deactivates Sleep Timer and Scan mode in NowPlayingBar',
+    (tester) async {
+      await pumpRadioApp(tester, size: const Size(1280, 800));
+
+      // Activate Sleep Timer -> 15 min
+      await tester.tap(find.byKey(const ValueKey('sleep-timer-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('15 min').last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('15:00'), findsOneWidget);
+
+      // Turn Sleep Timer off
+      await tester.tap(find.byKey(const ValueKey('sleep-timer-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('Off').last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('15:00'), findsNothing);
+
+      // Activate Scan mode
+      await tester.tap(find.byKey(const ValueKey('scan-button')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('Scan ·'), findsOneWidget);
+      expect(fakePlayer.playedStations, isNotEmpty);
+
+      // Stop Scan mode
+      await tester.tap(find.byKey(const ValueKey('scan-button')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('Scan ·'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'opens Add custom stream dialog, validates URL, and adds & plays custom station',
+    (tester) async {
+      await pumpRadioApp(tester, size: const Size(1280, 800));
+
+      await tester.tap(find.byKey(const ValueKey('add-custom-stream')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Add custom stream'), findsOneWidget);
+
+      final fields = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      expect(fields, findsNWidgets(5));
+
+      // Invalid stream URL triggers inline validation error
+      await tester.enterText(fields.at(0), 'Bad Stream');
+      await tester.enterText(fields.at(1), 'file:///etc/passwd');
+      await tester.tap(find.text('Add & Play'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        find.text('Enter a valid http:// or https:// stream URL'),
+        findsOneWidget,
+      );
+      expect(services.favorites.isEmpty, isTrue);
+
+      // Valid https:// stream URL adds to favorites and starts playback
+      await tester.enterText(fields.at(0), 'My Custom Jazz');
+      await tester.enterText(
+        fields.at(1),
+        'https://stream.example.com/jazz.mp3',
+      );
+      await tester.enterText(fields.at(4), 'Focus');
+      await tester.tap(find.text('Add & Play'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.text('Add custom stream'), findsNothing);
+      expect(services.favorites.length, 1);
+      expect(services.favorites.items.first.name, 'My Custom Jazz');
+      expect(services.favorites.items.first.group, 'Focus');
+      expect(
+        fakePlayer.playedStations.last.streamUrl,
+        'https://stream.example.com/jazz.mp3',
+      );
+    },
+  );
 }

@@ -87,6 +87,7 @@ class EarthGlobe extends StatefulWidget {
     this.selectedClusterId,
     this.skin,
     this.autoRotate = true,
+    this.dayNight = true,
     this.isPlaying = false,
     this.active = true,
   });
@@ -97,6 +98,7 @@ class EarthGlobe extends StatefulWidget {
   final String? selectedClusterId;
   final MapSkin? skin;
   final bool autoRotate;
+  final bool dayNight;
   final bool isPlaying;
   final bool active;
   final void Function(GlobeCluster cluster) onClusterTap;
@@ -549,6 +551,7 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
                         hoveredClusterId: _hoveredCluster?.id,
                         pulsePhase: _pulsePhase,
                         isPlaying: widget.isPlaying,
+                        dayNight: widget.dayNight,
                         isDark: isDark,
                         accent: scheme.primary,
                         beaconColor: isDark
@@ -584,6 +587,7 @@ class _GlobePainter extends CustomPainter {
     required this.hoveredClusterId,
     required this.pulsePhase,
     required this.isPlaying,
+    required this.dayNight,
     required this.isDark,
     required this.accent,
     required this.beaconColor,
@@ -598,6 +602,7 @@ class _GlobePainter extends CustomPainter {
   final String? hoveredClusterId;
   final double pulsePhase;
   final bool isPlaying;
+  final bool dayNight;
   final bool isDark;
   final Color accent;
   final Color beaconColor;
@@ -622,6 +627,7 @@ class _GlobePainter extends CustomPainter {
 
     // 1. Render 3D Earth sphere via reused GLSL fragment shader (or crisp Canvas fallback).
     if (shader != null && texture != null) {
+      final sun = subsolarVector();
       shader!
         ..setFloat(0, cx)
         ..setFloat(1, cy)
@@ -633,6 +639,10 @@ class _GlobePainter extends CustomPainter {
         ..setFloat(7, accent.g)
         ..setFloat(8, accent.b)
         ..setFloat(9, 1.0 / radius)
+        ..setFloat(10, sun.x)
+        ..setFloat(11, sun.y)
+        ..setFloat(12, sun.z)
+        ..setFloat(13, dayNight ? 1.0 : 0.0)
         ..setImageSampler(0, texture!);
 
       final bounds = Rect.fromCircle(

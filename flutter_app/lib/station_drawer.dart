@@ -15,6 +15,7 @@ class StationDrawer extends StatelessWidget {
     this.onOpenWebsite,
     this.onCopyStreamUrl,
     this.onToggleFavorite,
+    this.onSortChanged,
     required this.onClose,
     required this.onClearCluster,
     this.width = 332,
@@ -26,6 +27,7 @@ class StationDrawer extends StatelessWidget {
   final void Function(RadioStation station)? onOpenWebsite;
   final void Function(RadioStation station)? onCopyStreamUrl;
   final void Function(RadioStation station)? onToggleFavorite;
+  final void Function(StationSortMode mode)? onSortChanged;
   final VoidCallback onClose;
   final VoidCallback onClearCluster;
   final double width;
@@ -117,6 +119,113 @@ class StationDrawer extends StatelessWidget {
                   iconSize: 18,
                   onPressed: onClose,
                   icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+          ),
+          // Compact sort + quality filter bar
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: PopupMenuButton<StationSortMode>(
+                    key: const ValueKey('drawer-sort'),
+                    tooltip: tr('Sort station list'),
+                    initialValue: model.sortMode,
+                    onSelected: (m) {
+                      if (onSortChanged != null) {
+                        onSortChanged!(m);
+                      } else {
+                        model.setSortMode(m);
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: StationSortMode.popular,
+                        child: Text(tr('Popular')),
+                      ),
+                      PopupMenuItem(
+                        value: StationSortMode.bitrate,
+                        child: Text(tr('Bitrate')),
+                      ),
+                      PopupMenuItem(
+                        value: StationSortMode.name,
+                        child: Text(tr('A–Z')),
+                      ),
+                      PopupMenuItem(
+                        value: StationSortMode.nearest,
+                        child: Text(tr('Nearest')),
+                      ),
+                    ],
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(radii.control),
+                        border: Border.all(color: scheme.outlineVariant),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.sort_rounded,
+                            size: 14,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              switch (model.sortMode) {
+                                StationSortMode.popular => tr('Popular'),
+                                StationSortMode.bitrate => tr('Bitrate'),
+                                StationSortMode.name => tr('A–Z'),
+                                StationSortMode.nearest => tr('Nearest'),
+                              },
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const Icon(Icons.arrow_drop_down_rounded, size: 16),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Tooltip(
+                  message: tr('HD audio only (≥ 128 kbps)'),
+                  child: FilterChip(
+                    key: const ValueKey('drawer-hd-chip'),
+                    selected: model.filter.hdOnly,
+                    showCheckmark: false,
+                    label: const Text('HD'),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    onSelected: model.setHdOnly,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Tooltip(
+                  message: tr(
+                    'Exact GPS coordinates only (hide country estimates)',
+                  ),
+                  child: FilterChip(
+                    key: const ValueKey('drawer-gps-chip'),
+                    selected: model.filter.exactGeoOnly,
+                    showCheckmark: false,
+                    label: const Text('GPS'),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    onSelected: model.setExactGeoOnly,
+                  ),
                 ),
               ],
             ),

@@ -128,6 +128,50 @@ class FavoritesStore {
     return true;
   }
 
+  /// Assigns or clears a mood collection/group tag on a favorite station.
+  bool setGroup(String uuid, String? group) {
+    final idx = indexOf(uuid);
+    if (idx < 0) return false;
+    final trimmed = group?.trim() ?? '';
+    final clipped = trimmed.length > 48 ? trimmed.substring(0, 48) : trimmed;
+    _items[idx] = _items[idx].copyWith(
+      group: clipped.isEmpty ? null : clipped,
+      clearGroup: clipped.isEmpty,
+    );
+    save();
+    return true;
+  }
+
+  /// Distinct non-empty user group names in order of appearance.
+  List<String> get groups {
+    final seen = <String>[];
+    for (final s in _items) {
+      final g = s.group?.trim();
+      if (g != null && g.isNotEmpty && !seen.contains(g)) {
+        seen.add(g);
+      }
+    }
+    return seen;
+  }
+
+  /// Adds stations not already present (by UUID or stream URL). Returns count added.
+  int importStations(Iterable<RadioStation> stations) {
+    final seenUuids = {for (final s in _items) s.uuid};
+    final seenUrls = {for (final s in _items) s.streamUrl};
+    var added = 0;
+    for (final st in stations) {
+      if (seenUuids.contains(st.uuid) || seenUrls.contains(st.streamUrl)) {
+        continue;
+      }
+      _items.add(st);
+      seenUuids.add(st.uuid);
+      seenUrls.add(st.streamUrl);
+      added++;
+    }
+    if (added > 0) save();
+    return added;
+  }
+
   /// Filters favorites by a free-text query (matches name, nickname, country, tags).
   List<RadioStation> search(String query) {
     final normalized = normalizeSearchText(query);

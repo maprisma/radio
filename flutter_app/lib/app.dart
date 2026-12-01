@@ -13,6 +13,7 @@ import 'package:maprisma_ui/window_style.dart';
 
 import 'appearance.dart';
 import 'home.dart';
+import 'mpris_bridge.dart';
 import 'radio_model.dart';
 import 'services.dart';
 import 'theme.dart';
@@ -53,6 +54,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   final home = GlobalKey<RadioHomeState>();
   Timer? _relook, _lookCooling;
   WindowStyleWatcher? _windowStyle;
+  MprisBridge? _mpris;
   bool _busy = false;
   bool _windowVisible = true;
 
@@ -84,6 +86,24 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     configureLanguage(settings['language'] as String?);
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
+    _mpris = MprisBridge(
+      onPlay: () => unawaited(model.resumePlayback()),
+      onPause: () => unawaited(model.pausePlayback()),
+      onPlayPause: () => unawaited(model.togglePlayPause()),
+      onStop: () => unawaited(model.stopPlayback()),
+      onNext: () => unawaited(
+        model.stepStation(1).then((st) {
+          if (st != null) home.currentState?.flyToStation(st);
+        }),
+      ),
+      onPrevious: () => unawaited(
+        model.stepStation(-1).then((st) {
+          if (st != null) home.currentState?.flyToStation(st);
+        }),
+      ),
+      onVolume: (v) => unawaited(model.setVolume(v)),
+      onQuit: () => unawaited(_quitCleanly()),
+    );
     model.addListener(_syncBusy);
     _syncBusy();
 
@@ -140,7 +160,17 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     return null;
   }
 
+  Future<void> _quitCleanly() async {
+    await _windowSize.flush();
+    await model.stopPlayback();
+    await AppWindow.busy(false);
+    widget.services.playbackPublisher.clear();
+    await model.player.dispose();
+    await AppWindow.close();
+  }
+
   void _syncBusy() {
+    _mpris?.update(model.playback);
     final active = model.playback.isActive;
     if (active != _busy) {
       _busy = active;
@@ -153,6 +183,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     esc.detach();
     HardwareKeyboard.instance.removeHandler(_f12);
+    _mpris?.dispose();
     model.removeListener(_syncBusy);
     model.dispose();
     _windowSize.dispose();

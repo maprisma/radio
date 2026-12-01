@@ -15,7 +15,7 @@ import 'station.dart';
 class RadioBrowserClient {
   RadioBrowserClient({
     required this.cacheFilePath,
-    this.userAgent = 'MaprismaRadio/0.4.0 (https://maprisma.com)',
+    this.userAgent = 'MaprismaRadio/0.5.0 (https://maprisma.com)',
     List<String>? fallbackMirrors,
     this.cacheTtl = const Duration(hours: 24),
   }) : _mirrors = List<String>.from(
@@ -309,7 +309,11 @@ class RadioBrowserClient {
 
   /// Reports a station click/play to Radio Browser (best practice; never throws).
   Future<void> reportClick(String stationUuid) async {
-    if (stationUuid.isEmpty || stationUuid.startsWith('seed-')) return;
+    if (stationUuid.isEmpty ||
+        stationUuid.startsWith('seed-') ||
+        stationUuid.startsWith('custom-')) {
+      return;
+    }
     try {
       final encoded = Uri.encodeComponent(stationUuid);
       await _getJson('/json/url/$encoded', timeout: const Duration(seconds: 5));

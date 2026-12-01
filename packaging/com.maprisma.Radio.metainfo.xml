@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.5.0" date="2026-12-01">
+      <description>
+        <p>Major feature release: native Linux MPRIS2 D-Bus media integration (hardware media keys, lock screen, playerctl), Sleep Timer with gentle 10-second fade-out, Songs I Heard discovery log with MusicBrainz/YouTube Music/Spotify lookup and CSV export, live Day/Night solar terminator on the 3D Earth globe, Custom Stream URL dialog, M3U/PLS/JSON playlist import/export, one-click Favorites sync with Earth Radio Map, Station Sorting (Popular, Bitrate, A-Z, Nearest), HD/GPS quality filters, Car-Radio Scan Mode (12s auto-preview), live mini equalizer in the Now Playing bar, and Favorites Mood Collections/Groups.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-01">
       <description>
         <p>Deep usability upgrade: Recently Played station history (with last heard song titles), Previous/Next station surfing, explicit Retry on stream errors, click-to-copy active song titles and stream URLs, mouse-wheel volume control, keyboard shortcuts reference dialog (?), smarter tag fallback in remote search, HiDPI base tiles for Dark and Light skins, persisted sidebar state/widths and mute state, and player reliability fixes.</p>

@@ -16,9 +16,11 @@ class RadioServices {
     required this.player,
     required this.readLook,
     HistoryStore? history,
+    SongLogStore? songLog,
     MapTileCache? tileCache,
     this.autoLoadCatalog = true,
   }) : history = history ?? HistoryStore(paths.historyFile),
+       songLog = songLog ?? SongLogStore(paths.songsFile),
        tileCache =
            tileCache ??
            MapTileCache(
@@ -30,6 +32,7 @@ class RadioServices {
   final SettingsStore settings;
   final FavoritesStore favorites;
   final HistoryStore history;
+  final SongLogStore songLog;
   final LastStationStore lastStation;
   final PlaybackStatePublisher playbackPublisher;
   final RadioBrowserClient client;

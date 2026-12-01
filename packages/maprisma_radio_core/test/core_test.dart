@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
@@ -665,5 +666,464 @@ void main() {
         expect(reloaded.isEmpty, isTrue);
       },
     );
+  });
+
+  group('Sun position & haversine distance', () {
+    test('subsolarPoint tracks seasonal declination and UTC noon longitude', () {
+      final juneSolstice = subsolarPoint(DateTime.utc(2026, 6, 21, 12, 0));
+      expect(juneSolstice.$1, closeTo(23.4, 0.8));
+      expect(juneSolstice.$2.abs(), lessThan(2.5));
+
+      final decSolstice = subsolarPoint(DateTime.utc(2026, 12, 21, 12, 0));
+      expect(decSolstice.$1, closeTo(-23.4, 0.8));
+      expect(decSolstice.$2.abs(), lessThan(2.5));
+
+      final equinox = subsolarPoint(DateTime.utc(2026, 3, 20, 12, 0));
+      expect(equinox.$1.abs(), lessThan(1.5));
+
+      // 06:00 UTC -> Sun near 90°E
+      final morning = subsolarPoint(DateTime.utc(2026, 3, 20, 6, 0));
+      expect(morning.$2, closeTo(90.0, 4.0));
+    });
+
+    test('subsolarVector returns a unit vector matching subsolarPoint', () {
+      final t = DateTime.utc(2026, 7, 15, 18, 30);
+      final vec = subsolarVector(t);
+      final len = math.sqrt(vec.x * vec.x + vec.y * vec.y + vec.z * vec.z);
+      expect(len, closeTo(1.0, 1e-9));
+
+      final (lat, lon) = subsolarPoint(t);
+      final (backLat, backLon) = GlobeCamera.unitToLatLon(vec);
+      expect(backLat, closeTo(lat, 1e-6));
+      expect(GlobeCamera.shortestLonDelta(lon, backLon).abs(), lessThan(1e-6));
+    });
+
+    test('haversineKm computes Berlin-Tokyo distance and zero self-distance', () {
+      expect(haversineKm(52.52, 13.405, 52.52, 13.405), closeTo(0.0, 1e-9));
+      final berlinTokyo = haversineKm(52.52, 13.405, 35.6762, 139.6503);
+      expect(berlinTokyo, closeTo(8918.0, 40.0));
+    });
+  });
+
+  group('HD/GPS filters & station sorting', () {
+    final sample = [
+      RadioStation(
+        uuid: 's-low-est',
+        name: 'Zulu FM',
+        streamUrl: 'https://example.com/zulu',
+        bitrate: 64,
+        votes: 500,
+        clickCount: 1000,
+        lat: 52.52,
+        lon: 13.405,
+        estimatedGeo: true,
+      ),
+      RadioStation(
+        uuid: 's-hd-exact',
+        name: 'alpha Radio',
+        streamUrl: 'https://example.com/alpha',
+        bitrate: 192,
+        votes: 120,
+        clickCount: 200,
+        lat: 48.1351,
+        lon: 11.5820,
+        estimatedGeo: false,
+      ),
+      RadioStation(
+        uuid: 's-hd-edge',
+        name: 'Bravo Stream',
+        streamUrl: 'https://example.com/bravo',
+        bitrate: 128,
+        votes: 300,
+        clickCount: 400,
+        lat: 35.6762,
+        lon: 139.6503,
+        estimatedGeo: false,
+      ),
+      RadioStation(
+        uuid: 's-nogeo',
+        name: 'Charlie Audio',
+        streamUrl: 'https://example.com/charlie',
+        bitrate: 320,
+        votes: 50,
+        clickCount: 80,
+      ),
+    ];
+
+    test('filterStations honors hdOnly and exactGeoOnly', () {
+      expect(const StationFilterState(hdOnly: true).isActive, isTrue);
+      expect(const StationFilterState(exactGeoOnly: true).isActive, isTrue);
+
+      final hd = filterStations(sample, const StationFilterState(hdOnly: true));
+      expect(
+        hd.map((s) => s.uuid),
+        unorderedEquals(['s-hd-exact', 's-hd-edge', 's-nogeo']),
+      );
+
+      final exact = filterStations(
+        sample,
+        const StationFilterState(exactGeoOnly: true),
+      );
+      expect(
+        exact.map((s) => s.uuid),
+        unorderedEquals(['s-hd-exact', 's-hd-edge']),
+      );
+
+      final both = filterStations(
+        sample,
+        const StationFilterState(hdOnly: true, exactGeoOnly: true),
+      );
+      expect(
+        both.map((s) => s.uuid),
+        unorderedEquals(['s-hd-exact', 's-hd-edge']),
+      );
+    });
+
+    test('sortStations orders by popular, bitrate, name, and nearest', () {
+      final byPopular = sortStations(sample, StationSortMode.popular);
+      expect(
+        byPopular.map((s) => s.uuid).toList(),
+        ['s-low-est', 's-hd-edge', 's-hd-exact', 's-nogeo'],
+      );
+
+      final byBitrate = sortStations(sample, StationSortMode.bitrate);
+      expect(
+        byBitrate.map((s) => s.uuid).toList(),
+        ['s-nogeo', 's-hd-exact', 's-hd-edge', 's-low-est'],
+      );
+
+      final byName = sortStations(sample, StationSortMode.name);
+      expect(
+        byName.map((s) => s.uuid).toList(),
+        ['s-hd-exact', 's-hd-edge', 's-nogeo', 's-low-est'],
+      );
+
+      // Nearest to Munich (48.13, 11.58): Munich < Berlin < Tokyo < no-geo
+      final byNearest = sortStations(
+        sample,
+        StationSortMode.nearest,
+        centerLat: 48.1351,
+        centerLon: 11.5820,
+      );
+      expect(
+        byNearest.map((s) => s.uuid).toList(),
+        ['s-hd-exact', 's-low-est', 's-hd-edge', 's-nogeo'],
+      );
+    });
+  });
+
+  group('FavoritesStore groups & import deduplication', () {
+    test('setGroup, groups, and importStations dedup by uuid and streamUrl', () {
+      final tmp = Directory.systemTemp.createTempSync('maprisma-radio-favgrp-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final store = FavoritesStore(p.join(tmp.path, 'favorites.json'));
+      final seeds = buildSeedStations();
+
+      store.add(seeds[0]);
+      store.add(seeds[1]);
+      store.add(seeds[2]);
+
+      expect(store.setGroup(seeds[0].uuid, '  Focus  '), isTrue);
+      expect(store.setGroup(seeds[1].uuid, 'Late Night'), isTrue);
+      expect(store.setGroup(seeds[2].uuid, 'Focus'), isTrue);
+      expect(store.setGroup('missing-uuid', 'Focus'), isFalse);
+      expect(store.groups, ['Focus', 'Late Night']);
+
+      // Reload verifies persistence of groups
+      final reloaded = FavoritesStore(store.filePath)..load();
+      expect(reloaded.byUuid(seeds[0].uuid)?.group, 'Focus');
+      expect(reloaded.groups, ['Focus', 'Late Night']);
+
+      // Clear group
+      expect(reloaded.setGroup(seeds[1].uuid, '   '), isTrue);
+      expect(reloaded.byUuid(seeds[1].uuid)?.group, isNull);
+      expect(reloaded.groups, ['Focus']);
+
+      // importStations deduplicates by uuid AND streamUrl
+      final dupUuid = RadioStation(
+        uuid: seeds[0].uuid,
+        name: 'Duplicate UUID',
+        streamUrl: 'https://example.com/different-url',
+      );
+      final dupUrl = RadioStation(
+        uuid: 'brand-new-uuid',
+        name: 'Duplicate Stream',
+        streamUrl: seeds[1].streamUrl,
+      );
+      final fresh1 = RadioStation(
+        uuid: 'import-fresh-1',
+        name: 'Fresh One',
+        streamUrl: 'https://example.com/fresh-1',
+      );
+      final freshDupInBatch = RadioStation(
+        uuid: 'import-fresh-2',
+        name: 'Fresh Dup URL',
+        streamUrl: 'https://example.com/fresh-1',
+      );
+
+      final added = reloaded.importStations([
+        dupUuid,
+        dupUrl,
+        fresh1,
+        freshDupInBatch,
+      ]);
+      expect(added, 1);
+      expect(reloaded.contains('import-fresh-1'), isTrue);
+      expect(reloaded.contains('brand-new-uuid'), isFalse);
+      expect(reloaded.contains('import-fresh-2'), isFalse);
+    });
+  });
+
+  group('SongLogStore', () {
+    test('records, deduplicates consecutive titles, caps, persists, and clears', () {
+      final tmp = Directory.systemTemp.createTempSync('maprisma-radio-songs-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final path = p.join(tmp.path, 'songs.json');
+      final store = SongLogStore(path, maxItems: 3);
+      final st = buildSeedStations().first;
+
+      // Blank or station-name-only titles are ignored
+      expect(store.record(st, '   '), isFalse);
+      expect(store.record(st, st.displayName), isFalse);
+
+      // Consecutive identical title on same station is deduplicated
+      expect(store.record(st, 'Artist A - Track 1'), isTrue);
+      expect(store.record(st, 'Artist A - Track 1'), isFalse);
+      expect(store.length, 1);
+
+      expect(store.record(st, 'Artist B - Track 2'), isTrue);
+      expect(store.record(st, 'Artist C - Track 3'), isTrue);
+      expect(store.length, 3);
+
+      // Adding 4th trims oldest (Track 1)
+      expect(store.record(st, 'Artist D - Track 4'), isTrue);
+      expect(store.length, 3);
+      expect(
+        store.items.map((e) => e.title).toList(),
+        ['Artist D - Track 4', 'Artist C - Track 3', 'Artist B - Track 2'],
+      );
+
+      // Re-hearing Track 2 bumps it to top without duplicating
+      expect(store.record(st, 'Artist B - Track 2'), isTrue);
+      expect(
+        store.items.map((e) => e.title).toList(),
+        ['Artist B - Track 2', 'Artist D - Track 4', 'Artist C - Track 3'],
+      );
+
+      // Reload from disk preserves entries
+      final reloaded = SongLogStore(path, maxItems: 3)..load();
+      expect(
+        reloaded.items.map((e) => e.title).toList(),
+        ['Artist B - Track 2', 'Artist D - Track 4', 'Artist C - Track 3'],
+      );
+
+      reloaded.clear();
+      expect(reloaded.isEmpty, isTrue);
+      final afterClear = SongLogStore(path, maxItems: 3)..load();
+      expect(afterClear.isEmpty, isTrue);
+    });
+  });
+
+  group('playlist_io', () {
+    test('createCustomStation validates URLs and rejects unsafe schemes/hosts', () {
+      expect(
+        createCustomStation(name: 'Bad File', streamUrl: 'file:///etc/passwd'),
+        isNull,
+      );
+      expect(
+        createCustomStation(
+          name: 'Localhost',
+          streamUrl: 'http://127.0.0.1:8000/stream',
+        ),
+        isNull,
+      );
+
+      final st1 = createCustomStation(
+        name: '  SomaFM   Groove Salad  ',
+        streamUrl: 'https://ice1.somafm.com/groovesalad-128-mp3',
+        homepage: 'file:///bad',
+        country: 'USA',
+        group: 'Focus',
+      );
+      final st2 = createCustomStation(
+        name: 'SomaFM Groove Salad',
+        streamUrl: 'https://ice1.somafm.com/groovesalad-128-mp3',
+      );
+      expect(st1, isNotNull);
+      expect(st1!.name, 'SomaFM Groove Salad');
+      expect(st1.homepage, isEmpty);
+      expect(st1.country, 'USA');
+      expect(st1.group, 'Focus');
+      expect(st1.uuid, st2!.uuid);
+    });
+
+    test('parseM3uPlaylist parses entries, skips unsafe URLs, and deduplicates', () {
+      const m3u = '''
+#EXTM3U
+#EXTINF:-1,Groove Salad
+https://ice1.somafm.com/groovesalad-128-mp3
+#EXTINF:-1,Bad Local
+http://127.0.0.1/live.mp3
+#EXTINF:-1,Bad File
+file:///etc/passwd
+#EXTINF:-1,Groove Salad Duplicate
+https://ice1.somafm.com/groovesalad-128-mp3
+#EXTINF:-1,Radio Paradise
+https://stream.radioparadise.com/aac-320
+''';
+      final parsed = parseM3uPlaylist(m3u);
+      expect(parsed.length, 2);
+      expect(parsed[0].name, 'Groove Salad');
+      expect(parsed[0].streamUrl, 'https://ice1.somafm.com/groovesalad-128-mp3');
+      expect(parsed[1].name, 'Radio Paradise');
+      expect(parsed[1].streamUrl, 'https://stream.radioparadise.com/aac-320');
+    });
+
+    test('parsePlsPlaylist orders numerically and filters unsafe URLs', () {
+      const pls = '''
+[playlist]
+File10=https://example.com/ten.mp3
+Title10=Station Ten
+File2=https://example.com/two.mp3
+Title2=Station Two
+File1=http://127.0.0.1/unsafe.mp3
+Title1=Unsafe
+NumberOfEntries=3
+''';
+      final parsed = parsePlsPlaylist(pls);
+      expect(parsed.length, 2);
+      expect(parsed[0].name, 'Station Two');
+      expect(parsed[1].name, 'Station Ten');
+    });
+
+    test('parseJsonFavorites supports snake_case (Earth Radio Map) and camelCase', () {
+      const snakeJson = '''
+{
+  "favorites": [
+    {
+      "stationuuid": "erm-1",
+      "name": "FIP Paris",
+      "url_resolved": "https://icecast.radiofrance.fr/fip-midfi.mp3",
+      "country": "France",
+      "country_code": "FR",
+      "custom_name": "My FIP",
+      "click_count": 42,
+      "bitrate": 128
+    }
+  ]
+}
+''';
+      final snake = parseJsonFavorites(snakeJson);
+      expect(snake.length, 1);
+      expect(snake.first.uuid, 'erm-1');
+      expect(snake.first.name, 'FIP Paris');
+      expect(snake.first.customName, 'My FIP');
+      expect(snake.first.clickCount, 42);
+      expect(snake.first.countryCode, 'FR');
+
+      const camelJson = '''
+[
+  {
+    "uuid": "mr-1",
+    "name": "Radio Swiss Jazz",
+    "streamUrl": "https://stream.srg-ssr.ch/m/rsj/mp3_128",
+    "countryCode": "CH",
+    "group": "Chill"
+  }
+]
+''';
+      final camel = parseJsonFavorites(camelJson);
+      expect(camel.length, 1);
+      expect(camel.first.uuid, 'mr-1');
+      expect(camel.first.streamUrl, 'https://stream.srg-ssr.ch/m/rsj/mp3_128');
+      expect(camel.first.group, 'Chill');
+    });
+
+    test('exportM3uFile and exportJsonFavoritesFile round-trip cleanly', () {
+      final tmp = Directory.systemTemp.createTempSync('maprisma-radio-io-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final stations = [
+        createCustomStation(
+          name: 'Groove Salad',
+          streamUrl: 'https://ice1.somafm.com/groovesalad-128-mp3',
+          country: 'USA',
+          group: 'Focus',
+        )!,
+        createCustomStation(
+          name: 'Radio Paradise',
+          streamUrl: 'https://stream.radioparadise.com/aac-320',
+          country: 'USA',
+        )!,
+      ];
+
+      final m3uPath = p.join(tmp.path, 'favs.m3u');
+      exportM3uFile(m3uPath, stations);
+      final fromM3u = importPlaylistFile(m3uPath);
+      expect(fromM3u.map((s) => s.streamUrl).toList(), [
+        'https://ice1.somafm.com/groovesalad-128-mp3',
+        'https://stream.radioparadise.com/aac-320',
+      ]);
+      expect(fromM3u.map((s) => s.name).toList(), [
+        'Groove Salad',
+        'Radio Paradise',
+      ]);
+
+      final jsonPath = p.join(tmp.path, 'favs.json');
+      exportJsonFavoritesFile(jsonPath, stations);
+      final fromJson = importPlaylistFile(jsonPath);
+      expect(fromJson.length, 2);
+      expect(fromJson.first.uuid, stations.first.uuid);
+      expect(fromJson.first.group, 'Focus');
+      expect(fromJson.last.streamUrl, stations.last.streamUrl);
+    });
+
+    test('exportSongsCsvFile neutralizes spreadsheet formula prefixes', () {
+      final tmp = Directory.systemTemp.createTempSync('maprisma-radio-csv-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final csvPath = p.join(tmp.path, 'songs.csv');
+
+      exportSongsCsvFile(csvPath, const [
+        SongLogEntry(
+          title: '=SUM(A1:A2)',
+          stationName: '+cmd|calc',
+          stationUuid: 'u1',
+          heardAtMs: 1700000000000,
+        ),
+        SongLogEntry(
+          title: '-1+1',
+          stationName: '@evil, "quoted"',
+          stationUuid: 'u2',
+        ),
+        SongLogEntry(
+          title: 'Miles Davis - So What',
+          stationName: 'Radio Swiss Jazz',
+          stationUuid: 'u3',
+        ),
+      ]);
+
+      final lines = File(csvPath).readAsLinesSync();
+      expect(lines.first, 'Time (UTC),Song,Station');
+      expect(lines[1], "2023-11-14 22:13:20,'=SUM(A1:A2),'+cmd|calc");
+      expect(lines[2], ",'-1+1,\"'@evil, \"\"quoted\"\"\"");
+      expect(lines[3], ',Miles Davis - So What,Radio Swiss Jazz');
+    });
+
+    test('lookupSongUrl permits only allowlisted providers', () {
+      expect(
+        lookupSongUrl('musicbrainz', 'Miles Davis So What'),
+        'https://musicbrainz.org/search?type=recording&query=Miles%20Davis%20So%20What',
+      );
+      expect(
+        lookupSongUrl('youtube_music', 'Daft Punk'),
+        'https://music.youtube.com/search?q=Daft%20Punk',
+      );
+      expect(
+        lookupSongUrl('spotify', 'A & B'),
+        'https://open.spotify.com/search/A%20%26%20B',
+      );
+      expect(lookupSongUrl('evil', 'test'), isEmpty);
+      expect(lookupSongUrl('https://attacker.tld', 'test'), isEmpty);
+      expect(lookupSongUrl('spotify', '   '), isEmpty);
+    });
   });
 }

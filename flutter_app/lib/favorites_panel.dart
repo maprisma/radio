@@ -15,6 +15,14 @@ class FavoritesPanel extends StatefulWidget {
     required this.onFlyOnly,
     this.onOpenWebsite,
     this.onCopyStreamUrl,
+    this.onCopySong,
+    this.onLookupSong,
+    this.onExportSongs,
+    this.onAddCustom,
+    this.onImportPlaylist,
+    this.onExportM3u,
+    this.onExportJson,
+    this.onSyncEarthRadioMap,
     required this.onClose,
     required this.onRemoved,
     this.width = 288,
@@ -25,6 +33,14 @@ class FavoritesPanel extends StatefulWidget {
   final void Function(RadioStation station) onFlyOnly;
   final void Function(RadioStation station)? onOpenWebsite;
   final void Function(RadioStation station)? onCopyStreamUrl;
+  final void Function(String title)? onCopySong;
+  final void Function(String provider, String title)? onLookupSong;
+  final VoidCallback? onExportSongs;
+  final VoidCallback? onAddCustom;
+  final VoidCallback? onImportPlaylist;
+  final VoidCallback? onExportM3u;
+  final VoidCallback? onExportJson;
+  final VoidCallback? onSyncEarthRadioMap;
   final VoidCallback onClose;
   final void Function(int index, RadioStation station) onRemoved;
   final double width;
@@ -33,11 +49,13 @@ class FavoritesPanel extends StatefulWidget {
   State<FavoritesPanel> createState() => _FavoritesPanelState();
 }
 
+enum _RailTab { favorites, recent, songs }
+
 class _FavoritesPanelState extends State<FavoritesPanel> {
   late final TextEditingController _searchController = TextEditingController(
     text: widget.model.favoritesQuery,
   );
-  bool _showRecent = false;
+  _RailTab _tab = _RailTab.favorites;
 
   @override
   void dispose() {
@@ -59,6 +77,19 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
     }
   }
 
+  Future<void> _groupDialog(RadioStation station) async {
+    final result = await showDialog<String>(
+      context: context,
+      builder: (_) => _SetGroupDialog(
+        station: station,
+        existingGroups: widget.model.favoriteGroups,
+      ),
+    );
+    if (result != null) {
+      widget.model.setFavoriteGroup(station.uuid, result.trim());
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -66,10 +97,41 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
     final radii = cornerSizes(context);
     final favorites = widget.model.filteredFavorites;
     final total = widget.model.favorites.length;
+    final groups = widget.model.favoriteGroups;
+    final activeGroup = widget.model.favoritesGroup;
     final history = widget.model.history;
+    final songs = widget.model.songLog;
     final searching = widget.model.favoritesQuery.trim().isNotEmpty;
+    final filtered = searching || activeGroup.isNotEmpty;
     final activeUuid = widget.model.playback.station?.uuid;
     final isPlaying = widget.model.playback.isActive;
+
+    Widget segTab(_RailTab tab, String label) {
+      final selected = _tab == tab;
+      return Expanded(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(radii.control - 1),
+          onTap: () => setState(() => _tab = tab),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+            decoration: BoxDecoration(
+              color: selected ? scheme.primary : Colors.transparent,
+              borderRadius: BorderRadius.circular(radii.control - 1),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return Container(
       width: widget.width,
@@ -81,9 +143,9 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          // Header with Favorites | Recent segmented switch
+          // Header with Favorites | Recent | Songs segmented switch
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 10, 6, 8),
+            padding: const EdgeInsets.fromLTRB(10, 10, 6, 4),
             child: Row(
               children: [
                 Expanded(
@@ -95,90 +157,13 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                     ),
                     child: Row(
                       children: [
-                        Expanded(
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(
-                              radii.control - 1,
-                            ),
-                            onTap: () => setState(() => _showRecent = false),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: !_showRecent
-                                    ? scheme.primary
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(
-                                  radii.control - 1,
-                                ),
-                              ),
-                              alignment: Alignment.center,
-                              child: Text(
-                                total > 0
-                                    ? '${tr('Favorites')} ($total)'
-                                    : tr('Favorites'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                  color: !_showRecent
-                                      ? scheme.onPrimary
-                                      : scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        Expanded(
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(
-                              radii.control - 1,
-                            ),
-                            onTap: () => setState(() => _showRecent = true),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: _showRecent
-                                    ? scheme.primary
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(
-                                  radii.control - 1,
-                                ),
-                              ),
-                              alignment: Alignment.center,
-                              child: Text(
-                                history.isNotEmpty
-                                    ? '${tr('Recent')} (${history.length})'
-                                    : tr('Recent'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                  color: _showRecent
-                                      ? scheme.onPrimary
-                                      : scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
+                        segTab(_RailTab.favorites, tr('Favorites')),
+                        segTab(_RailTab.recent, tr('Recent')),
+                        segTab(_RailTab.songs, tr('Songs')),
                       ],
                     ),
                   ),
                 ),
-                if (_showRecent && history.isNotEmpty)
-                  IconButton(
-                    tooltip: tr('Clear listening history'),
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 16,
-                    onPressed: widget.model.clearHistory,
-                    icon: const Icon(Icons.delete_sweep_outlined),
-                  ),
                 IconButton(
                   tooltip: tr('Hide favorites'),
                   visualDensity: VisualDensity.compact,
@@ -190,8 +175,152 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
             ),
           ),
 
+          // Sub-header count + tab actions
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 8, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    switch (_tab) {
+                      _RailTab.favorites => trf('{0} favorites', [total]),
+                      _RailTab.recent => trf('{0} recent', [history.length]),
+                      _RailTab.songs => trf('{0} songs', [songs.length]),
+                    },
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                if (_tab == _RailTab.favorites && widget.onAddCustom != null)
+                  IconButton(
+                    key: const ValueKey('add-custom-stream'),
+                    tooltip: tr('Add custom stream'),
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 17,
+                    onPressed: widget.onAddCustom,
+                    icon: const Icon(Icons.add_rounded),
+                  ),
+                if (_tab == _RailTab.favorites)
+                  PopupMenuButton<String>(
+                    tooltip: tr('Import / Export favorites'),
+                    icon: Icon(
+                      Icons.more_vert_rounded,
+                      size: 16,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
+                    onSelected: (act) {
+                      switch (act) {
+                        case 'add':
+                          widget.onAddCustom?.call();
+                        case 'import':
+                          widget.onImportPlaylist?.call();
+                        case 'export_m3u':
+                          widget.onExportM3u?.call();
+                        case 'export_json':
+                          widget.onExportJson?.call();
+                        case 'sync':
+                          widget.onSyncEarthRadioMap?.call();
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      if (widget.onAddCustom != null)
+                        PopupMenuItem(
+                          value: 'add',
+                          child: Text(tr('Add custom stream…')),
+                        ),
+                      if (widget.onImportPlaylist != null)
+                        PopupMenuItem(
+                          value: 'import',
+                          child: Text(tr('Import playlist (M3U/PLS/JSON)…')),
+                        ),
+                      if (widget.onExportM3u != null)
+                        PopupMenuItem(
+                          value: 'export_m3u',
+                          child: Text(tr('Export favorites (.m3u)')),
+                        ),
+                      if (widget.onExportJson != null)
+                        PopupMenuItem(
+                          value: 'export_json',
+                          child: Text(tr('Export favorites (.json)')),
+                        ),
+                      if (widget.onSyncEarthRadioMap != null)
+                        PopupMenuItem(
+                          value: 'sync',
+                          child: Text(tr('Import from Earth Radio Map')),
+                        ),
+                    ],
+                  ),
+                if (_tab == _RailTab.recent && history.isNotEmpty)
+                  IconButton(
+                    tooltip: tr('Clear listening history'),
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 16,
+                    onPressed: widget.model.clearHistory,
+                    icon: const Icon(Icons.delete_sweep_outlined),
+                  ),
+                if (_tab == _RailTab.songs &&
+                    songs.isNotEmpty &&
+                    widget.onExportSongs != null)
+                  IconButton(
+                    tooltip: tr('Export song log as CSV'),
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 16,
+                    onPressed: widget.onExportSongs,
+                    icon: const Icon(Icons.download_rounded),
+                  ),
+                if (_tab == _RailTab.songs && songs.isNotEmpty)
+                  IconButton(
+                    tooltip: tr('Clear song log'),
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 16,
+                    onPressed: widget.model.clearSongs,
+                    icon: const Icon(Icons.delete_sweep_outlined),
+                  ),
+              ],
+            ),
+          ),
+
+          // Mood Collections / Group filter chips
+          if (_tab == _RailTab.favorites && groups.isNotEmpty)
+            SizedBox(
+              height: 32,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: ChoiceChip(
+                      selected: activeGroup.isEmpty,
+                      showCheckmark: false,
+                      label: Text(tr('All')),
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) => widget.model.setFavoritesGroup(''),
+                    ),
+                  ),
+                  for (final g in groups)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: ChoiceChip(
+                        selected: activeGroup == g,
+                        showCheckmark: false,
+                        label: Text(g),
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) => widget.model.setFavoritesGroup(g),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+
           // Dedicated favorites search box
-          if (!_showRecent && total > 0)
+          if (_tab == _RailTab.favorites && total > 0)
             Padding(
               padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
               child: TextField(
@@ -225,9 +354,39 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
 
           Divider(height: 1, color: scheme.outlineVariant),
 
-          // Favorites or Recent list
+          // Favorites / Recent / Songs list
           Expanded(
-            child: _showRecent
+            child: _tab == _RailTab.songs
+                ? (songs.isEmpty
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Text(
+                              tr(
+                                'Song titles heard on live radio will be logged here.',
+                              ),
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        )
+                      : ListView.builder(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          itemCount: songs.length,
+                          itemBuilder: (ctx, i) => _SongTile(
+                            entry: songs[i],
+                            onCopy: widget.onCopySong != null
+                                ? () => widget.onCopySong!(songs[i].title)
+                                : null,
+                            onLookup: widget.onLookupSong != null
+                                ? (prov) =>
+                                      widget.onLookupSong!(prov, songs[i].title)
+                                : null,
+                          ),
+                        ))
+                : _tab == _RailTab.recent
                 ? (history.isEmpty
                       ? Center(
                           child: Padding(
@@ -290,7 +449,7 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                       ),
                     ),
                   )
-                : searching
+                : filtered
                 ? ListView.builder(
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     itemCount: favorites.length,
@@ -311,6 +470,7 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                           ? () => widget.onCopyStreamUrl!(favorites[i])
                           : null,
                       onRename: () => _renameDialog(favorites[i]),
+                      onSetGroup: () => _groupDialog(favorites[i]),
                       onRemove: () {
                         final removed = widget.model.removeFavorite(
                           favorites[i].uuid,
@@ -344,6 +504,7 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                           ? () => widget.onCopyStreamUrl!(favorites[i])
                           : null,
                       onRename: () => _renameDialog(favorites[i]),
+                      onSetGroup: () => _groupDialog(favorites[i]),
                       onRemove: () {
                         final removed = widget.model.removeFavorite(
                           favorites[i].uuid,
@@ -356,7 +517,7 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                   ),
           ),
 
-          if (!_showRecent && total > 0 && !searching)
+          if (_tab == _RailTab.favorites && total > 0 && !filtered)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
               child: Text(
@@ -476,6 +637,7 @@ class _FavoriteTile extends StatefulWidget {
     this.onOpenWebsite,
     this.onCopyStreamUrl,
     required this.onRename,
+    this.onSetGroup,
     required this.onRemove,
   });
 
@@ -488,6 +650,7 @@ class _FavoriteTile extends StatefulWidget {
   final VoidCallback? onOpenWebsite;
   final VoidCallback? onCopyStreamUrl;
   final VoidCallback onRename;
+  final VoidCallback? onSetGroup;
   final VoidCallback onRemove;
 
   @override
@@ -594,9 +757,14 @@ class _FavoriteTileState extends State<_FavoriteTile> {
                                 : scheme.onSurface,
                           ),
                         ),
-                        if (st.locationLabel.isNotEmpty)
+                        if ((st.group != null && st.group!.isNotEmpty) ||
+                            st.locationLabel.isNotEmpty)
                           Text(
-                            st.locationLabel,
+                            [
+                              if (st.group != null && st.group!.isNotEmpty)
+                                st.group!,
+                              if (st.locationLabel.isNotEmpty) st.locationLabel,
+                            ].join(' · '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.labelSmall?.copyWith(
@@ -628,6 +796,8 @@ class _FavoriteTileState extends State<_FavoriteTile> {
                           widget.onCopyStreamUrl?.call();
                         case 'rename':
                           widget.onRename();
+                        case 'group':
+                          widget.onSetGroup?.call();
                         case 'remove':
                           widget.onRemove();
                       }
@@ -678,6 +848,17 @@ class _FavoriteTileState extends State<_FavoriteTile> {
                           ],
                         ),
                       ),
+                      if (widget.onSetGroup != null)
+                        PopupMenuItem(
+                          value: 'group',
+                          child: Row(
+                            children: [
+                              const Icon(Icons.folder_outlined, size: 17),
+                              const SizedBox(width: 8),
+                              Text(tr('Set group')),
+                            ],
+                          ),
+                        ),
                       PopupMenuItem(
                         value: 'remove',
                         child: Row(
@@ -865,6 +1046,201 @@ class _RecentTile extends StatelessWidget {
                             ],
                           ),
                         ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SetGroupDialog extends StatefulWidget {
+  const _SetGroupDialog({required this.station, required this.existingGroups});
+  final RadioStation station;
+  final List<String> existingGroups;
+
+  @override
+  State<_SetGroupDialog> createState() => _SetGroupDialogState();
+}
+
+class _SetGroupDialogState extends State<_SetGroupDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.station.group ?? '',
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(tr('Set group')),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              maxLength: 48,
+              decoration: InputDecoration(
+                hintText: tr('Group (e.g. Focus)…'),
+                counterText: '',
+              ),
+              onSubmitted: (v) => Navigator.pop(context, v),
+            ),
+            if (widget.existingGroups.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final g in widget.existingGroups)
+                    ActionChip(
+                      label: Text(g),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.pop(context, g),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        if (widget.station.group != null && widget.station.group!.isNotEmpty)
+          TextButton(
+            onPressed: () => Navigator.pop(context, ''),
+            child: Text(tr('Clear')),
+          ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('Cancel')),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: Text(tr('Save')),
+        ),
+      ],
+    );
+  }
+}
+
+class _SongTile extends StatelessWidget {
+  const _SongTile({required this.entry, this.onCopy, this.onLookup});
+
+  final SongLogEntry entry;
+  final VoidCallback? onCopy;
+  final void Function(String provider)? onLookup;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final radii = cornerSizes(context);
+    var ts = '';
+    if (entry.heardAtMs > 0) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(entry.heardAtMs);
+      ts =
+          '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+    }
+    final sub = [
+      if (ts.isNotEmpty) ts,
+      if (entry.stationName.isNotEmpty) entry.stationName,
+    ].join(' · ');
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(radii.control),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(radii.control),
+          onTap: onCopy,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.music_note_rounded,
+                  size: 16,
+                  color: scheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Tooltip(
+                        message: '${entry.title}\n${tr('Click to copy')}',
+                        child: Text(
+                          entry.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (sub.isNotEmpty)
+                        Text(
+                          sub,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (onLookup != null)
+                  PopupMenuButton<String>(
+                    tooltip: tr('Find song'),
+                    icon: Icon(
+                      Icons.more_vert_rounded,
+                      size: 16,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
+                    onSelected: (act) {
+                      if (act == 'copy') {
+                        onCopy?.call();
+                      } else {
+                        onLookup!(act);
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      if (onCopy != null)
+                        PopupMenuItem(
+                          value: 'copy',
+                          child: Text(tr('Copy song title')),
+                        ),
+                      PopupMenuItem(
+                        value: 'musicbrainz',
+                        child: Text(tr('Search MusicBrainz')),
+                      ),
+                      PopupMenuItem(
+                        value: 'youtube_music',
+                        child: Text(tr('Search YouTube Music')),
+                      ),
+                      PopupMenuItem(
+                        value: 'spotify',
+                        child: Text(tr('Search Spotify')),
+                      ),
                     ],
                   ),
               ],

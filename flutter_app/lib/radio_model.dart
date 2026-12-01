@@ -17,6 +17,7 @@ class RadioModel extends ChangeNotifier {
   RadioModel(this.services) {
     _favorites = services.favorites..load();
     _history = services.history..load();
+    _songLog = services.songLog..load();
     _allStations = buildSeedStations();
     _applyFilter();
 
@@ -37,10 +38,12 @@ class RadioModel extends ChangeNotifier {
         }
         if (snap.status == PlaybackStatus.error) {
           _failedUuids.add(st.uuid);
+          if (_scanTimer != null) _scanSecondsLeft = 1;
         } else if (snap.status == PlaybackStatus.playing) {
           _failedUuids.remove(st.uuid);
           if (snap.streamTitle.isNotEmpty) {
             _history.updateTrack(st.uuid, snap.streamTitle);
+            _songLog.record(st, snap.streamTitle);
           }
         }
       }
@@ -56,19 +59,30 @@ class RadioModel extends ChangeNotifier {
   final RadioServices services;
   late final FavoritesStore _favorites;
   late final HistoryStore _history;
+  late final SongLogStore _songLog;
   final Set<String> _failedUuids = {};
   StreamSubscription<PlaybackSnapshot>? _playerSub;
   Timer? _remoteSearchDebounce;
   Timer? _volumeSaveDebounce;
+  Timer? _sleepTimer;
+  int _sleepSecondsLeft = 0;
+  double? _sleepPreFadeVolume;
+  Timer? _scanTimer;
+  int _scanSecondsLeft = 0;
+  void Function(RadioStation station)? onAutoStepStation;
 
   List<RadioStation> _allStations = const [];
   List<RadioStation> _remoteExtra = const [];
   List<RadioStation> _filteredStations = const [];
 
   StationFilterState _filter = const StationFilterState();
+  StationSortMode _sortMode = StationSortMode.popular;
+  double? _sortCenterLat;
+  double? _sortCenterLon;
   String _activeViewId = 'atlas';
   bool _continentOnly = true;
   String _favoritesQuery = '';
+  String _favoritesGroup = '';
   GlobeCluster? _selectedCluster;
 
   PlaybackSnapshot _playback = const PlaybackSnapshot();
@@ -84,20 +98,31 @@ class RadioModel extends ChangeNotifier {
   List<RadioStation> get allStations => _allStations;
   List<RadioStation> get filteredStations => _filteredStations;
   StationFilterState get filter => _filter;
+  StationSortMode get sortMode => _sortMode;
   String get activeViewId => _activeViewId;
   ContinentView get activeView => viewTabFromId(_activeViewId);
   bool get continentOnly => _continentOnly;
   String get favoritesQuery => _favoritesQuery;
+  String get favoritesGroup => _favoritesGroup;
   GlobeCluster? get selectedCluster => _selectedCluster;
   CatalogSource get catalogSource => _catalogSource;
   bool get loadingCatalog => _loadingCatalog;
   bool get remoteSearching => _remoteSearching;
   String? get catalogError => _catalogError;
+  int get sleepSecondsLeft => _sleepSecondsLeft;
+  bool get scanActive => _scanTimer != null;
+  int get scanSecondsLeft => _scanSecondsLeft;
 
   List<RadioStation> get favorites => _favorites.items;
-  List<RadioStation> get filteredFavorites =>
-      _favorites.search(_favoritesQuery);
+  List<String> get favoriteGroups => _favorites.groups;
+  List<RadioStation> get filteredFavorites {
+    final base = _favorites.search(_favoritesQuery);
+    if (_favoritesGroup.isEmpty) return base;
+    return [for (final s in base) if (s.group == _favoritesGroup) s];
+  }
+
   List<HistoryEntry> get history => _history.items;
+  List<SongLogEntry> get songLog => _songLog.items;
   bool isFavorite(String uuid) => _favorites.contains(uuid);
 
   /// Stations currently displayed in the right-hand drawer.
@@ -253,24 +278,85 @@ class RadioModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _applyFilter() {
-    final local = filterStations(_allStations, _filter);
-    if (_remoteExtra.isEmpty) {
-      _filteredStations = local;
-      return;
-    }
-    final seen = <String>{for (final s in local) s.uuid};
-    final merged = List<RadioStation>.from(local);
-    for (final s in filterStations(_remoteExtra, _filter)) {
-      if (seen.add(s.uuid)) merged.add(s);
-    }
-    _filteredStations = merged;
+  void setSortMode(
+    StationSortMode mode, {
+    double? centerLat,
+    double? centerLon,
+  }) {
+    _sortMode = mode;
+    _sortCenterLat = centerLat;
+    _sortCenterLon = centerLon;
+    _applyFilter();
+    notifyListeners();
   }
 
-  // --- Favorites management ---
+  void setHdOnly(bool hdOnly) {
+    if (_filter.hdOnly == hdOnly) return;
+    _filter = _filter.copyWith(hdOnly: hdOnly);
+    _selectedCluster = null;
+    _applyFilter();
+    notifyListeners();
+  }
+
+  void setExactGeoOnly(bool exactGeoOnly) {
+    if (_filter.exactGeoOnly == exactGeoOnly) return;
+    _filter = _filter.copyWith(exactGeoOnly: exactGeoOnly);
+    _selectedCluster = null;
+    _applyFilter();
+    notifyListeners();
+  }
+
+  void _applyFilter() {
+    final local = filterStations(_allStations, _filter);
+    List<RadioStation> combined;
+    if (_remoteExtra.isEmpty) {
+      combined = local;
+    } else {
+      final seen = <String>{for (final s in local) s.uuid};
+      combined = List<RadioStation>.from(local);
+      for (final s in filterStations(_remoteExtra, _filter)) {
+        if (seen.add(s.uuid)) combined.add(s);
+      }
+    }
+    _filteredStations = sortStations(
+      combined,
+      _sortMode,
+      centerLat: _sortCenterLat,
+      centerLon: _sortCenterLon,
+    );
+  }
+
+  // --- Favorites, Mood Groups, History & Song Log ---
   void setFavoritesQuery(String query) {
     if (_favoritesQuery == query) return;
     _favoritesQuery = query;
+    notifyListeners();
+  }
+
+  void setFavoritesGroup(String group) {
+    if (_favoritesGroup == group) return;
+    _favoritesGroup = group;
+    notifyListeners();
+  }
+
+  void setFavoriteGroup(String uuid, String? group) {
+    if (_favorites.setGroup(uuid, group)) {
+      if (_favoritesGroup.isNotEmpty &&
+          !_favorites.groups.contains(_favoritesGroup)) {
+        _favoritesGroup = '';
+      }
+      notifyListeners();
+    }
+  }
+
+  int importFavorites(Iterable<RadioStation> stations) {
+    final added = _favorites.importStations(stations);
+    if (added > 0) notifyListeners();
+    return added;
+  }
+
+  void clearSongs() {
+    _songLog.clear();
     notifyListeners();
   }
 
@@ -330,11 +416,11 @@ class RadioModel extends ChangeNotifier {
   }
 
   /// Context-aware Previous (-1) / Next (+1) station surfing.
-  Future<RadioStation?> stepStation(int delta) async {
+  Future<RadioStation?> stepStation(int delta, {bool skipFailed = false}) async {
     final active = _playback.station;
     final favs = _favorites.items;
     final List<RadioStation> pool;
-    if (_selectedCluster != null && _selectedCluster!.stations.isNotEmpty) {
+    if (_selectedCluster != null && _selectedCluster!.stations.length > 1) {
       pool = _selectedCluster!.stations;
     } else if (active != null &&
         favs.length > 1 &&
@@ -344,7 +430,7 @@ class RadioModel extends ChangeNotifier {
       pool = _filteredStations.isNotEmpty ? _filteredStations : _allStations;
     }
     if (pool.isEmpty) return null;
-    final RadioStation pick;
+    RadioStation pick;
     if (active == null) {
       pick = pool.first;
     } else {
@@ -352,12 +438,113 @@ class RadioModel extends ChangeNotifier {
       pick = idx < 0
           ? pool.first
           : pool[(idx + delta % pool.length + pool.length) % pool.length];
+      if (skipFailed && pool.length > 1) {
+        final base = idx < 0 ? 0 : idx;
+        for (var step = 1; step <= pool.length; step++) {
+          final cand =
+              pool[(base + delta * step % pool.length + pool.length) % pool.length];
+          if (!_failedUuids.contains(cand.uuid)) {
+            pick = cand;
+            break;
+          }
+        }
+      }
     }
     await playStation(pick);
     return pick;
   }
 
-  Future<void> pausePlayback() => services.player.pause();
+  // --- Sleep timer (with 10-second gentle fade-out) ---
+  void setSleepTimer(int minutes) {
+    cancelSleepTimer(restoreVolume: true);
+    if (minutes <= 0) {
+      notifyListeners();
+      return;
+    }
+    _sleepSecondsLeft = minutes * 60;
+    notifyListeners();
+    _sleepTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_disposed) return;
+      _sleepSecondsLeft -= 1;
+      if (_sleepSecondsLeft <= 0) {
+        final preVol = _sleepPreFadeVolume;
+        _sleepTimer?.cancel();
+        _sleepTimer = null;
+        _sleepSecondsLeft = 0;
+        _sleepPreFadeVolume = null;
+        unawaited(
+          stopPlayback().then((_) {
+            if (!_disposed && preVol != null) {
+              unawaited(services.player.setVolume(preVol));
+            }
+          }),
+        );
+        notifyListeners();
+        return;
+      }
+      if (_sleepSecondsLeft <= 10) {
+        _sleepPreFadeVolume ??= _playback.volume;
+        final faded = (_sleepPreFadeVolume! * (_sleepSecondsLeft / 10.0)).clamp(
+          0.0,
+          100.0,
+        );
+        unawaited(services.player.setVolume(faded));
+      }
+      notifyListeners();
+    });
+  }
+
+  void cancelSleepTimer({bool restoreVolume = true}) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepSecondsLeft = 0;
+    final preVol = _sleepPreFadeVolume;
+    _sleepPreFadeVolume = null;
+    if (restoreVolume && preVol != null && !_disposed) {
+      unawaited(services.player.setVolume(preVol));
+    }
+  }
+
+  // --- Car-radio Scan mode ---
+  void toggleScanMode() {
+    if (_scanTimer != null) {
+      stopScanMode();
+      return;
+    }
+    _scanSecondsLeft = 12;
+    notifyListeners();
+    unawaited(
+      stepStation(1, skipFailed: true).then((st) {
+        if (st != null && !_disposed) onAutoStepStation?.call(st);
+      }),
+    );
+    _scanTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_disposed) return;
+      _scanSecondsLeft -= 1;
+      if (_scanSecondsLeft <= 0) {
+        _scanSecondsLeft = 12;
+        unawaited(
+          stepStation(1, skipFailed: true).then((st) {
+            if (st != null && !_disposed) onAutoStepStation?.call(st);
+          }),
+        );
+      }
+      notifyListeners();
+    });
+  }
+
+  void stopScanMode() {
+    if (_scanTimer == null) return;
+    _scanTimer?.cancel();
+    _scanTimer = null;
+    _scanSecondsLeft = 0;
+    notifyListeners();
+  }
+
+  Future<void> pausePlayback() {
+    stopScanMode();
+    return services.player.pause();
+  }
 
   Future<void> resumePlayback() async {
     final st = _playback.station ?? services.lastStation.load();
@@ -365,7 +552,10 @@ class RadioModel extends ChangeNotifier {
     await playStation(st);
   }
 
-  Future<void> stopPlayback() => services.player.stop();
+  Future<void> stopPlayback() {
+    stopScanMode();
+    return services.player.stop();
+  }
 
   /// Space bar / main transport button: toggles Play and Pause cleanly.
   Future<void> togglePlayPause() async {
@@ -446,6 +636,8 @@ class RadioModel extends ChangeNotifier {
     _disposed = true;
     _remoteSearchDebounce?.cancel();
     _volumeSaveDebounce?.cancel();
+    _sleepTimer?.cancel();
+    _scanTimer?.cancel();
     services.playbackPublisher.clear();
     services.tileCache.dispose();
     unawaited(_playerSub?.cancel());

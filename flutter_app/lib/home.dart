@@ -77,6 +77,9 @@ class RadioHomeState extends State<RadioHome> {
         _osmController.jumpTo(view.centerLat, view.centerLon, view.osmZoom);
       }
     }
+    widget.model.onAutoStepStation = (st) {
+      if (mounted) _flyToStation(st, globeMinZoom: 1.9);
+    };
     widget.model.addListener(_onModelChanged);
     HardwareKeyboard.instance.addHandler(_onKey);
   }
@@ -84,6 +87,7 @@ class RadioHomeState extends State<RadioHome> {
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onKey);
+    widget.model.onAutoStepStation = null;
     widget.model.removeListener(_onModelChanged);
     _globeController.dispose();
     _osmController.dispose();
@@ -250,6 +254,14 @@ class RadioHomeState extends State<RadioHome> {
     }
     if (logical == LogicalKeyboardKey.keyC && !keys.isShiftPressed) {
       unawaited(_copyActiveTrack());
+      return true;
+    }
+    if (logical == LogicalKeyboardKey.keyX && !keys.isShiftPressed) {
+      _toggleScanMode();
+      return true;
+    }
+    if (logical == LogicalKeyboardKey.keyT && !keys.isShiftPressed) {
+      _cycleSleepTimer();
       return true;
     }
     if (logical == LogicalKeyboardKey.keyB &&
@@ -447,6 +459,8 @@ class RadioHomeState extends State<RadioHome> {
       ('R', tr('Surprise me')),
       ('F', tr('Favorite')),
       ('C', tr('Copy song title')),
+      ('X', tr('Scan mode (12s preview)')),
+      ('T', tr('Sleep timer')),
       ('1–9', tr('Play favorite slot')),
       ('Ctrl+1–8', tr('Switch map tab')),
       ('/  ·  Ctrl+F', tr('Search stations')),
@@ -511,6 +525,9 @@ class RadioHomeState extends State<RadioHome> {
     );
   }
 
+  void flyToStation(RadioStation station) =>
+      _flyToStation(station, globeMinZoom: 1.9);
+
   void _flyToStation(RadioStation station, {double globeMinZoom = 1.9}) {
     if (!station.hasValidGeo) return;
     final view = widget.model.activeView;
@@ -561,6 +578,164 @@ class RadioHomeState extends State<RadioHome> {
       await Process.start('xdg-open', [url], mode: ProcessStartMode.detached);
     } on Object {
       // Ignore if xdg-open is unavailable in headless/minimal environments.
+    }
+  }
+
+  void _showToast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text(message),
+        ),
+      );
+  }
+
+  void _setSleepTimer(int minutes) {
+    widget.model.setSleepTimer(minutes);
+    if (minutes <= 0) {
+      _showToast(tr('Sleep timer off'));
+    } else {
+      _showToast(trf('Sleep timer set for {0} min', [minutes]));
+    }
+  }
+
+  void _cycleSleepTimer() {
+    final left = widget.model.sleepSecondsLeft;
+    if (left <= 0) {
+      _setSleepTimer(15);
+    } else if (left <= 15 * 60) {
+      _setSleepTimer(30);
+    } else if (left <= 30 * 60) {
+      _setSleepTimer(60);
+    } else if (left <= 60 * 60) {
+      _setSleepTimer(90);
+    } else {
+      _setSleepTimer(0);
+    }
+  }
+
+  void _toggleScanMode() {
+    final willScan = !widget.model.scanActive;
+    widget.model.toggleScanMode();
+    _showToast(willScan ? tr('Scan mode started (12s)') : tr('Scan mode stopped'));
+  }
+
+  void _onSortChanged(StationSortMode mode) {
+    if (mode == StationSortMode.nearest) {
+      final isGlobe = widget.model.activeView.isGlobe;
+      final lat = isGlobe
+          ? _globeController.camera.centerLatDeg
+          : _osmController.camera.centerLat;
+      final lon = isGlobe
+          ? _globeController.camera.centerLonDeg
+          : _osmController.camera.centerLon;
+      widget.model.setSortMode(mode, centerLat: lat, centerLon: lon);
+    } else {
+      widget.model.setSortMode(mode);
+    }
+  }
+
+  Future<void> _copySong(String title) async {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: trimmed));
+    final clipped =
+        trimmed.length > 48 ? '${trimmed.substring(0, 48)}…' : trimmed;
+    _showToast(trf('Copied: {0}', [clipped]));
+  }
+
+  Future<void> _lookupSong(String provider, String title) async {
+    final url = lookupSongUrl(provider, title);
+    if (!isSafeStreamUrl(url)) return;
+    try {
+      await Process.start('xdg-open', [url], mode: ProcessStartMode.detached);
+    } on Object {
+      // Ignore if xdg-open is unavailable in headless/minimal environments.
+    }
+  }
+
+  String _musicExportPath(String fileName) {
+    final home = Platform.environment['HOME'] ?? '/tmp';
+    final musicDir = Directory('$home/Music');
+    final base = musicDir.existsSync() ? musicDir.path : home;
+    return '$base/$fileName';
+  }
+
+  void _exportSongsCsv() {
+    final entries = widget.model.songLog;
+    if (entries.isEmpty) return;
+    try {
+      final path = _musicExportPath('Maprisma Radio Songs.csv');
+      exportSongsCsvFile(path, entries);
+      _showToast(trf('Exported {0} songs to {1}', [entries.length, path]));
+    } on Object {
+      _showToast(tr('Export failed'));
+    }
+  }
+
+  void _exportFavoritesM3u() {
+    final favs = widget.model.favorites;
+    if (favs.isEmpty) return;
+    try {
+      final path = _musicExportPath('Maprisma Radio Favorites.m3u');
+      exportM3uFile(path, favs);
+      _showToast(trf('Exported {0} favorites to {1}', [favs.length, path]));
+    } on Object {
+      _showToast(tr('Export failed'));
+    }
+  }
+
+  void _exportFavoritesJson() {
+    final favs = widget.model.favorites;
+    if (favs.isEmpty) return;
+    try {
+      final path = _musicExportPath('Maprisma Radio Favorites.json');
+      exportJsonFavoritesFile(path, favs);
+      _showToast(trf('Exported {0} favorites to {1}', [favs.length, path]));
+    } on Object {
+      _showToast(tr('Export failed'));
+    }
+  }
+
+  void _syncEarthRadioMap() {
+    final incoming = loadEarthRadioMapFavorites();
+    if (incoming.isEmpty) {
+      _showToast(tr('No Earth Radio Map favorites found'));
+      return;
+    }
+    final added = widget.model.importFavorites(incoming);
+    if (added > 0) {
+      _showToast(trf('Imported {0} favorites from Earth Radio Map', [added]));
+    } else {
+      _showToast(tr('All Earth Radio Map favorites are already saved'));
+    }
+  }
+
+  Future<void> _showAddCustomStationDialog() async {
+    final created = await showDialog<RadioStation>(
+      context: context,
+      builder: (_) => const _AddCustomStationDialog(),
+    );
+    if (created == null || !mounted) return;
+    widget.model.importFavorites([created]);
+    unawaited(widget.model.playStation(created));
+    _showToast(trf('Added "{0}" to favorites', [created.displayName]));
+  }
+
+  Future<void> _showImportPlaylistDialog() async {
+    final stations = await showDialog<List<RadioStation>>(
+      context: context,
+      builder: (_) => const _ImportPlaylistDialog(),
+    );
+    if (stations == null || stations.isEmpty || !mounted) return;
+    final added = widget.model.importFavorites(stations);
+    if (added > 0) {
+      _showToast(trf('Imported {0} stations into favorites', [added]));
+    } else {
+      _showToast(tr('All stations in this playlist are already saved'));
     }
   }
 
@@ -885,6 +1060,7 @@ class RadioHomeState extends State<RadioHome> {
           model: widget.model,
           onSetting: widget.onSetting,
           onBack: () => setState(() => _showSettings = false),
+          onSyncEarthRadioMap: _syncEarthRadioMap,
         ),
       );
     }
@@ -893,6 +1069,7 @@ class RadioHomeState extends State<RadioHome> {
     final scheme = theme.colorScheme;
     final radii = cornerSizes(context);
     final autoRotate = widget.settings['auto_rotate'] != false;
+    final dayNight = widget.settings['day_night'] != false;
     final showBorders = widget.settings['show_borders'] != false;
     final skin = _activeSkin(theme.brightness);
     final activeView = widget.model.activeView;
@@ -1056,6 +1233,7 @@ class RadioHomeState extends State<RadioHome> {
                                     ? null
                                     : skin,
                                 autoRotate: autoRotate,
+                                dayNight: dayNight,
                                 isPlaying: widget.model.playback.isActive,
                                 active: widget.windowVisible && isGlobe,
                                 onClusterTap: _onClusterTap,
@@ -1266,6 +1444,7 @@ class RadioHomeState extends State<RadioHome> {
                                           children: _stageControlButtons(
                                             isGlobe: isGlobe,
                                             autoRotate: autoRotate,
+                                            dayNight: dayNight,
                                             activeView: activeView,
                                             skin: skin,
                                             scheme: scheme,
@@ -1301,6 +1480,7 @@ class RadioHomeState extends State<RadioHome> {
                                             ..._stageControlButtons(
                                               isGlobe: isGlobe,
                                               autoRotate: autoRotate,
+                                              dayNight: dayNight,
                                               activeView: activeView,
                                               skin: skin,
                                               scheme: scheme,
@@ -1321,6 +1501,17 @@ class RadioHomeState extends State<RadioHome> {
                         onFlyOnly: _flyOnly,
                         onOpenWebsite: _openWebsite,
                         onCopyStreamUrl: _copyStreamUrl,
+                        onCopySong: (title) => unawaited(_copySong(title)),
+                        onLookupSong: (prov, title) =>
+                            unawaited(_lookupSong(prov, title)),
+                        onExportSongs: _exportSongsCsv,
+                        onAddCustom: () =>
+                            unawaited(_showAddCustomStationDialog()),
+                        onImportPlaylist: () =>
+                            unawaited(_showImportPlaylistDialog()),
+                        onExportM3u: _exportFavoritesM3u,
+                        onExportJson: _exportFavoritesJson,
+                        onSyncEarthRadioMap: _syncEarthRadioMap,
                         onClose: () {
                           setState(() => _favoritesOpen = false);
                           widget.onSetting('favorites_open', false);
@@ -1336,6 +1527,7 @@ class RadioHomeState extends State<RadioHome> {
                         onOpenWebsite: _openWebsite,
                         onCopyStreamUrl: _copyStreamUrl,
                         onToggleFavorite: _toggleFavoriteWithUndo,
+                        onSortChanged: _onSortChanged,
                         onClose: () {
                           setState(() => _drawerOpen = false);
                           widget.model.selectCluster(null);
@@ -1413,6 +1605,8 @@ class RadioHomeState extends State<RadioHome> {
                   onRetry: () => unawaited(widget.model.retryActiveStation()),
                   onCopyTrack: () => unawaited(_copyActiveTrack()),
                   onToggleFavorite: _toggleFavoriteWithUndo,
+                  onToggleScan: _toggleScanMode,
+                  onSetSleepTimer: _setSleepTimer,
                 ),
               ],
             ),
@@ -1530,6 +1724,7 @@ class RadioHomeState extends State<RadioHome> {
   List<Widget> _stageControlButtons({
     required bool isGlobe,
     required bool autoRotate,
+    required bool dayNight,
     required ContinentView activeView,
     required MapSkin skin,
     required ColorScheme scheme,
@@ -1589,6 +1784,18 @@ class RadioHomeState extends State<RadioHome> {
         icon: Icon(
           autoRotate ? Icons.sync_rounded : Icons.sync_disabled_rounded,
           color: autoRotate ? scheme.primary : scheme.onSurfaceVariant,
+        ),
+      ),
+    if (isGlobe)
+      IconButton(
+        key: const ValueKey('toggle-day-night'),
+        tooltip: tr('Live Day/Night terminator'),
+        visualDensity: VisualDensity.compact,
+        iconSize: 18,
+        onPressed: () => widget.onSetting('day_night', !dayNight),
+        icon: Icon(
+          dayNight ? Icons.wb_twilight_rounded : Icons.light_mode_outlined,
+          color: dayNight ? scheme.primary : scheme.onSurfaceVariant,
         ),
       ),
   ];
@@ -1706,6 +1913,236 @@ class _PanelResizeHandleState extends State<_PanelResizeHandle> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _AddCustomStationDialog extends StatefulWidget {
+  const _AddCustomStationDialog();
+
+  @override
+  State<_AddCustomStationDialog> createState() =>
+      _AddCustomStationDialogState();
+}
+
+class _AddCustomStationDialogState extends State<_AddCustomStationDialog> {
+  final _nameCtrl = TextEditingController();
+  final _urlCtrl = TextEditingController();
+  final _siteCtrl = TextEditingController();
+  final _countryCtrl = TextEditingController();
+  final _groupCtrl = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _urlCtrl.dispose();
+    _siteCtrl.dispose();
+    _countryCtrl.dispose();
+    _groupCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(tr('Add custom stream')),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: _nameCtrl,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: tr('Station name'),
+                  hintText: tr('e.g. SomaFM Groove Salad'),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _urlCtrl,
+                decoration: InputDecoration(
+                  labelText: tr('Stream URL (http / https)'),
+                  hintText: 'https://…',
+                  errorText: _errorText,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _siteCtrl,
+                decoration: InputDecoration(
+                  labelText: tr('Website (optional)'),
+                  hintText: 'https://…',
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _countryCtrl,
+                      decoration: InputDecoration(
+                        labelText: tr('Country (optional)'),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: _groupCtrl,
+                      decoration: InputDecoration(
+                        labelText: tr('Group (optional)'),
+                        hintText: tr('e.g. Focus'),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('Cancel')),
+        ),
+        FilledButton(
+          onPressed: () {
+            final st = createCustomStation(
+              name: _nameCtrl.text,
+              streamUrl: _urlCtrl.text,
+              homepage: _siteCtrl.text,
+              country: _countryCtrl.text,
+              group: _groupCtrl.text,
+            );
+            if (st == null) {
+              setState(
+                () => _errorText = tr(
+                  'Enter a valid http:// or https:// stream URL',
+                ),
+              );
+              return;
+            }
+            Navigator.pop(context, st);
+          },
+          child: Text(tr('Add & Play')),
+        ),
+      ],
+    );
+  }
+}
+
+class _ImportPlaylistDialog extends StatefulWidget {
+  const _ImportPlaylistDialog();
+
+  @override
+  State<_ImportPlaylistDialog> createState() => _ImportPlaylistDialogState();
+}
+
+class _ImportPlaylistDialogState extends State<_ImportPlaylistDialog> {
+  final _pathCtrl = TextEditingController();
+  final _pasteCtrl = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _pathCtrl.dispose();
+    _pasteCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(tr('Import playlist (M3U / PLS / JSON)')),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _pathCtrl,
+                      decoration: InputDecoration(
+                        labelText: tr('Playlist file path'),
+                        hintText: '/path/to/favorites.m3u',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  OutlinedButton(
+                    onPressed: () async {
+                      try {
+                        final res = await Process.run('zenity', [
+                          '--file-selection',
+                          '--title=${tr('Import playlist (M3U / PLS / JSON)')}',
+                          '--file-filter=Playlists | *.m3u *.m3u8 *.pls *.json',
+                        ]);
+                        if (res.exitCode == 0 && mounted) {
+                          final picked = (res.stdout as String).trim();
+                          if (picked.isNotEmpty) {
+                            _pathCtrl.text = picked;
+                            setState(() => _errorText = null);
+                          }
+                        }
+                      } on Object {
+                        // zenity unavailable; user can paste path or text directly.
+                      }
+                    },
+                    child: Text(tr('Browse')),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _pasteCtrl,
+                minLines: 4,
+                maxLines: 7,
+                decoration: InputDecoration(
+                  labelText: tr('Or paste M3U / PLS / JSON content'),
+                  alignLabelWithHint: true,
+                  border: const OutlineInputBorder(),
+                  errorText: _errorText,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('Cancel')),
+        ),
+        FilledButton(
+          onPressed: () {
+            final filePath = _pathCtrl.text.trim();
+            final pasted = _pasteCtrl.text.trim();
+            List<RadioStation> parsed = const [];
+            if (filePath.isNotEmpty) {
+              parsed = importPlaylistFile(filePath);
+            } else if (pasted.isNotEmpty) {
+              parsed = parsePlaylistText(pasted);
+            }
+            if (parsed.isEmpty) {
+              setState(
+                () => _errorText = tr('No valid http/https stations found'),
+              );
+              return;
+            }
+            Navigator.pop(context, parsed);
+          },
+          child: Text(tr('Import')),
+        ),
+      ],
     );
   }
 }

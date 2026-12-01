@@ -112,11 +112,13 @@ class RadioStation {
     String? continent,
     int? categoryMask,
     this.customName,
+    this.group,
   }) : continent = continent ?? continentForStation(countryCode, lat, lon),
        categoryMask = categoryMask ?? computeCategoryMask(tags, name: name),
        _searchIndex = _buildSearchIndex(
          name: name,
          customName: customName,
+         group: group,
          country: country,
          countryCode: countryCode,
          state: state,
@@ -144,6 +146,7 @@ class RadioStation {
   final String continent;
   final int categoryMask;
   final String? customName;
+  final String? group;
   final String _searchIndex;
 
   /// Display title (uses user's custom favorite nickname if set).
@@ -195,29 +198,34 @@ class RadioStation {
     return (categoryMask & category.bit) != 0;
   }
 
-  RadioStation copyWith({String? customName, bool clearCustomName = false}) =>
-      RadioStation(
-        uuid: uuid,
-        name: name,
-        streamUrl: streamUrl,
-        homepage: homepage,
-        favicon: favicon,
-        tags: tags,
-        country: country,
-        countryCode: countryCode,
-        state: state,
-        language: language,
-        codec: codec,
-        bitrate: bitrate,
-        votes: votes,
-        clickCount: clickCount,
-        lat: lat,
-        lon: lon,
-        estimatedGeo: estimatedGeo,
-        continent: continent,
-        categoryMask: categoryMask,
-        customName: clearCustomName ? null : (customName ?? this.customName),
-      );
+  RadioStation copyWith({
+    String? customName,
+    bool clearCustomName = false,
+    String? group,
+    bool clearGroup = false,
+  }) => RadioStation(
+    uuid: uuid,
+    name: name,
+    streamUrl: streamUrl,
+    homepage: homepage,
+    favicon: favicon,
+    tags: tags,
+    country: country,
+    countryCode: countryCode,
+    state: state,
+    language: language,
+    codec: codec,
+    bitrate: bitrate,
+    votes: votes,
+    clickCount: clickCount,
+    lat: lat,
+    lon: lon,
+    estimatedGeo: estimatedGeo,
+    continent: continent,
+    categoryMask: categoryMask,
+    customName: clearCustomName ? null : (customName ?? this.customName),
+    group: clearGroup ? null : (group ?? this.group),
+  );
 
   /// Parse a station from the Radio Browser API JSON payload.
   /// Returns null if the station has no valid HTTP(S) stream URL or empty name.
@@ -298,11 +306,17 @@ class RadioStation {
     );
   }
 
-  /// Parse a station from our compact cache / favorites JSON format.
+  /// Parse a station from our compact cache / favorites JSON format (also accepts Earth Radio Map snake_case).
   static RadioStation? fromJson(Map<String, dynamic> json) {
-    final uuid = (json['uuid'] as String? ?? '').trim();
+    final uuid = (json['uuid'] as String? ?? json['stationuuid'] as String? ?? '')
+        .trim();
     final name = (json['name'] as String? ?? '').trim();
-    final streamUrl = (json['streamUrl'] as String? ?? '').trim();
+    final streamUrl =
+        (json['streamUrl'] as String? ??
+                json['url_resolved'] as String? ??
+                json['url'] as String? ??
+                '')
+            .trim();
     if (uuid.isEmpty || name.isEmpty || !isSafeStreamUrl(streamUrl)) {
       return null;
     }
@@ -310,10 +324,14 @@ class RadioStation {
     final tags = rawTags is List
         ? rawTags.whereType<String>().toList()
         : const <String>[];
-    final cc = (json['countryCode'] as String? ?? '').trim().toUpperCase();
+    final cc =
+        (json['countryCode'] as String? ?? json['country_code'] as String? ?? '')
+            .trim()
+            .toUpperCase();
     var lat = (json['lat'] as num?)?.toDouble();
     var lon = (json['lon'] as num?)?.toDouble();
-    var estimatedGeo = json['estimatedGeo'] == true;
+    var estimatedGeo =
+        json['estimatedGeo'] == true || json['estimated_geo'] == true;
     if ((lat == null || lon == null) && cc.isNotEmpty) {
       final est = estimatedCoordsForCountry(cc, uuid);
       if (est != null) {
@@ -322,6 +340,10 @@ class RadioStation {
         estimatedGeo = true;
       }
     }
+    final customName =
+        (json['customName'] as String? ?? json['custom_name'] as String?)
+            ?.trim();
+    final group = (json['group'] as String?)?.trim();
     return RadioStation(
       uuid: uuid,
       name: name,
@@ -336,12 +358,16 @@ class RadioStation {
       codec: json['codec'] as String? ?? '',
       bitrate: (json['bitrate'] as num?)?.toInt() ?? 0,
       votes: (json['votes'] as num?)?.toInt() ?? 0,
-      clickCount: (json['clickCount'] as num?)?.toInt() ?? 0,
+      clickCount:
+          ((json['clickCount'] ?? json['click_count']) as num?)?.toInt() ?? 0,
       lat: lat,
       lon: lon,
       estimatedGeo: estimatedGeo,
       categoryMask: (json['categoryMask'] as num?)?.toInt(),
-      customName: json['customName'] as String?,
+      customName: (customName != null && customName.isNotEmpty)
+          ? customName
+          : null,
+      group: (group != null && group.isNotEmpty) ? group : null,
     );
   }
 
@@ -366,6 +392,7 @@ class RadioStation {
     'categoryMask': categoryMask,
     if (customName != null && customName!.trim().isNotEmpty)
       'customName': customName!.trim(),
+    if (group != null && group!.trim().isNotEmpty) 'group': group!.trim(),
   };
 
   static String _cleanName(String raw) =>
@@ -386,6 +413,7 @@ class RadioStation {
   static String _buildSearchIndex({
     required String name,
     required String? customName,
+    required String? group,
     required String country,
     required String countryCode,
     required String state,
@@ -395,6 +423,7 @@ class RadioStation {
     final parts = <String>[
       name,
       if (customName != null && customName.isNotEmpty) customName,
+      if (group != null && group.isNotEmpty) group,
       country,
       countryCode,
       state,
