@@ -75,8 +75,13 @@ class PlaybackStatePublisher {
         PlaybackStatus.stopped || PlaybackStatus.error => 'stopped',
       };
 
-  static String _truncate(String s, int maxChars) =>
-      s.length <= maxChars ? s : '${s.substring(0, maxChars - 1)}…';
+  static String _truncate(String s, int maxChars) {
+    if (s.length <= maxChars) return s;
+    var end = maxChars - 1;
+    final last = s.codeUnitAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end--; // keep surrogate pairs whole
+    return '${s.substring(0, end)}…';
+  }
 
   void publish(PlaybackSnapshot snapshot) {
     if (_startTime <= 0) return;

@@ -198,4 +198,52 @@ void main() {
       expect(cleanStreamTitle('x\u0000y'), 'x y');
     });
   });
+
+  group('write paths keep surrogate pairs whole (agy round 1 Lows)', () {
+    late Directory root;
+    setUp(() => root = Directory.systemTemp.createTempSync('radio-lows-'));
+    tearDown(() => root.deleteSync(recursive: true));
+
+    bool loneHigh(String s) => s.isNotEmpty && (s.codeUnitAt(s.length - 1) & 0xfc00) == 0xd800;
+    final station = RadioStation(uuid: 'u1', name: 'FIP', streamUrl: 'https://example.org/s');
+    final cut = '${'a' * 179}\u{1F4FB}tail';
+
+    test('history record and updateTrack', () {
+      final history = HistoryStore('${root.path}/history.json');
+      history.record(station, lastTitle: cut);
+      expect(history.items.single.lastTitle, 'a' * 179);
+      expect(history.updateTrack('u1', 'Bad\u0000title\nhere'), isTrue);
+      expect(history.items.single.lastTitle, 'Bad title here');
+      history.updateTrack('u1', '${'b' * 178}\u{1F4FB}tail');
+      expect(history.items.single.lastTitle, '${'b' * 178}\u{1F4FB}');
+      expect(utf8.decode(File('${root.path}/history.json').readAsBytesSync()), isNot(contains('\uFFFD')));
+    });
+
+    test('song log record', () {
+      final songs = SongLogStore('${root.path}/songs.json');
+      expect(songs.record(station, cut), isTrue);
+      expect(songs.items.first.title, 'a' * 179);
+      expect(loneHigh(songs.items.first.title), isFalse);
+    });
+
+    test('playback.json truncation', () {
+      final file = '${root.path}/state/playback.json';
+      final publisher = PlaybackStatePublisher(file);
+      publisher.publish(PlaybackSnapshot(
+        status: PlaybackStatus.playing,
+        station: RadioStation(uuid: 'u2', name: '${'s' * 158}\u{1F4FB}x', streamUrl: 'https://example.org/s'),
+        streamTitle: '${'t' * 238}\u{1F4FB}x',
+      ));
+      expect(File(file).existsSync(), isTrue);
+      final raw = File(file).readAsStringSync();
+      expect(raw, isNot(contains('\uFFFD')));
+      final json = jsonDecode(raw) as Map<String, dynamic>;
+      expect(json['station'], '${'s' * 158}…');
+      expect(json['title'], '${'t' * 238}…');
+    });
+
+    test('episode titles reach the player cleaned', () {
+      expect(cleanStreamTitle('Ep\u001b[2J\nisode ${'e' * 400}').length, lessThanOrEqualTo(256));
+    });
+  });
 }

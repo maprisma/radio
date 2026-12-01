@@ -760,7 +760,7 @@ class MpvRadioPlayer implements RadioPlayer {
         _snapshot.copyWith(
           status: PlaybackStatus.error,
           station: station,
-          streamTitle: contribution.title,
+          streamTitle: cleanStreamTitle(contribution.title),
           isOnDemand: true,
           positionSec: 0.0,
           durationSec: clampMediaSeconds(contribution.durationSec) ?? 0.0,
@@ -787,7 +787,7 @@ class MpvRadioPlayer implements RadioPlayer {
       _snapshot.copyWith(
         status: PlaybackStatus.connecting,
         station: station,
-        streamTitle: contribution.title,
+        streamTitle: cleanStreamTitle(contribution.title),
         isOnDemand: true,
         positionSec: safeStart,
         durationSec: contribution.durationSec.toDouble(),
@@ -1086,7 +1086,7 @@ class FakeRadioPlayer implements RadioPlayer {
       _snapshot.copyWith(
         status: PlaybackStatus.playing,
         station: contribution.toStation(),
-        streamTitle: contribution.title,
+        streamTitle: cleanStreamTitle(contribution.title),
         isOnDemand: true,
         positionSec: startAtSec > 0 ? startAtSec : 0.0,
         durationSec: contribution.durationSec.toDouble(),

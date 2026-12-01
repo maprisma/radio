@@ -116,7 +116,7 @@ class SongLogStore {
         trimmed.toLowerCase() == station.displayName.toLowerCase()) {
       return false;
     }
-    final clipped = trimmed.length > 180 ? trimmed.substring(0, 180) : trimmed;
+    final clipped = cleanLabelText(trimmed, maxLength: 180);
     if (_items.isNotEmpty &&
         _items.first.title == clipped &&
         _items.first.stationUuid == station.uuid) {

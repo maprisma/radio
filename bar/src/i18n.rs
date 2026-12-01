@@ -47,17 +47,46 @@ pub fn tr(english: &str) -> String {
     tr_in(CURRENT.load(Ordering::Relaxed), english)
 }
 
+/// Fills `{0}`, `{1}`, … in one pass, so a value that contains `{1}` is never expanded again.
 pub fn trf(english: &str, values: &[&str]) -> String {
-    let mut out = tr(english);
-    for (i, v) in values.iter().enumerate() {
-        out = out.replace(&format!("{{{i}}}"), v);
+    fill(&tr(english), values)
+}
+
+fn fill(template: &str, values: &[&str]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let slot = after
+            .find('}')
+            .and_then(|end| after[..end].parse::<usize>().ok().map(|i| (i, end)))
+            .and_then(|(i, end)| values.get(i).map(|v| (*v, end)));
+        match slot {
+            Some((v, end)) => {
+                out.push_str(v);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
     }
+    out.push_str(rest);
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fill_is_single_pass() {
+        assert_eq!(fill("Playing: {0} — {1}", &["A {1} B", "T"]), "Playing: A {1} B — T");
+        assert_eq!(fill("{1}/{0}/{2}/{x}/{", &["a", "b"]), "b/a/{2}/{x}/{");
+        assert_eq!(fill("{0}", &["{0}{0}"]), "{0}{0}");
+    }
 
     #[test]
     fn languages() {
