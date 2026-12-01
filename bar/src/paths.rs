@@ -33,6 +33,14 @@ impl Paths {
         self.runtime.as_ref().map(|r| r.join("window.pid"))
     }
 
+    pub fn playback_file(&self) -> Option<PathBuf> {
+        self.runtime.as_ref().map(|r| r.join("playback.json"))
+    }
+
+    pub fn last_station_file(&self) -> PathBuf {
+        self.config.join("last_station.json")
+    }
+
     pub fn language(&self) -> String {
         std::fs::read_to_string(self.settings())
             .ok()
@@ -55,8 +63,11 @@ mod tests {
             _ => None,
         });
         assert_eq!(p.settings(), PathBuf::from("/home/u/.config/maprisma-radio/settings.json"));
+        assert_eq!(p.last_station_file(), PathBuf::from("/home/u/.config/maprisma-radio/last_station.json"));
         assert_eq!(p.pid_file(), Some(PathBuf::from("/run/user/1000/maprisma-radio/window.pid")));
+        assert_eq!(p.playback_file(), Some(PathBuf::from("/run/user/1000/maprisma-radio/playback.json")));
         let none = Paths::from(|k| if k == "XDG_RUNTIME_DIR" { Some("run".into()) } else { None });
         assert_eq!(none.pid_file(), None);
+        assert_eq!(none.playback_file(), None);
     }
 }

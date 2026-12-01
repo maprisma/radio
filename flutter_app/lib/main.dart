@@ -11,6 +11,16 @@ import 'window.dart';
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final services = RadioServices.start();
+
+  // Cleanly stop mpv and remove playback.json if terminated via SIGTERM/SIGINT.
+  void handleSignal(ProcessSignal _) {
+    services.playbackPublisher.clear();
+    unawaited(services.player.dispose().whenComplete(() => exit(0)));
+  }
+
+  ProcessSignal.sigterm.watch().listen(handleSignal);
+  ProcessSignal.sigint.watch().listen(handleSignal);
+
   final settings = services.settings.read();
   configureLanguage(settings['language'] as String?);
   privateFilesMessageFormatter = trf;

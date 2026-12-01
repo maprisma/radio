@@ -11,18 +11,30 @@ enum CatalogSource { seed, cache, live }
 /// Central reactive controller for Maprisma Radio.
 ///
 /// Coordinates the station catalog, unified category/search filtering (globe + drawer),
-/// remote search augmentation, manageable searchable favorites, and mpv playback.
+/// remote search augmentation, manageable searchable favorites, last-station persistence,
+/// live runtime playback publishing (for the bar icon), and mpv playback.
 class RadioModel extends ChangeNotifier {
   RadioModel(this.services) {
     _favorites = services.favorites..load();
     _allStations = buildSeedStations();
     _applyFilter();
 
+    final last = services.lastStation.load();
+    if (last != null) {
+      services.player.setSelectedStation(last);
+    }
+    _playback = services.player.snapshot;
+    services.playbackPublisher.publish(_playback);
+
     _playerSub = services.player.states.listen((snap) {
+      final prevUuid = _playback.station?.uuid;
       _playback = snap;
+      if (snap.station != null && snap.station!.uuid != prevUuid) {
+        services.lastStation.save(snap.station!);
+      }
+      services.playbackPublisher.publish(snap);
       notifyListeners();
     });
-    _playback = services.player.snapshot;
 
     if (services.autoLoadCatalog) {
       unawaited(initializeCatalog());
@@ -110,7 +122,6 @@ class RadioModel extends ChangeNotifier {
     for (final s in incoming) {
       byUuid[s.uuid] = s;
     }
-    // Keep curated seed stations if not already represented by stream URL.
     final urls = {for (final s in incoming) s.streamUrl};
     for (final seed in buildSeedStations()) {
       if (!urls.contains(seed.streamUrl)) {
@@ -245,23 +256,48 @@ class RadioModel extends ChangeNotifier {
 
   // --- Playback controls ---
   Future<void> playStation(RadioStation station) async {
+    services.lastStation.save(station);
     unawaited(services.client.reportClick(station.uuid));
     await services.player.play(station);
   }
 
+  Future<void> pausePlayback() => services.player.pause();
+
+  Future<void> resumePlayback() async {
+    final st = _playback.station ?? services.lastStation.load();
+    if (st == null) return;
+    await playStation(st);
+  }
+
   Future<void> stopPlayback() => services.player.stop();
 
-  Future<void> togglePlayStop() async {
+  /// Space bar / main transport button: toggles Play and Pause cleanly.
+  Future<void> togglePlayPause() async {
     if (_playback.isActive) {
-      await services.player.stop();
+      await pausePlayback();
     } else if (_playback.station != null) {
-      await playStation(_playback.station!);
+      await resumePlayback();
     } else if (_filteredStations.isNotEmpty) {
       await playStation(_filteredStations.first);
     }
   }
 
-  /// Picks a random geo-tagged station from the active filter and plays it.
+  /// Handles `--control play|pause|stop` sent silently from the bar icon menu.
+  Future<void> handleControlCommand(String command) async {
+    switch (command.trim().toLowerCase()) {
+      case 'play':
+        if (!_playback.isActive) {
+          await resumePlayback();
+        }
+      case 'pause':
+        if (_playback.isActive) {
+          await pausePlayback();
+        }
+      case 'stop':
+        await stopPlayback();
+    }
+  }
+
   Future<RadioStation?> playRandom() async {
     final pool = _filteredStations.where((s) => s.hasValidGeo).toList();
     final source = pool.isNotEmpty ? pool : _filteredStations;
@@ -298,6 +334,7 @@ class RadioModel extends ChangeNotifier {
     _disposed = true;
     _remoteSearchDebounce?.cancel();
     _volumeSaveDebounce?.cancel();
+    services.playbackPublisher.clear();
     unawaited(_playerSub?.cancel());
     unawaited(services.player.dispose());
     super.dispose();

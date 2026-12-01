@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
-/// Standard XDG directories for Maprisma Radio.
+/// Standard XDG directories and runtime files for Maprisma Radio.
 class RadioPaths {
   RadioPaths({
     String? configDir,
@@ -37,6 +37,8 @@ class RadioPaths {
 
   String get settingsFile => p.join(configDir, 'settings.json');
   String get favoritesFile => p.join(configDir, 'favorites.json');
+  String get lastStationFile => p.join(configDir, 'last_station.json');
   String get stationsCacheFile => p.join(cacheDir, 'stations_cache.json');
+  String get playbackStateFile => p.join(runtimeDir, 'playback.json');
   String get mpvSocketPath => p.join(runtimeDir, 'mpv-$pid.sock');
 }

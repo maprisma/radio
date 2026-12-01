@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 — 2026-12-01
+
+- Active on-air bar icon indicator (`-active-symbolic` with broadcast signal waves) whenever a radio station is playing, including while the window is closed/hidden.
+- Background playback: closing the window while a station is playing hides the window and keeps streaming until stopped; closing while stopped exits cleanly.
+- Bar icon right-click menu now includes **Play** (enabled when a station was previously selected and is paused/stopped, even after app restart), **Pause**, and **Stop** via silent `--control` actions that never steal focus or pop open the window.
+- Fully resizable window (440×400 minimum up to 4K) with responsive toolbar, adaptive two-row narrow Now Playing bar with separate Play/Pause and Stop buttons, draggable side-panel splitters, and paused globe rendering while hidden.
+
 ## 0.1.2 — 2026-12-01
 
 - Clip globe beacons and shader output strictly to the globe viewport so zoomed-in station pins never overlap surrounding toolbars.

@@ -26,6 +26,8 @@ void main() {
       paths: paths,
       settings: SettingsStore(paths.settingsFile),
       favorites: FavoritesStore(paths.favoritesFile),
+      lastStation: LastStationStore(paths.lastStationFile),
+      playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
       client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
       player: fakePlayer,
       readLook: () async => const {},
@@ -37,8 +39,12 @@ void main() {
     if (tmp.existsSync()) tmp.deleteSync(recursive: true);
   });
 
-  Future<void> pumpRadioApp(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(1280, 800);
+  Future<void> pumpRadioApp(
+    WidgetTester tester, {
+    Size size = const Size(1280, 800),
+    List<String> words = const [],
+  }) async {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -46,6 +52,7 @@ void main() {
     await tester.pumpWidget(RadioApp(
       services: services,
       relook: null,
+      words: words,
     ));
     await tester.pump(const Duration(milliseconds: 50));
   }
@@ -60,12 +67,12 @@ void main() {
     expect(find.byKey(const ValueKey('cat-rock')), findsOneWidget);
     expect(find.text('No favorites yet'), findsOneWidget);
     expect(find.byKey(const ValueKey('play-stop-button')), findsOneWidget);
+    expect(find.byKey(const ValueKey('stop-button')), findsOneWidget);
   });
 
-  testWidgets('category filtering, search, play, and searchable favorites work end-to-end', (tester) async {
+  testWidgets('category filtering, search, play/pause/stop, and searchable favorites work end-to-end', (tester) async {
     await pumpRadioApp(tester);
 
-    // Filter by Jazz and open stations drawer
     await tester.tap(find.byKey(const ValueKey('cat-jazz')));
     await tester.pump(const Duration(milliseconds: 50));
 
@@ -74,22 +81,37 @@ void main() {
 
     expect(find.text('Radio Swiss Jazz'), findsOneWidget);
 
-    // Tap Radio Swiss Jazz -> starts playback via FakeRadioPlayer
+    // Tap Radio Swiss Jazz -> starts playback and saves last_station.json
     await tester.tap(find.text('Radio Swiss Jazz'));
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(fakePlayer.playedStations.length, 1);
     expect(fakePlayer.playedStations.first.uuid, 'seed-swissjazz-ch');
+    expect(services.lastStation.load()?.uuid, 'seed-swissjazz-ch');
     expect(find.text('Live Broadcast · Radio Swiss Jazz'), findsOneWidget);
 
-    // Favorite the currently playing station from the Now Playing bar
+    // Pause via NowPlayingBar button
+    await tester.tap(find.byKey(const ValueKey('play-stop-button')));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(fakePlayer.snapshot.status, PlaybackStatus.paused);
+
+    // Resume via NowPlayingBar button
+    await tester.tap(find.byKey(const ValueKey('play-stop-button')));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(fakePlayer.snapshot.status, PlaybackStatus.playing);
+
+    // Stop via dedicated Stop button
+    await tester.tap(find.byKey(const ValueKey('stop-button')));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(fakePlayer.snapshot.status, PlaybackStatus.stopped);
+
+    // Favorite the station from the Now Playing bar
     await tester.tap(find.byKey(const ValueKey('now-playing-favorite')));
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(services.favorites.contains('seed-swissjazz-ch'), isTrue);
     expect(find.byKey(const ValueKey('favorites-search')), findsOneWidget);
 
-    // Search inside favorites list
     await tester.enterText(find.byKey(const ValueKey('favorites-search')), 'nomatchxyz');
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('No matching favorites'), findsOneWidget);
@@ -97,6 +119,29 @@ void main() {
     await tester.enterText(find.byKey(const ValueKey('favorites-search')), 'swiss');
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('No matching favorites'), findsNothing);
+  });
+
+  testWidgets('cold-start --control play resumes saved last station immediately', (tester) async {
+    final seed = buildSeedStations().first;
+    services.lastStation.save(seed);
+
+    await pumpRadioApp(tester, words: const ['--control', 'play']);
+    expect(fakePlayer.playedStations.map((s) => s.uuid), [seed.uuid]);
+    expect(fakePlayer.snapshot.status, PlaybackStatus.playing);
+  });
+
+  testWidgets('resizes cleanly without overflow across 440x400, 520x400, 960x600, and 4K', (tester) async {
+    for (final sz in const [
+      Size(440, 400),
+      Size(520, 400),
+      Size(720, 500),
+      Size(960, 600),
+      Size(1440, 900),
+      Size(3840, 2160),
+    ]) {
+      await pumpRadioApp(tester, size: sz);
+      expect(tester.takeException(), isNull, reason: 'overflow at $sz');
+    }
   });
 
   testWidgets('opens settings page and returns to globe', (tester) async {

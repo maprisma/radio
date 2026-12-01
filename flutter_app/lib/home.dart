@@ -13,19 +13,22 @@ import 'settings_page.dart';
 import 'station_drawer.dart';
 import 'theme.dart';
 
-/// Main Maprisma Radio workspace: top search & category filter bar, left Favorites rail,
-/// center interactive 3D Earth globe, right station drawer, and floating Now Playing bar.
+/// Main Maprisma Radio workspace: responsive top search & category filter bar,
+/// resizable Favorites rail, center interactive 3D Earth globe, resizable station drawer,
+/// and responsive floating Now Playing bar. Scales smoothly from 440×400 up to 4K.
 class RadioHome extends StatefulWidget {
   const RadioHome({
     super.key,
     required this.model,
     required this.settings,
     required this.onSetting,
+    this.windowVisible = true,
   });
 
   final RadioModel model;
   final Map<String, dynamic> settings;
   final void Function(String key, Object? value) onSetting;
+  final bool windowVisible;
 
   @override
   State<RadioHome> createState() => RadioHomeState();
@@ -40,6 +43,12 @@ class RadioHomeState extends State<RadioHome> {
   bool _showSettings = false;
   bool _favoritesOpen = true;
   bool _drawerOpen = false;
+  bool _narrowInitialized = false;
+  bool _isNarrowStage = false;
+
+  // Draggable side panel widths on wide windows.
+  double _favoritesWidth = 288.0;
+  double _drawerWidth = 332.0;
 
   @override
   void initState() {
@@ -107,7 +116,6 @@ class RadioHomeState extends State<RadioHome> {
   bool _onKey(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
     if (_showSettings) return false;
-    // Do not intercept keys while a modal dialog or popup menu is open.
     if (ModalRoute.of(context)?.isCurrent != true) return false;
     final keys = HardwareKeyboard.instance;
     if (keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed) {
@@ -116,14 +124,12 @@ class RadioHomeState extends State<RadioHome> {
     if (_isTextInputFocused()) return false;
 
     final logical = event.logicalKey;
-    // Check character first so Shift+7 ('/') on German/European layouts focuses search
-    // instead of triggering favorite slot 7.
     if (event.character == '/' || logical == LogicalKeyboardKey.slash) {
       _searchFocus.requestFocus();
       return true;
     }
     if (logical == LogicalKeyboardKey.space) {
-      unawaited(widget.model.togglePlayStop());
+      unawaited(widget.model.togglePlayPause());
       return true;
     }
     if (logical == LogicalKeyboardKey.keyF && !keys.isShiftPressed) {
@@ -163,7 +169,6 @@ class RadioHomeState extends State<RadioHome> {
       return true;
     }
 
-    // Keys 1-9 (without Shift) quick-play saved favorites.
     if (!keys.isShiftPressed) {
       const digits = [
         LogicalKeyboardKey.digit1,
@@ -189,7 +194,11 @@ class RadioHomeState extends State<RadioHome> {
   Future<void> _playFavoriteSlot(int idx) async {
     final st = await widget.model.playFavoriteBySlot(idx);
     if (st != null && st.hasValidGeo) {
-      _globeController.flyTo(st.lat!, st.lon!, zoom: math.max(_globeController.camera.zoom, 1.8));
+      _globeController.flyTo(
+        st.lat!,
+        st.lon!,
+        zoom: math.max(_globeController.camera.zoom, 1.8),
+      );
     }
   }
 
@@ -225,7 +234,10 @@ class RadioHomeState extends State<RadioHome> {
       unawaited(widget.model.playStation(cluster.primary));
     } else {
       widget.model.selectCluster(cluster);
-      setState(() => _drawerOpen = true);
+      setState(() {
+        _drawerOpen = true;
+        if (_isNarrowStage) _favoritesOpen = false;
+      });
     }
   }
 
@@ -241,7 +253,8 @@ class RadioHomeState extends State<RadioHome> {
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: Text(trf('Removed "{0}" from favorites', [station.displayName])),
+          content:
+              Text(trf('Removed "{0}" from favorites', [station.displayName])),
           action: SnackBarAction(
             label: tr('Undo'),
             onPressed: () => widget.model.restoreFavorite(index, station),
@@ -268,6 +281,224 @@ class RadioHomeState extends State<RadioHome> {
         RadioCategory.sports => Icons.sports_soccer_rounded,
       };
 
+  Widget _buildToolbar({
+    required double maxWidth,
+    required ColorScheme scheme,
+    required bool narrowStage,
+  }) {
+    final compact = maxWidth < 840;
+    final favCount = widget.model.favorites.length;
+
+    void toggleFavorites() {
+      setState(() {
+        _favoritesOpen = !_favoritesOpen;
+        if (narrowStage && _favoritesOpen) {
+          _drawerOpen = false;
+          widget.model.selectCluster(null);
+        }
+      });
+    }
+
+    void toggleDrawer() {
+      setState(() {
+        final effectiveOpen =
+            _drawerOpen && (!narrowStage || !_favoritesOpen);
+        _drawerOpen = !effectiveOpen;
+        if (!_drawerOpen) widget.model.selectCluster(null);
+        if (narrowStage && _drawerOpen) _favoritesOpen = false;
+      });
+    }
+
+    return Row(
+      children: [
+        if (compact)
+          Tooltip(
+            message: _favoritesOpen
+                ? tr('Hide favorites')
+                : tr('Show favorites'),
+            child: IconButton.outlined(
+              key: const ValueKey('toggle-favorites'),
+              onPressed: toggleFavorites,
+              style: IconButton.styleFrom(
+                backgroundColor: _favoritesOpen
+                    ? scheme.primary.withValues(alpha: 0.14)
+                    : scheme.surfaceContainerLow,
+                side: BorderSide(
+                  color:
+                      _favoritesOpen ? scheme.primary : scheme.outlineVariant,
+                ),
+              ),
+              icon: Badge(
+                isLabelVisible: favCount > 0,
+                label: Text('$favCount'),
+                child: Icon(
+                  _favoritesOpen
+                      ? Icons.star_rounded
+                      : Icons.star_outline_rounded,
+                  size: 19,
+                ),
+              ),
+            ),
+          )
+        else
+          Tooltip(
+            message: _favoritesOpen
+                ? tr('Hide favorites')
+                : tr('Show favorites'),
+            child: OutlinedButton.icon(
+              key: const ValueKey('toggle-favorites'),
+              onPressed: toggleFavorites,
+              style: OutlinedButton.styleFrom(
+                backgroundColor: _favoritesOpen
+                    ? scheme.primary.withValues(alpha: 0.12)
+                    : scheme.surfaceContainerLow,
+                side: BorderSide(
+                  color:
+                      _favoritesOpen ? scheme.primary : scheme.outlineVariant,
+                ),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              ),
+              icon: Icon(
+                _favoritesOpen
+                    ? Icons.star_rounded
+                    : Icons.star_outline_rounded,
+                size: 18,
+              ),
+              label: Text(
+                favCount == 0
+                    ? tr('Favorites')
+                    : '${tr('Favorites')} ($favCount)',
+              ),
+            ),
+          ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: TextField(
+            key: const ValueKey('global-search'),
+            controller: _searchController,
+            focusNode: _searchFocus,
+            onChanged: (v) {
+              widget.model.setSearchQuery(v);
+              if (v.trim().isNotEmpty && !_drawerOpen) {
+                setState(() {
+                  _drawerOpen = true;
+                  if (narrowStage) _favoritesOpen = false;
+                });
+              }
+            },
+            onSubmitted: (_) {
+              setState(() {
+                _drawerOpen = true;
+                if (narrowStage) _favoritesOpen = false;
+              });
+              unawaited(widget.model.submitSearch());
+            },
+            decoration: InputDecoration(
+              hintText: compact
+                  ? tr('Search stations… (/)')
+                  : tr('Search stations, countries, cities, genres… (/)'),
+              prefixIcon: const Icon(Icons.search_rounded, size: 19),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              suffixIcon: _searchController.text.isNotEmpty
+                  ? IconButton(
+                      tooltip: tr('Clear search'),
+                      iconSize: 18,
+                      onPressed: () {
+                        _searchController.clear();
+                        widget.model.setSearchQuery('');
+                      },
+                      icon: const Icon(Icons.close_rounded),
+                    )
+                  : null,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        if (compact)
+          Tooltip(
+            message: tr('Tune to a random station'),
+            child: IconButton.outlined(
+              key: const ValueKey('surprise-button'),
+              onPressed: _surpriseMe,
+              style: IconButton.styleFrom(
+                backgroundColor: scheme.surfaceContainerLow,
+                side: BorderSide(color: scheme.outlineVariant),
+              ),
+              icon: const Icon(Icons.explore_rounded, size: 19),
+            ),
+          )
+        else
+          Tooltip(
+            message: tr('Tune to a random station'),
+            child: OutlinedButton.icon(
+              key: const ValueKey('surprise-button'),
+              onPressed: _surpriseMe,
+              style: OutlinedButton.styleFrom(
+                backgroundColor: scheme.surfaceContainerLow,
+                side: BorderSide(color: scheme.outlineVariant),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              ),
+              icon: const Icon(Icons.explore_rounded, size: 18),
+              label: Text(tr('Surprise me')),
+            ),
+          ),
+        const SizedBox(width: 6),
+        if (compact)
+          Tooltip(
+            message: _drawerOpen
+                ? tr('Hide station list')
+                : tr('Browse station list'),
+            child: IconButton.outlined(
+              key: const ValueKey('toggle-drawer'),
+              onPressed: toggleDrawer,
+              style: IconButton.styleFrom(
+                backgroundColor: _drawerOpen
+                    ? scheme.primary.withValues(alpha: 0.14)
+                    : scheme.surfaceContainerLow,
+                side: BorderSide(
+                  color: _drawerOpen ? scheme.primary : scheme.outlineVariant,
+                ),
+              ),
+              icon: const Icon(Icons.list_rounded, size: 19),
+            ),
+          )
+        else
+          Tooltip(
+            message: _drawerOpen
+                ? tr('Hide station list')
+                : tr('Browse station list'),
+            child: OutlinedButton.icon(
+              key: const ValueKey('toggle-drawer'),
+              onPressed: toggleDrawer,
+              style: OutlinedButton.styleFrom(
+                backgroundColor: _drawerOpen
+                    ? scheme.primary.withValues(alpha: 0.12)
+                    : scheme.surfaceContainerLow,
+                side: BorderSide(
+                  color: _drawerOpen ? scheme.primary : scheme.outlineVariant,
+                ),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              ),
+              icon: const Icon(Icons.list_rounded, size: 18),
+              label: Text(tr('Stations')),
+            ),
+          ),
+        const SizedBox(width: 4),
+        IconButton(
+          key: const ValueKey('open-settings'),
+          tooltip: tr('Settings'),
+          visualDensity: compact ? VisualDensity.compact : VisualDensity.standard,
+          onPressed: () => setState(() => _showSettings = true),
+          icon: const Icon(Icons.settings_rounded),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_showSettings) {
@@ -289,359 +520,332 @@ class RadioHomeState extends State<RadioHome> {
         widget.model.filteredStations.where((s) => s.hasValidGeo).length;
 
     return Scaffold(
-      body: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-        child: Column(
-          children: [
-            // --- Top toolbar: Favorites toggle, Global Search, Random, Stations list, Settings ---
-            Row(
+      body: LayoutBuilder(
+        builder: (context, outer) {
+          final narrowStage = outer.maxWidth < 920;
+          _isNarrowStage = narrowStage;
+          final shortWindow = outer.maxHeight < 480;
+          // On initial launch in a very narrow window, start with panels collapsed so the globe shines.
+          if (!_narrowInitialized) {
+            _narrowInitialized = true;
+            if (narrowStage) _favoritesOpen = false;
+          }
+
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              10,
+              shortWindow ? 6 : 10,
+              10,
+              shortWindow ? 8 : 12,
+            ),
+            child: Column(
               children: [
-                Tooltip(
-                  message: _favoritesOpen
-                      ? tr('Hide favorites')
-                      : tr('Show favorites'),
-                  child: OutlinedButton.icon(
-                    key: const ValueKey('toggle-favorites'),
-                    onPressed: () =>
-                        setState(() => _favoritesOpen = !_favoritesOpen),
-                    style: OutlinedButton.styleFrom(
-                      backgroundColor: _favoritesOpen
-                          ? scheme.primary.withValues(alpha: 0.12)
-                          : scheme.surfaceContainerLow,
-                      side: BorderSide(
-                        color: _favoritesOpen
-                            ? scheme.primary
-                            : scheme.outlineVariant,
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 10),
-                    ),
-                    icon: Icon(
-                      _favoritesOpen
-                          ? Icons.star_rounded
-                          : Icons.star_outline_rounded,
-                      size: 18,
-                    ),
-                    label: Text(
-                      widget.model.favorites.isEmpty
-                          ? tr('Favorites')
-                          : '${tr('Favorites')} (${widget.model.favorites.length})',
-                    ),
+                _buildToolbar(
+                  maxWidth: outer.maxWidth - 20,
+                  scheme: scheme,
+                  narrowStage: narrowStage,
+                ),
+                SizedBox(height: shortWindow ? 6 : 8),
+                SizedBox(
+                  height: 36,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: RadioCategory.values.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 6),
+                    itemBuilder: (ctx, i) {
+                      final cat = RadioCategory.values[i];
+                      final selected = widget.model.filter.category == cat;
+                      return FilterChip(
+                        key: ValueKey('cat-${cat.id}'),
+                        selected: selected,
+                        avatar: Icon(
+                          _categoryIcon(cat),
+                          size: 16,
+                          color: selected
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant,
+                        ),
+                        label: Text(tr(cat.labelKey)),
+                        backgroundColor: scheme.surfaceContainerLow,
+                        selectedColor: scheme.primary.withValues(alpha: 0.16),
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) => widget.model.setCategory(cat),
+                      );
+                    },
                   ),
                 ),
-                const SizedBox(width: 10),
+                SizedBox(height: shortWindow ? 6 : 10),
                 Expanded(
-                  child: TextField(
-                    key: const ValueKey('global-search'),
-                    controller: _searchController,
-                    focusNode: _searchFocus,
-                    onChanged: (v) {
-                      widget.model.setSearchQuery(v);
-                      if (v.trim().isNotEmpty && !_drawerOpen) {
-                        setState(() => _drawerOpen = true);
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final maxW = constraints.maxWidth;
+                      final maxH = constraints.maxHeight;
+                      final tightControls = maxH < 210;
+
+                      final globeStage = Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          EarthGlobe(
+                            key: _globeKey,
+                            controller: _globeController,
+                            stations: widget.model.filteredStations,
+                            activeStation: widget.model.playback.station,
+                            selectedClusterId: widget.model.selectedCluster?.id,
+                            autoRotate: autoRotate,
+                            isPlaying: widget.model.playback.isActive,
+                            active: widget.windowVisible,
+                            onClusterTap: _onClusterTap,
+                          ),
+                          Positioned(
+                            left: 8,
+                            top: 6,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainerHigh
+                                    .withValues(alpha: 0.9),
+                                borderRadius:
+                                    BorderRadius.circular(radii.control),
+                                border:
+                                    Border.all(color: scheme.outlineVariant),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (widget.model.loadingCatalog) ...[
+                                    const SizedBox(
+                                      width: 11,
+                                      height: 11,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 1.8,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 7),
+                                  ] else
+                                    Container(
+                                      width: 7,
+                                      height: 7,
+                                      margin: const EdgeInsets.only(right: 7),
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: markColors(context).running,
+                                      ),
+                                    ),
+                                  Text(
+                                    trf('{0} stations on globe', [geoCount]),
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            right: 8,
+                            bottom: 8,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainerHigh
+                                    .withValues(alpha: 0.92),
+                                borderRadius:
+                                    BorderRadius.circular(radii.control),
+                                border:
+                                    Border.all(color: scheme.outlineVariant),
+                              ),
+                              child: tightControls
+                                  ? Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: _globeControlButtons(
+                                        autoRotate,
+                                        scheme,
+                                      ),
+                                    )
+                                  : Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: _globeControlButtons(
+                                        autoRotate,
+                                        scheme,
+                                      ),
+                                    ),
+                            ),
+                          ),
+                        ],
+                      );
+
+                      // Clamp side panel widths dynamically so the globe always has breathing room.
+                      final maxFavW = narrowStage
+                          ? math.min(300.0, math.max(200.0, maxW - 16))
+                          : math.min(400.0, math.max(220.0, maxW * 0.34));
+                      final maxDrawerW = narrowStage
+                          ? math.min(340.0, math.max(220.0, maxW - 16))
+                          : math.min(460.0, math.max(250.0, maxW * 0.38));
+
+                      final favW = _favoritesWidth.clamp(210.0, maxFavW);
+                      final drawerW = _drawerWidth.clamp(240.0, maxDrawerW);
+
+                      final favPanel = FavoritesPanel(
+                        model: widget.model,
+                        width: favW,
+                        onPlayAndFly: _playAndFly,
+                        onFlyOnly: _flyOnly,
+                        onClose: () => setState(() => _favoritesOpen = false),
+                        onRemoved: _onFavoriteRemoved,
+                      );
+
+                      final drawerPanel = StationDrawer(
+                        model: widget.model,
+                        width: drawerW,
+                        onPlayAndFly: _playAndFly,
+                        onClose: () {
+                          setState(() => _drawerOpen = false);
+                          widget.model.selectCluster(null);
+                        },
+                        onClearCluster: () => widget.model.selectCluster(null),
+                      );
+
+                      if (narrowStage) {
+                        return Stack(
+                          children: [
+                            globeStage,
+                            if (_favoritesOpen)
+                              Positioned(
+                                left: 0,
+                                top: 0,
+                                bottom: 0,
+                                child: favPanel,
+                              ),
+                            if (_drawerOpen && !_favoritesOpen)
+                              Positioned(
+                                right: 0,
+                                top: 0,
+                                bottom: 0,
+                                child: drawerPanel,
+                              ),
+                          ],
+                        );
                       }
+
+                      return Row(
+                        children: [
+                          if (_favoritesOpen) ...[
+                            favPanel,
+                            _PanelResizeHandle(
+                              onDrag: (dx) => setState(() {
+                                _favoritesWidth =
+                                    (_favoritesWidth + dx).clamp(210.0, maxFavW);
+                              }),
+                            ),
+                          ],
+                          Expanded(child: globeStage),
+                          if (_drawerOpen) ...[
+                            _PanelResizeHandle(
+                              onDrag: (dx) => setState(() {
+                                _drawerWidth =
+                                    (_drawerWidth - dx).clamp(240.0, maxDrawerW);
+                              }),
+                            ),
+                            drawerPanel,
+                          ],
+                        ],
+                      );
                     },
-                    onSubmitted: (_) {
-                      setState(() => _drawerOpen = true);
-                      unawaited(widget.model.submitSearch());
-                    },
-                    decoration: InputDecoration(
-                      hintText: tr('Search stations, countries, cities, genres… (/)'),
-                      prefixIcon: const Icon(Icons.search_rounded, size: 19),
-                      contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 10),
-                      suffixIcon: _searchController.text.isNotEmpty
-                          ? IconButton(
-                              tooltip: tr('Clear search'),
-                              iconSize: 18,
-                              onPressed: () {
-                                _searchController.clear();
-                                widget.model.setSearchQuery('');
-                              },
-                              icon: const Icon(Icons.close_rounded),
-                            )
-                          : null,
-                    ),
                   ),
                 ),
-                const SizedBox(width: 10),
-                Tooltip(
-                  message: tr('Tune to a random station'),
-                  child: OutlinedButton.icon(
-                    key: const ValueKey('surprise-button'),
-                    onPressed: _surpriseMe,
-                    style: OutlinedButton.styleFrom(
-                      backgroundColor: scheme.surfaceContainerLow,
-                      side: BorderSide(color: scheme.outlineVariant),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 10),
-                    ),
-                    icon: const Icon(Icons.explore_rounded, size: 18),
-                    label: Text(tr('Surprise me')),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Tooltip(
-                  message: _drawerOpen
-                      ? tr('Hide station list')
-                      : tr('Browse station list'),
-                  child: OutlinedButton.icon(
-                    key: const ValueKey('toggle-drawer'),
-                    onPressed: () {
-                      setState(() => _drawerOpen = !_drawerOpen);
-                      if (!_drawerOpen) widget.model.selectCluster(null);
-                    },
-                    style: OutlinedButton.styleFrom(
-                      backgroundColor: _drawerOpen
-                          ? scheme.primary.withValues(alpha: 0.12)
-                          : scheme.surfaceContainerLow,
-                      side: BorderSide(
-                        color: _drawerOpen
-                            ? scheme.primary
-                            : scheme.outlineVariant,
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 10),
-                    ),
-                    icon: const Icon(Icons.list_rounded, size: 18),
-                    label: Text(tr('Stations')),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                IconButton(
-                  key: const ValueKey('open-settings'),
-                  tooltip: tr('Settings'),
-                  onPressed: () => setState(() => _showSettings = true),
-                  icon: const Icon(Icons.settings_rounded),
+                SizedBox(height: shortWindow ? 6 : 10),
+                NowPlayingBar(
+                  model: widget.model,
+                  onLocateStation: _flyOnly,
                 ),
               ],
             ),
+          );
+        },
+      ),
+    );
+  }
 
-            const SizedBox(height: 8),
+  List<Widget> _globeControlButtons(bool autoRotate, ColorScheme scheme) => [
+        IconButton(
+          tooltip: tr('Zoom in (+)'),
+          visualDensity: VisualDensity.compact,
+          iconSize: 18,
+          onPressed: () => _globeController.zoomBy(1.3),
+          icon: const Icon(Icons.add_rounded),
+        ),
+        IconButton(
+          tooltip: tr('Zoom out (-)'),
+          visualDensity: VisualDensity.compact,
+          iconSize: 18,
+          onPressed: () => _globeController.zoomBy(1 / 1.3),
+          icon: const Icon(Icons.remove_rounded),
+        ),
+        IconButton(
+          tooltip: tr('Reset globe view'),
+          visualDensity: VisualDensity.compact,
+          iconSize: 18,
+          onPressed: _globeController.resetView,
+          icon: const Icon(Icons.my_location_rounded),
+        ),
+        IconButton(
+          tooltip: autoRotate
+              ? tr('Pause auto-rotation')
+              : tr('Resume auto-rotation'),
+          visualDensity: VisualDensity.compact,
+          iconSize: 18,
+          onPressed: () => widget.onSetting('auto_rotate', !autoRotate),
+          icon: Icon(
+            autoRotate ? Icons.sync_rounded : Icons.sync_disabled_rounded,
+            color: autoRotate ? scheme.primary : scheme.onSurfaceVariant,
+          ),
+        ),
+      ];
+}
 
-            // --- Category filter chips row ---
-            SizedBox(
-              height: 36,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: RadioCategory.values.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 6),
-                itemBuilder: (ctx, i) {
-                  final cat = RadioCategory.values[i];
-                  final selected = widget.model.filter.category == cat;
-                  return FilterChip(
-                    key: ValueKey('cat-${cat.id}'),
-                    selected: selected,
-                    avatar: Icon(
-                      _categoryIcon(cat),
-                      size: 16,
-                      color: selected
-                          ? scheme.primary
-                          : scheme.onSurfaceVariant,
-                    ),
-                    label: Text(tr(cat.labelKey)),
-                    backgroundColor: scheme.surfaceContainerLow,
-                    selectedColor: scheme.primary.withValues(alpha: 0.16),
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (_) => widget.model.setCategory(cat),
-                  );
-                },
+class _PanelResizeHandle extends StatefulWidget {
+  const _PanelResizeHandle({required this.onDrag});
+  final void Function(double deltaX) onDrag;
+
+  @override
+  State<_PanelResizeHandle> createState() => _PanelResizeHandleState();
+}
+
+class _PanelResizeHandleState extends State<_PanelResizeHandle> {
+  bool _hovered = false;
+  bool _dragging = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final active = _hovered || _dragging;
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragStart: (_) => setState(() => _dragging = true),
+        onHorizontalDragUpdate: (d) => widget.onDrag(d.delta.dx),
+        onHorizontalDragEnd: (_) => setState(() => _dragging = false),
+        child: SizedBox(
+          width: 10,
+          child: Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              width: active ? 3 : 1.5,
+              height: active ? 56 : 28,
+              decoration: BoxDecoration(
+                color: active
+                    ? scheme.primary.withValues(alpha: 0.75)
+                    : scheme.outlineVariant.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(2),
               ),
             ),
-
-            const SizedBox(height: 10),
-
-            // --- Center stage: Left Favorites + Hero 3D Globe + Right Station Drawer ---
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final narrow = constraints.maxWidth < 960;
-
-                  final globeStage = Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      EarthGlobe(
-                        key: _globeKey,
-                        controller: _globeController,
-                        stations: widget.model.filteredStations,
-                        activeStation: widget.model.playback.station,
-                        selectedClusterId: widget.model.selectedCluster?.id,
-                        autoRotate: autoRotate,
-                        isPlaying: widget.model.playback.isActive,
-                        onClusterTap: _onClusterTap,
-                      ),
-
-                      // Subtle top-left live directory status pill
-                      Positioned(
-                        left: 10,
-                        top: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 5),
-                          decoration: BoxDecoration(
-                            color: scheme.surfaceContainerHigh
-                                .withValues(alpha: 0.9),
-                            borderRadius: BorderRadius.circular(radii.control),
-                            border: Border.all(color: scheme.outlineVariant),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (widget.model.loadingCatalog) ...[
-                                const SizedBox(
-                                  width: 11,
-                                  height: 11,
-                                  child: CircularProgressIndicator(
-                                      strokeWidth: 1.8),
-                                ),
-                                const SizedBox(width: 7),
-                              ] else
-                                Container(
-                                  width: 7,
-                                  height: 7,
-                                  margin: const EdgeInsets.only(right: 7),
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: markColors(context).running,
-                                  ),
-                                ),
-                              Text(
-                                trf('{0} stations on globe', [geoCount]),
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-
-                      // Subtle bottom-right globe controls (Zoom +, Zoom -, Reset, Auto-rotate)
-                      Positioned(
-                        right: 10,
-                        bottom: 10,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: scheme.surfaceContainerHigh
-                                .withValues(alpha: 0.92),
-                            borderRadius: BorderRadius.circular(radii.control),
-                            border: Border.all(color: scheme.outlineVariant),
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                tooltip: tr('Zoom in (+)'),
-                                visualDensity: VisualDensity.compact,
-                                iconSize: 18,
-                                onPressed: () => _globeController.zoomBy(1.3),
-                                icon: const Icon(Icons.add_rounded),
-                              ),
-                              IconButton(
-                                tooltip: tr('Zoom out (-)'),
-                                visualDensity: VisualDensity.compact,
-                                iconSize: 18,
-                                onPressed: () =>
-                                    _globeController.zoomBy(1 / 1.3),
-                                icon: const Icon(Icons.remove_rounded),
-                              ),
-                              IconButton(
-                                tooltip: tr('Reset globe view'),
-                                visualDensity: VisualDensity.compact,
-                                iconSize: 18,
-                                onPressed: _globeController.resetView,
-                                icon: const Icon(Icons.my_location_rounded),
-                              ),
-                              IconButton(
-                                tooltip: autoRotate
-                                    ? tr('Pause auto-rotation')
-                                    : tr('Resume auto-rotation'),
-                                visualDensity: VisualDensity.compact,
-                                iconSize: 18,
-                                onPressed: () =>
-                                    widget.onSetting('auto_rotate', !autoRotate),
-                                icon: Icon(
-                                  autoRotate
-                                      ? Icons.sync_rounded
-                                      : Icons.sync_disabled_rounded,
-                                  color: autoRotate
-                                      ? scheme.primary
-                                      : scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  );
-
-                  final favPanel = FavoritesPanel(
-                    model: widget.model,
-                    onPlayAndFly: _playAndFly,
-                    onFlyOnly: _flyOnly,
-                    onClose: () => setState(() => _favoritesOpen = false),
-                    onRemoved: _onFavoriteRemoved,
-                  );
-
-                  final drawerPanel = StationDrawer(
-                    model: widget.model,
-                    onPlayAndFly: _playAndFly,
-                    onClose: () {
-                      setState(() => _drawerOpen = false);
-                      widget.model.selectCluster(null);
-                    },
-                    onClearCluster: () => widget.model.selectCluster(null),
-                  );
-
-                  if (narrow) {
-                    return Stack(
-                      children: [
-                        globeStage,
-                        if (_favoritesOpen)
-                          Positioned(
-                            left: 0,
-                            top: 0,
-                            bottom: 0,
-                            child: favPanel,
-                          ),
-                        if (_drawerOpen)
-                          Positioned(
-                            right: 0,
-                            top: 0,
-                            bottom: 0,
-                            child: drawerPanel,
-                          ),
-                      ],
-                    );
-                  }
-
-                  return Row(
-                    children: [
-                      if (_favoritesOpen) ...[
-                        favPanel,
-                        const SizedBox(width: 10),
-                      ],
-                      Expanded(child: globeStage),
-                      if (_drawerOpen) ...[
-                        const SizedBox(width: 10),
-                        drawerPanel,
-                      ],
-                    ],
-                  );
-                },
-              ),
-            ),
-
-            const SizedBox(height: 10),
-
-            // --- Bottom floating Now Playing bar ---
-            NowPlayingBar(
-              model: widget.model,
-              onLocateStation: _flyOnly,
-            ),
-          ],
+          ),
         ),
       ),
     );

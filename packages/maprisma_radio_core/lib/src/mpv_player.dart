@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:maprisma_core_kit/files.dart';
+import 'package:path/path.dart' as p;
 
 import 'station.dart';
 
@@ -12,6 +13,7 @@ enum PlaybackStatus {
   connecting,
   buffering,
   playing,
+  paused,
   error,
 }
 
@@ -37,10 +39,13 @@ class PlaybackSnapshot {
   final String? liveCodec;
   final int? liveBitrate;
 
+  /// True while actively streaming (connecting, buffering, or playing audio).
   bool get isActive =>
       status == PlaybackStatus.connecting ||
       status == PlaybackStatus.buffering ||
       status == PlaybackStatus.playing;
+
+  bool get isPaused => status == PlaybackStatus.paused;
 
   PlaybackSnapshot copyWith({
     PlaybackStatus? status,
@@ -73,7 +78,10 @@ abstract class RadioPlayer {
   PlaybackSnapshot get snapshot;
   Stream<PlaybackSnapshot> get states;
 
+  void setSelectedStation(RadioStation station);
   Future<void> play(RadioStation station);
+  Future<void> pause();
+  Future<void> resume();
   Future<void> stop();
   Future<void> setVolume(double volume);
   Future<void> setMuted(bool muted);
@@ -89,7 +97,9 @@ class MpvRadioPlayer implements RadioPlayer {
     required this.socketPath,
     this.mpvExecutable,
     double initialVolume = 80.0,
-  }) : _snapshot = PlaybackSnapshot(volume: initialVolume.clamp(0.0, 100.0));
+  }) : _snapshot = PlaybackSnapshot(volume: initialVolume.clamp(0.0, 100.0)) {
+    unawaited(_cleanupOrphanSockets(File(socketPath).parent.path));
+  }
 
   final String socketPath;
   final String? mpvExecutable;
@@ -121,7 +131,49 @@ class MpvRadioPlayer implements RadioPlayer {
     _controller.add(next);
   }
 
-  /// Serialized mpv startup so rapid station switches never race or orphan processes.
+  /// Cleans up orphan mpv sockets/processes left behind after a SIGKILL crash.
+  static Future<void> _cleanupOrphanSockets(String dirPath) async {
+    try {
+      final dir = Directory(dirPath);
+      if (!dir.existsSync()) return;
+      final re = RegExp(r'^mpv-(\d+)\.sock$');
+      for (final entity in dir.listSync(followLinks: false)) {
+        final name = p.basename(entity.path);
+        final match = re.firstMatch(name);
+        if (match == null) continue;
+        final ownerPid = int.tryParse(match.group(1)!) ?? 0;
+        if (ownerPid <= 0 || ownerPid == pid) continue;
+        if (Directory('/proc/$ownerPid').existsSync()) continue;
+        // Owner app died without cleanup: politely ask any orphaned mpv on this socket to quit.
+        try {
+          final sock = await Socket.connect(
+            InternetAddress(entity.path, type: InternetAddressType.unix),
+            0,
+            timeout: const Duration(milliseconds: 250),
+          );
+          sock.write('${jsonEncode({'command': ['quit']})}\n');
+          await sock.flush().timeout(const Duration(milliseconds: 200));
+          sock.destroy();
+        } on Object {
+          // Stale socket with no listener.
+        }
+        try {
+          File(entity.path).deleteSync();
+        } on Object {
+          // Ignore delete errors.
+        }
+      }
+    } on Object {
+      // Best-effort cleanup.
+    }
+  }
+
+  @override
+  void setSelectedStation(RadioStation station) {
+    if (_disposed || _snapshot.station != null) return;
+    _emit(_snapshot.copyWith(station: station));
+  }
+
   Future<bool> _ensureStarted() {
     if (_disposed) return Future.value(false);
     if (_process != null && _socket != null) return Future.value(true);
@@ -170,7 +222,7 @@ class MpvRadioPlayer implements RadioPlayer {
           '--demuxer-max-bytes=4MiB',
           '--demuxer-readahead-secs=5',
           '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1',
-          '--user-agent=MaprismaRadio/0.1.0',
+          '--user-agent=MaprismaRadio/0.2.0',
           '--volume=${_snapshot.volume.round()}',
           if (_snapshot.muted) '--mute=yes',
           '--input-ipc-server=$socketPath',
@@ -203,8 +255,6 @@ class MpvRadioPlayer implements RadioPlayer {
       }
     }));
 
-    // Wait for mpv to create and bind the UNIX socket (typically < 120 ms).
-    // Note: File.existsSync() is false for UNIX domain sockets in dart:io, so connect directly.
     Socket? connected;
     final deadline = DateTime.now().add(const Duration(seconds: 4));
     while (DateTime.now().isBefore(deadline) &&
@@ -401,7 +451,6 @@ class MpvRadioPlayer implements RadioPlayer {
 
   void _scheduleReconnect() {
     if (_disposed || !_wantPlaying || _snapshot.station == null) return;
-    // Deduplicate concurrent socket/process crash notifications.
     if (_reconnectTimer?.isActive == true) return;
     if (_reconnectAttempts >= 3) {
       _wantPlaying = false;
@@ -412,7 +461,7 @@ class MpvRadioPlayer implements RadioPlayer {
       return;
     }
     _reconnectAttempts += 1;
-    final delay = Duration(seconds: 1 << _reconnectAttempts); // 2s, 4s, 8s
+    final delay = Duration(seconds: 1 << _reconnectAttempts);
     final gen = _generation;
     final station = _snapshot.station!;
     _emit(_snapshot.copyWith(
@@ -473,6 +522,31 @@ class MpvRadioPlayer implements RadioPlayer {
         _scheduleReconnect();
       }
     });
+  }
+
+  /// Pauses live radio cleanly by stopping the stream while keeping the station ready
+  /// so [resume] rejoins the live edge immediately.
+  @override
+  Future<void> pause() async {
+    if (_disposed || !_snapshot.isActive) return;
+    _generation++;
+    _wantPlaying = false;
+    _reconnectTimer?.cancel();
+    _connectTimeoutTimer?.cancel();
+    _reconnectAttempts = 0;
+    _sendCommand(['stop']);
+    _emit(_snapshot.copyWith(
+      status: PlaybackStatus.paused,
+      clearError: true,
+    ));
+  }
+
+  @override
+  Future<void> resume() async {
+    if (_disposed) return;
+    final st = _snapshot.station;
+    if (st == null) return;
+    await play(st);
   }
 
   @override
@@ -577,6 +651,12 @@ class FakeRadioPlayer implements RadioPlayer {
   }
 
   @override
+  void setSelectedStation(RadioStation station) {
+    if (_snapshot.station != null) return;
+    emitForTest(_snapshot.copyWith(station: station));
+  }
+
+  @override
   Future<void> play(RadioStation station) async {
     playedStations.add(station);
     emitForTest(_snapshot.copyWith(
@@ -585,6 +665,21 @@ class FakeRadioPlayer implements RadioPlayer {
       streamTitle: 'Live Broadcast · ${station.displayName}',
       clearError: true,
     ));
+  }
+
+  @override
+  Future<void> pause() async {
+    if (!_snapshot.isActive) return;
+    emitForTest(_snapshot.copyWith(
+      status: PlaybackStatus.paused,
+      clearError: true,
+    ));
+  }
+
+  @override
+  Future<void> resume() async {
+    final st = _snapshot.station;
+    if (st != null) await play(st);
   }
 
   @override

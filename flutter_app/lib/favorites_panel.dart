@@ -15,6 +15,7 @@ class FavoritesPanel extends StatefulWidget {
     required this.onFlyOnly,
     required this.onClose,
     required this.onRemoved,
+    this.width = 288,
   });
 
   final RadioModel model;
@@ -22,6 +23,7 @@ class FavoritesPanel extends StatefulWidget {
   final void Function(RadioStation station) onFlyOnly;
   final VoidCallback onClose;
   final void Function(int index, RadioStation station) onRemoved;
+  final double width;
 
   @override
   State<FavoritesPanel> createState() => _FavoritesPanelState();
@@ -63,7 +65,7 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
     final isPlaying = widget.model.playback.isActive;
 
     return Container(
-      width: 288,
+      width: widget.width,
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(radii.radius),
@@ -260,8 +262,8 @@ class _RenameFavoriteDialogState extends State<_RenameFavoriteDialog> {
     final st = widget.station;
     return AlertDialog(
       title: Text(tr('Rename favorite')),
-      content: SizedBox(
-        width: 360,
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
         child: TextField(
           controller: _controller,
           autofocus: true,
@@ -301,7 +303,7 @@ class _EmptyFavorites extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
         child: Column(
           mainAxisSize: MainAxisSize.min,

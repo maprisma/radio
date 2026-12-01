@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.2.0" date="2026-12-01">
+      <description>
+        <p>Background playback on window close, active on-air bar icon indicator, Play/Pause/Stop bar icon right-click menu, and fully resizable responsive window layout (440x400 to 4K).</p>
+      </description>
+    </release>
     <release version="0.1.2" date="2026-12-01">
       <description>
         <p>Clip zoomed-in globe beacons cleanly within the globe viewport so pins never overlap the toolbar or playback bar.</p>

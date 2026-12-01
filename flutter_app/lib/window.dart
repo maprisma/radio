@@ -6,11 +6,15 @@ abstract final class AppWindow {
 
   static void listen({
     void Function(List<String> words)? onOpen,
+    void Function(String command)? onControl,
     Future<void> Function()? onCloseRequest,
   }) {
     _channel.setHandler((call) async {
       if (call.method == 'open' && call.arguments is List) {
         onOpen?.call([for (final w in call.arguments as List) '$w']);
+      }
+      if (call.method == 'control' && call.arguments is String) {
+        onControl?.call(call.arguments as String);
       }
       if (call.method == 'close-request') {
         final handler = onCloseRequest;

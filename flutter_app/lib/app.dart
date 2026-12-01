@@ -22,7 +22,8 @@ import 'window.dart';
 final windowShot = GlobalKey(debugLabel: 'window');
 
 /// Maprisma Radio application shell: desktop look polling, see-through window support,
-/// EscFallback (rule 5a), remembered window size/position, F12 screenshots, and 8 languages.
+/// background audio playback on close, silent tray `--control` commands, EscFallback,
+/// remembered window size/position, F12 screenshots, and 8 languages.
 class RadioApp extends StatefulWidget {
   const RadioApp({
     super.key,
@@ -52,6 +53,8 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   final home = GlobalKey<RadioHomeState>();
   Timer? _relook, _lookCooling;
   WindowStyleWatcher? _windowStyle;
+  bool _busy = false;
+  bool _windowVisible = true;
 
   late final esc = EscFallback(
     onClose: () {
@@ -81,12 +84,24 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     configureLanguage(settings['language'] as String?);
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
+    model.addListener(_syncBusy);
+    _syncBusy();
+
     AppWindow.listen(
       onOpen: _secondStart,
+      onControl: (cmd) => unawaited(model.handleControlCommand(cmd)),
       onCloseRequest: () async {
         await _windowSize.flush();
-        await model.player.dispose();
         home.currentState?.resetForClose();
+        // Keep playing smoothly in the background when the window is closed while a station
+        // is playing; only quit cleanly once playback is stopped in the app.
+        if (model.playback.isActive) {
+          await AppWindow.hide();
+          return;
+        }
+        await AppWindow.busy(false);
+        widget.services.playbackPublisher.clear();
+        await model.player.dispose();
         await AppWindow.close();
       },
     );
@@ -97,7 +112,20 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
       _relook = Timer.periodic(every, (_) => _reloadLook());
       _windowStyle = WindowStyleWatcher();
     }
-    if (widget.words.isNotEmpty) {
+
+    // Handle cold-start `--control play` immediately (do not wait for a visible frame!).
+    final coldControl = _extractControlArg(widget.words);
+    if (coldControl != null) {
+      _windowVisible = false;
+      if (coldControl.trim().toLowerCase() == 'play' &&
+          model.playback.station == null &&
+          widget.services.lastStation.load() == null) {
+        // Nothing saved to play: exit cleanly instead of sitting invisible and idle.
+        unawaited(AppWindow.close());
+      } else {
+        unawaited(model.handleControlCommand(coldControl));
+      }
+    } else if (widget.words.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => home.currentState?.openWords(widget.words),
       );
@@ -105,11 +133,27 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     _titlebar();
   }
 
+  static String? _extractControlArg(List<String> words) {
+    for (var i = 0; i < words.length - 1; i++) {
+      if (words[i] == '--control') return words[i + 1];
+    }
+    return null;
+  }
+
+  void _syncBusy() {
+    final active = model.playback.isActive;
+    if (active != _busy) {
+      _busy = active;
+      unawaited(AppWindow.busy(_busy));
+    }
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     esc.detach();
     HardwareKeyboard.instance.removeHandler(_f12);
+    model.removeListener(_syncBusy);
     model.dispose();
     _windowSize.dispose();
     _windowPlace.dispose();
@@ -128,6 +172,11 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _windowPlace.lifecycle(AppLifecycleStateName.values.byName(state.name));
+    final visible = state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
+    if (visible != _windowVisible) {
+      setState(() => _windowVisible = visible);
+    }
     if (state == AppLifecycleState.resumed && _lookCooling?.isActive != true) {
       _reloadLook();
     }
@@ -168,6 +217,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   }
 
   void _secondStart(List<String> words) {
+    if (!_windowVisible) setState(() => _windowVisible = true);
     home.currentState?.openWords(words);
   }
 
@@ -287,6 +337,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
         model: model,
         settings: settings,
         onSetting: setSetting,
+        windowVisible: _windowVisible,
       ),
     );
   }

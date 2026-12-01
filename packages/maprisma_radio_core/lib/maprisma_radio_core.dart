@@ -10,6 +10,7 @@ export 'src/globe_math.dart';
 export 'src/i18n.dart';
 export 'src/mpv_player.dart';
 export 'src/paths.dart';
+export 'src/playback_state.dart';
 export 'src/radio_browser_client.dart';
 export 'src/seed_stations.dart';
 export 'src/station.dart';

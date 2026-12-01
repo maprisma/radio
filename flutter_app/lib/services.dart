@@ -10,6 +10,8 @@ class RadioServices {
     required this.paths,
     required this.settings,
     required this.favorites,
+    required this.lastStation,
+    required this.playbackPublisher,
     required this.client,
     required this.player,
     required this.readLook,
@@ -19,6 +21,8 @@ class RadioServices {
   final RadioPaths paths;
   final SettingsStore settings;
   final FavoritesStore favorites;
+  final LastStationStore lastStation;
+  final PlaybackStatePublisher playbackPublisher;
   final RadioBrowserClient client;
   final RadioPlayer player;
   final Future<Map<String, dynamic>> Function() readLook;
@@ -33,6 +37,8 @@ class RadioServices {
       paths: paths,
       settings: settings,
       favorites: FavoritesStore(paths.favoritesFile),
+      lastStation: LastStationStore(paths.lastStationFile),
+      playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
       client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
       player: MpvRadioPlayer(
         socketPath: paths.mpvSocketPath,

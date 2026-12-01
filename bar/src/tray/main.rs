@@ -2,7 +2,7 @@
 use radio_bar::i18n::tr;
 use radio_bar::paths::Paths;
 use radio_bar::programs::Programs;
-use radio_bar::state::{self, Look};
+use radio_bar::state::{self, Look, PlaybackState, PlaybackStatus};
 use radio_bar::{SNI_ID, TRAY_NAME, toggle};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc};
@@ -20,6 +20,9 @@ type Pixmaps = Vec<(i32, i32, Vec<u8>)>;
 enum Action {
     Toggle,
     Open,
+    Play,
+    Pause,
+    Stop,
     Settings,
     Quit,
 }
@@ -40,22 +43,54 @@ impl Item {
     }
 }
 
-fn menu() -> Item {
-    let item = |id, label: String, action| Item { id, label, enabled: true, separator: false, children: vec![], action };
-    let mut separator = item(5, String::new(), None);
-    separator.separator = true;
-    let mut root = item(0, String::new(), None);
-    root.children = vec![
-        item(1, tr("Open Maprisma Radio"), Some(Action::Open)),
-        item(4, tr("Settings…"), Some(Action::Settings)),
-        separator,
-        item(6, tr("Quit tray"), Some(Action::Quit)),
-    ];
-    root
+fn menu(shown: bool, playback: &PlaybackState) -> Item {
+    let item = |id, label: String, enabled, action| Item {
+        id,
+        label,
+        enabled,
+        separator: false,
+        children: vec![],
+        action,
+    };
+    let sep = |id| Item {
+        id,
+        label: String::new(),
+        enabled: true,
+        separator: true,
+        children: vec![],
+        action: None,
+    };
+    let mut children = Vec::new();
+    if let Some(station) = playback.station.as_deref().filter(|s| !s.is_empty()) {
+        // DBusMenu treats '_' as a mnemonic marker; double it so station names render literally.
+        let safe = station.replace('_', "__");
+        match playback.status {
+            PlaybackStatus::Playing => children.push(item(9, format!("♫ {safe}"), false, None)),
+            PlaybackStatus::Paused => children.push(item(9, format!("⏸ {safe}"), false, None)),
+            PlaybackStatus::Stopped => {}
+        }
+    }
+    let can_play = playback.has_station && playback.status != PlaybackStatus::Playing;
+    let can_pause = playback.status == PlaybackStatus::Playing;
+    let can_stop = matches!(playback.status, PlaybackStatus::Playing | PlaybackStatus::Paused);
+    children.push(item(10, tr("Play"), can_play, Some(Action::Play)));
+    children.push(item(11, tr("Pause"), can_pause, Some(Action::Pause)));
+    children.push(item(12, tr("Stop"), can_stop, Some(Action::Stop)));
+    children.push(sep(13));
+    if shown {
+        children.push(item(1, tr("Hide Maprisma Radio"), true, Some(Action::Toggle)));
+    } else {
+        children.push(item(1, tr("Open Maprisma Radio"), true, Some(Action::Open)));
+    }
+    children.push(item(4, tr("Settings…"), true, Some(Action::Settings)));
+    children.push(sep(5));
+    children.push(item(6, tr("Quit tray"), true, Some(Action::Quit)));
+    Item { id: 0, label: String::new(), enabled: true, separator: false, children, action: None }
 }
 
 struct State {
     shown: bool,
+    playback: PlaybackState,
     menu: Item,
     revision: u32,
 }
@@ -180,7 +215,7 @@ fn icon_theme_path() -> String {
     else {
         return String::new();
     };
-    if icons.join(format!("hicolor/scalable/apps/{}.svg", state::icon(Look::Hidden))).is_file() {
+    if icons.join(format!("hicolor/scalable/apps/{}.svg", state::icon(Look::Idle))).is_file() {
         icons.to_string_lossy().into_owned()
     } else {
         String::new()
@@ -211,7 +246,7 @@ impl Tray {
     }
     #[zbus(property)]
     async fn icon_name(&self) -> &str {
-        state::icon(state::look(self.state.lock().await.shown))
+        state::icon(state::look(&self.state.lock().await.playback))
     }
     #[zbus(property)]
     fn icon_pixmap(&self) -> Pixmaps {
@@ -243,8 +278,13 @@ impl Tray {
     }
     #[zbus(property)]
     async fn tool_tip(&self) -> (String, Pixmaps, String, String) {
-        let shown = self.state.lock().await.shown;
-        (state::icon(state::look(shown)).into(), vec![], tr("Maprisma Radio"), state::status_line(shown))
+        let s = self.state.lock().await;
+        (
+            state::icon(state::look(&s.playback)).into(),
+            vec![],
+            tr("Maprisma Radio"),
+            state::status_line(s.shown, &s.playback),
+        )
     }
     #[zbus(property)]
     fn item_is_menu(&self) -> bool {
@@ -270,23 +310,30 @@ impl Tray {
     async fn new_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
-async fn refresh(state: &Shared, connection: &Connection, shown: bool) -> zbus::Result<()> {
+async fn refresh(state: &Shared, connection: &Connection, shown: bool, playback: PlaybackState) -> zbus::Result<()> {
     let mut s = state.lock().await;
-    let menu = menu();
-    let relabelled = s.menu != menu;
-    if relabelled {
-        s.menu = menu;
+    let next_menu = menu(shown, &playback);
+    let menu_changed = s.menu != next_menu;
+    let icon_changed = state::look(&s.playback) != state::look(&playback);
+    let state_changed = s.shown != shown || s.playback != playback;
+    let revision = if menu_changed {
+        s.menu = next_menu;
         s.revision += 1;
-        Menu::layout_updated(&SignalEmitter::new(connection, "/MenuBar")?, s.revision, 0).await?;
-    }
-    let changed = s.shown != shown;
+        Some(s.revision)
+    } else {
+        None
+    };
     s.shown = shown;
+    s.playback = playback;
     drop(s);
+    if let Some(rev) = revision {
+        Menu::layout_updated(&SignalEmitter::new(connection, "/MenuBar")?, rev, 0).await?;
+    }
     let emitter = SignalEmitter::new(connection, "/StatusNotifierItem")?;
-    if changed {
+    if icon_changed {
         Tray::new_icon(&emitter).await?;
     }
-    if changed || relabelled {
+    if state_changed || menu_changed {
         Tray::new_tool_tip(&emitter).await?;
     }
     Ok(())
@@ -298,9 +345,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     radio_bar::i18n::set_language(&paths.language());
     let programs = Programs::session();
     let proc = std::path::Path::new("/proc");
+    let initial_shown = state::shown(&paths, proc);
+    let initial_playback = state::playback(&paths, proc);
     let state = Arc::new(Mutex::new(State {
-        shown: state::shown(&paths, proc),
-        menu: menu(),
+        menu: menu(initial_shown, &initial_playback),
+        shown: initial_shown,
+        playback: initial_playback,
         revision: 1,
     }));
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -351,12 +401,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::select! {
             _ = tick.tick() => {
                 radio_bar::i18n::set_language(&paths.language());
-                refresh(&state, &connection, state::shown(&paths, proc)).await?;
+                refresh(&state, &connection, state::shown(&paths, proc), state::playback(&paths, proc)).await?;
             }
             Some(action) = rx.recv() => {
                 match action {
                     Action::Toggle => toggle::click_session(),
                     Action::Open => programs.open().spawn_logged(),
+                    Action::Play => programs.play().spawn_logged(),
+                    Action::Pause => programs.pause().spawn_logged(),
+                    Action::Stop => programs.stop().spawn_logged(),
                     Action::Settings => programs.settings().spawn_logged(),
                     Action::Quit => return Ok(()),
                 }
@@ -368,15 +421,88 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    static LANG_LOCK: StdMutex<()> = StdMutex::new(());
 
     #[test]
-    fn menu_entries() {
+    fn menu_stopped_without_station() {
+        let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         radio_bar::i18n::set_language("en");
-        let m = menu();
-        let labels: Vec<&str> = m.children.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, ["Open Maprisma Radio", "Settings…", "", "Quit tray"]);
+        let m = menu(false, &PlaybackState::default());
+        let ids: Vec<i32> = m.children.iter().map(|c| c.id).collect();
+        assert_eq!(ids, [10, 11, 12, 13, 1, 4, 5, 6]);
+        assert!(m.find(9).is_none());
+        assert!(!m.find(10).unwrap().enabled);
+        assert!(!m.find(11).unwrap().enabled);
+        assert!(!m.find(12).unwrap().enabled);
+        assert_eq!(m.find(1).unwrap().label, "Open Maprisma Radio");
+        assert_eq!(m.find(1).unwrap().action, Some(Action::Open));
+    }
+
+    #[test]
+    fn menu_stopped_with_last_station() {
+        let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        radio_bar::i18n::set_language("en");
+        let pb = PlaybackState {
+            status: PlaybackStatus::Stopped,
+            station: Some("FIP".into()),
+            title: None,
+            has_station: true,
+        };
+        let m = menu(true, &pb);
+        assert!(m.find(9).is_none());
+        assert!(m.find(10).unwrap().enabled);
+        assert!(!m.find(11).unwrap().enabled);
+        assert!(!m.find(12).unwrap().enabled);
+        assert_eq!(m.find(1).unwrap().label, "Hide Maprisma Radio");
+        assert_eq!(m.find(1).unwrap().action, Some(Action::Toggle));
+    }
+
+    #[test]
+    fn menu_playing_and_paused() {
+        let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        radio_bar::i18n::set_language("en");
+        let playing = PlaybackState {
+            status: PlaybackStatus::Playing,
+            station: Some("Radio Paradise".into()),
+            title: Some("Song".into()),
+            has_station: true,
+        };
+        let m = menu(false, &playing);
+        let ids: Vec<i32> = m.children.iter().map(|c| c.id).collect();
+        assert_eq!(ids, [9, 10, 11, 12, 13, 1, 4, 5, 6]);
+        let header = m.find(9).unwrap();
+        assert_eq!(header.label, "♫ Radio Paradise");
+        assert!(!header.enabled);
+        assert_eq!(header.action, None);
+        assert!(!m.find(10).unwrap().enabled);
+        assert!(m.find(11).unwrap().enabled);
+        assert!(m.find(12).unwrap().enabled);
+        assert_eq!(m.find(10).unwrap().action, Some(Action::Play));
+        assert_eq!(m.find(11).unwrap().action, Some(Action::Pause));
+        assert_eq!(m.find(12).unwrap().action, Some(Action::Stop));
+
+        let paused = PlaybackState {
+            status: PlaybackStatus::Paused,
+            station: Some("Radio Paradise".into()),
+            title: None,
+            has_station: true,
+        };
+        let m_paused = menu(false, &paused);
+        assert_eq!(m_paused.find(9).unwrap().label, "⏸ Radio Paradise");
+        assert!(!m_paused.find(9).unwrap().enabled);
+        assert!(m_paused.find(10).unwrap().enabled);
+        assert!(!m_paused.find(11).unwrap().enabled);
+        assert!(m_paused.find(12).unwrap().enabled);
+        assert_ne!(m, m_paused);
+
         radio_bar::i18n::set_language("de");
-        assert_eq!(menu().find(1).unwrap().label, "Maprisma Radio öffnen");
+        let m_de = menu(false, &PlaybackState::default());
+        assert_eq!(m_de.find(1).unwrap().label, "Maprisma Radio öffnen");
+        assert_eq!(m_de.find(10).unwrap().label, "Abspielen");
+        assert_eq!(m_de.find(11).unwrap().label, "Pausieren");
+        assert_eq!(m_de.find(12).unwrap().label, "Stopp");
         radio_bar::i18n::set_language("en");
     }
 }

@@ -8,9 +8,13 @@
 
 #include "flutter/generated_plugin_registrant.h"
 
-// Maprisma Radio's window: single-instance GApplication (com.maprisma.Radio), RGBA visual for
-// see-through / glassy window support, live-themed GTK header bar, and the "maprisma-radio/window"
-// method channel (titlebar, hide, size, geometry, title, busy, guard, close).
+// Maprisma Radio's window: single-instance GApplication (com.maprisma.Radio), resizable RGBA
+// window (min 440x400), live-themed GTK header bar, and the "maprisma-radio/window" method
+// channel (titlebar, hide, size, geometry, title, busy, guard, close, open, control).
+//
+// `--control play|pause|stop`: sends a playback command to Dart without showing/raising the
+// window. On cold start, `--control play` starts hidden (hide_on_first_frame = TRUE); cold
+// `--control pause` or `--control stop` exits immediately without launching the window.
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -59,7 +63,7 @@ static void resize_clamped(GtkWindow* window, gint width, gint height) {
     if (area.width > 0) width = MIN(width, area.width);
     if (area.height > 0) height = MIN(height, area.height);
   }
-  gtk_window_resize(window, MAX(width, 520), MAX(height, 400));
+  gtk_window_resize(window, MAX(width, 440), MAX(height, 400));
 }
 
 static FlValue* window_geometry(GtkWindow* window) {
@@ -189,8 +193,7 @@ static gboolean delete_event_cb(GtkWidget* widget, GdkEvent* event, gpointer use
     return FALSE;
   }
   if (self->guard && self->window_channel != nullptr) {
-    gtk_widget_show(widget);
-    gtk_window_present(GTK_WINDOW(widget));
+    // Let Dart flush saved window size and decide whether to hide (while playing) or quit.
     fl_method_channel_invoke_method(self->window_channel, "close-request", nullptr, nullptr, nullptr, nullptr);
     return TRUE;
   }
@@ -274,7 +277,15 @@ static void my_application_activate(GApplication* application) {
   gtk_header_bar_set_show_close_button(header_bar, TRUE);
   gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
   gtk_window_set_title(window, "Maprisma Radio");
+  gtk_window_set_resizable(window, TRUE);
   gtk_window_set_default_size(window, 1240, 780);
+
+  // Enforce a sensible minimum size without any upper bound so the window resizes freely.
+  GdkGeometry hints = {};
+  hints.min_width = 440;
+  hints.min_height = 400;
+  gtk_window_set_geometry_hints(window, nullptr, &hints, GDK_HINT_MIN_SIZE);
+
   g_signal_connect(window, "delete-event", G_CALLBACK(delete_event_cb), self);
   g_signal_connect(window, "map", G_CALLBACK(window_mapped_cb), nullptr);
   g_signal_connect(window, "unmap", G_CALLBACK(window_unmapped_cb), nullptr);
@@ -312,10 +323,17 @@ static gboolean my_application_local_command_line(GApplication* application,
                                                   int* exit_status) {
   MyApplication* self = MY_APPLICATION(application);
   gboolean toggle = FALSE;
+  g_autofree gchar* control = nullptr;
   g_autoptr(GPtrArray) words = g_ptr_array_new_with_free_func(g_free);
   for (gchar** arg = *arguments + 1; *arg != nullptr; arg++) {
     if (g_strcmp0(*arg, "--toggle") == 0) {
       toggle = TRUE;
+    } else if (g_strcmp0(*arg, "--control") == 0 && *(arg + 1) != nullptr) {
+      g_free(control);
+      control = g_strdup(*(arg + 1));
+      g_ptr_array_add(words, g_strdup("--control"));
+      g_ptr_array_add(words, g_strdup(*(arg + 1)));
+      arg++;
     } else {
       g_ptr_array_add(words, g_strdup(*arg));
     }
@@ -331,7 +349,10 @@ static gboolean my_application_local_command_line(GApplication* application,
   }
 
   if (g_application_get_is_remote(application)) {
-    if (toggle) {
+    if (control != nullptr) {
+      g_action_group_activate_action(G_ACTION_GROUP(application), "control",
+                                     g_variant_new_string(control));
+    } else if (toggle) {
       g_action_group_activate_action(G_ACTION_GROUP(application), "toggle", nullptr);
     } else if (g_strv_length(self->dart_entrypoint_arguments) > 0) {
       g_action_group_activate_action(G_ACTION_GROUP(application), "open",
@@ -339,6 +360,20 @@ static gboolean my_application_local_command_line(GApplication* application,
     } else {
       g_application_activate(application);
     }
+    *exit_status = 0;
+    return TRUE;
+  }
+
+  // Cold start with --control: pause/stop exits immediately without opening a window;
+  // play starts silently hidden in the background and plays the saved last station.
+  if (control != nullptr) {
+    if (g_strcmp0(control, "play") != 0) {
+      *exit_status = 0;
+      return TRUE;
+    }
+    g_application_activate(application);
+    // Set AFTER activate() because activate() resets hide_on_first_frame to FALSE.
+    self->hide_on_first_frame = TRUE;
     *exit_status = 0;
     return TRUE;
   }
@@ -374,6 +409,16 @@ static void open_activated(GSimpleAction* action, GVariant* parameter, gpointer 
   fl_method_channel_invoke_method(self->window_channel, "open", list, nullptr, nullptr, nullptr);
 }
 
+// Background playback command from the bar icon menu: never maps/raises the window.
+static void control_activated(GSimpleAction* action, GVariant* parameter, gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  if (self->window_channel == nullptr || parameter == nullptr) return;
+  const gchar* cmd = g_variant_get_string(parameter, nullptr);
+  if (cmd == nullptr || *cmd == '\0') return;
+  g_autoptr(FlValue) val = fl_value_new_string(cmd);
+  fl_method_channel_invoke_method(self->window_channel, "control", val, nullptr, nullptr, nullptr);
+}
+
 static void my_application_startup(GApplication* application) {
   G_APPLICATION_CLASS(my_application_parent_class)->startup(application);
   g_autoptr(GSimpleAction) toggle = g_simple_action_new("toggle", nullptr);
@@ -382,6 +427,9 @@ static void my_application_startup(GApplication* application) {
   g_autoptr(GSimpleAction) open = g_simple_action_new("open", G_VARIANT_TYPE_STRING_ARRAY);
   g_signal_connect(open, "activate", G_CALLBACK(open_activated), application);
   g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(open));
+  g_autoptr(GSimpleAction) control = g_simple_action_new("control", G_VARIANT_TYPE_STRING);
+  g_signal_connect(control, "activate", G_CALLBACK(control_activated), application);
+  g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(control));
 }
 
 static void my_application_shutdown(GApplication* application) {

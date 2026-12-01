@@ -64,6 +64,18 @@ impl Programs {
         self.window_with(&[])
     }
 
+    pub fn play(&self) -> Command {
+        self.window_with(&["--control", "play"])
+    }
+
+    pub fn pause(&self) -> Command {
+        self.window_with(&["--control", "pause"])
+    }
+
+    pub fn stop(&self) -> Command {
+        self.window_with(&["--control", "stop"])
+    }
+
     pub fn settings(&self) -> Command {
         self.window_with(&["--page", "settings"])
     }
@@ -79,6 +91,9 @@ mod tests {
         let args = |c: Command| (c.program.to_string_lossy().into_owned(), c.args.join(" "));
         assert_eq!(args(p.toggle()), ("w".into(), "--toggle".into()));
         assert_eq!(args(p.open()), ("w".into(), String::new()));
+        assert_eq!(args(p.play()), ("w".into(), "--control play".into()));
+        assert_eq!(args(p.pause()), ("w".into(), "--control pause".into()));
+        assert_eq!(args(p.stop()), ("w".into(), "--control stop".into()));
         assert_eq!(args(p.settings()), ("w".into(), "--page settings".into()));
     }
 }

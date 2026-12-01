@@ -82,6 +82,7 @@ class EarthGlobe extends StatefulWidget {
     this.selectedClusterId,
     this.autoRotate = true,
     this.isPlaying = false,
+    this.active = true,
   });
 
   final EarthGlobeController controller;
@@ -90,6 +91,7 @@ class EarthGlobe extends StatefulWidget {
   final String? selectedClusterId;
   final bool autoRotate;
   final bool isPlaying;
+  final bool active;
   final void Function(GlobeCluster cluster) onClusterTap;
 
   @override
@@ -150,6 +152,7 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
     )..addListener(_onFlyTick);
 
     _ticker = createTicker(_onFrameTick)..start();
+    _ticker.muted = !widget.active;
 
     _recomputeClusters();
     unawaited(_initGraphics());
@@ -158,6 +161,10 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
   @override
   void didUpdateWidget(covariant EarthGlobe oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) {
+      _ticker.muted = !widget.active;
+      if (widget.active) _lastTick = Duration.zero;
+    }
     if (oldWidget.controller != widget.controller) {
       _detachController(oldWidget.controller);
       _attachController(widget.controller);

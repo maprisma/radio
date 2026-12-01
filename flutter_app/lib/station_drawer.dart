@@ -13,12 +13,14 @@ class StationDrawer extends StatelessWidget {
     required this.onPlayAndFly,
     required this.onClose,
     required this.onClearCluster,
+    this.width = 332,
   });
 
   final RadioModel model;
   final void Function(RadioStation station) onPlayAndFly;
   final VoidCallback onClose;
   final VoidCallback onClearCluster;
+  final double width;
 
   @override
   Widget build(BuildContext context) {
@@ -39,7 +41,7 @@ class StationDrawer extends StatelessWidget {
                 : tr(model.filter.category.labelKey)));
 
     return Container(
-      width: 332,
+      width: width,
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(radii.radius),
@@ -110,7 +112,7 @@ class StationDrawer extends StatelessWidget {
           Expanded(
             child: stations.isEmpty
                 ? Center(
-                    child: Padding(
+                    child: SingleChildScrollView(
                       padding: const EdgeInsets.all(24),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
