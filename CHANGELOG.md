@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 — 2026-12-01
+
+- Clip globe beacons and shader output strictly to the globe viewport so zoomed-in station pins never overlap surrounding toolbars.
+
 ## 0.1.1 — 2026-12-01
 
 - Added native bar icon (`bar/`): SNI tray (`maprisma-radio-tray`) for Hyprland / Maprisma Shell and KDE Plasma plus COSMIC panel applet (`maprisma-radio-applet`).

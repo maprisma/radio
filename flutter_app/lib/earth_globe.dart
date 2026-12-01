@@ -555,6 +555,16 @@ class _GlobePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    try {
+      _paintClipped(canvas, size);
+    } finally {
+      canvas.restore();
+    }
+  }
+
+  void _paintClipped(Canvas canvas, Size size) {
     final cx = size.width / 2;
     final cy = size.height / 2;
     final radius = camera.sphereRadius(size.width, size.height);

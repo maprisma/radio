@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.1.2" date="2026-12-01">
+      <description>
+        <p>Clip zoomed-in globe beacons cleanly within the globe viewport so pins never overlap the toolbar or playback bar.</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-01">
       <description>
         <p>Added native bar icon support (SNI tray for Hyprland/KDE Plasma and COSMIC panel applet) with 8-language menu and live window-active accent indicator.</p>
