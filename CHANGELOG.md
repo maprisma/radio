@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 — 2026-12-01
+
+- Interactive OpenStreetMap **World** & **6 Continent** tabs (`Ctrl+2`–`Ctrl+8`: World, Europe, North America, South America, Asia, Africa, Oceania with seamless ±180° wrapping) alongside the animated **Atlas 3D** globe (`Ctrl+1`).
+- **7 switchable map skins** (`Dark Matter`, `Voyager`, `Standard OSM`, `Positron Light`, `Satellite`, `Hybrid`, `Terrain`) that style both the 2D OpenStreetMap map and the 3D Earth globe texture, with per-skin attribution and a compact switcher on narrower stages.
+- Crisp Natural Earth vector **Country Borders** overlay toggleable over every map skin, plus a **Continent only / All world** station scope toggle.
+- Deterministic country-centroid placement for stations lacking GPS tags and proportional touchpad scroll zooming.
+- Security & robustness hardening: rate-limited async tile cache with PNG/JPEG decompression-bomb validation (`≤512×512`), stream URL blocking for loopback/LAN/`localhost`/`*.local`/non-standard numeric IPv4 literals, HTTPS-only Radio Browser redirect enforcement with body timeouts, and `mpv --load-unsafe-playlists=no`.
+- Updated all 8 built-in interface languages (`en`, `de`, `fr`, `es`, `it`, `pt`, `nl`, `pl`).
+
 ## 0.2.0 — 2026-12-01
 
 - Active on-air bar icon indicator (`-active-symbolic` with broadcast signal waves) whenever a radio station is playing, including while the window is closed/hidden.

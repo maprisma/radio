@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.3.0" date="2026-12-01">
+      <description>
+        <p>Added interactive OpenStreetMap World and 6 Continent tabs alongside the 3D Earth Atlas, 7 switchable map skins (Dark Matter, Voyager, Standard OSM, Positron Light, Satellite, Hybrid, Terrain), Natural Earth country borders overlay, touchpad scroll scaling, and network/stream security hardening.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-01">
       <description>
         <p>Background playback on window close, active on-air bar icon indicator, Play/Pause/Stop bar icon right-click menu, and fully resizable responsive window layout (440x400 to 4K).</p>
