@@ -35,10 +35,12 @@ class StationDrawer extends StatelessWidget {
     final headerTitle = cluster != null
         ? cluster.title
         : (model.filter.query.trim().isNotEmpty
-            ? trf('Results for "{0}"', [model.filter.query.trim()])
-            : (model.filter.category == RadioCategory.all
-                ? tr('World Stations')
-                : tr(model.filter.category.labelKey)));
+              ? trf('Results for "{0}"', [model.filter.query.trim()])
+              : (model.filter.continentId != null
+                    ? tr(viewTabFromId(model.filter.continentId).labelKey)
+                    : (model.filter.category == RadioCategory.all
+                          ? tr('World Stations')
+                          : tr(model.filter.category.labelKey))));
 
     return Container(
       width: width,
@@ -65,8 +67,11 @@ class StationDrawer extends StatelessWidget {
                 else
                   Padding(
                     padding: const EdgeInsets.only(right: 8, left: 2),
-                    child: Icon(Icons.podcasts_rounded,
-                        size: 18, color: scheme.primary),
+                    child: Icon(
+                      Icons.podcasts_rounded,
+                      size: 18,
+                      color: scheme.primary,
+                    ),
                   ),
                 Expanded(
                   child: Column(
@@ -120,7 +125,9 @@ class StationDrawer extends StatelessWidget {
                           Icon(
                             Icons.travel_explore_rounded,
                             size: 36,
-                            color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+                            color: scheme.onSurfaceVariant.withValues(
+                              alpha: 0.6,
+                            ),
                           ),
                           const SizedBox(height: 10),
                           Text(
@@ -129,7 +136,9 @@ class StationDrawer extends StatelessWidget {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            tr('Try a different search term or choose another category.'),
+                            tr(
+                              'Try a different search term or choose another category.',
+                            ),
                             textAlign: TextAlign.center,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: scheme.onSurfaceVariant,
@@ -221,10 +230,12 @@ class _StationRow extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodyMedium?.copyWith(
-                          fontWeight:
-                              active ? FontWeight.w600 : FontWeight.w500,
-                          color:
-                              active ? accentText(context) : scheme.onSurface,
+                          fontWeight: active
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: active
+                              ? accentText(context)
+                              : scheme.onSurface,
                         ),
                       ),
                       if (subtitleParts.isNotEmpty)
@@ -242,8 +253,9 @@ class _StationRow extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelSmall?.copyWith(
-                            color:
-                                scheme.onSurfaceVariant.withValues(alpha: 0.78),
+                            color: scheme.onSurfaceVariant.withValues(
+                              alpha: 0.78,
+                            ),
                             fontSize: 10.5,
                           ),
                         ),

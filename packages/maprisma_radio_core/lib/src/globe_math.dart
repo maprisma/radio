@@ -4,6 +4,30 @@ import 'station.dart';
 
 const double _degToRad = math.pi / 180.0;
 const double _radToDeg = 180.0 / math.pi;
+const double mercatorMaxLat = 85.05112877980659;
+
+/// Normalized Web Mercator X coordinate in `[0, 1]`.
+double lonToNormX(double lonDeg) => (lonDeg + 180.0) / 360.0;
+
+/// Normalized Web Mercator Y coordinate in `[0, 1]`.
+double latToNormY(double latDeg) {
+  final clamped = latDeg.clamp(-mercatorMaxLat, mercatorMaxLat);
+  final rad = clamped * _degToRad;
+  final val =
+      (1.0 - math.log(math.tan(rad) + 1.0 / math.cos(rad)) / math.pi) * 0.5;
+  return val.clamp(0.0, 1.0);
+}
+
+/// Inverse normalized Web Mercator X -> longitude in `[-180, 180]`.
+double normXToLon(double nx) => GlobeCamera.wrapLongitude(nx * 360.0 - 180.0);
+
+/// Inverse normalized Web Mercator Y -> latitude in `[-85.05, 85.05]`.
+double normYToLat(double ny) {
+  final clamped = ny.clamp(0.0, 1.0);
+  final n = math.pi * (1.0 - 2.0 * clamped);
+  final sinhN = (math.exp(n) - math.exp(-n)) * 0.5;
+  return math.atan(sinhN) * _radToDeg;
+}
 
 /// 3D point on the unit sphere.
 class Vec3 {
@@ -70,13 +94,14 @@ class GlobeCamera {
     double? centerLatDeg,
     double? centerLonDeg,
     double? zoom,
-  }) =>
-      GlobeCamera(
-        centerLatDeg: (centerLatDeg ?? this.centerLatDeg)
-            .clamp(minLatDeg, maxLatDeg),
-        centerLonDeg: wrapLongitude(centerLonDeg ?? this.centerLonDeg),
-        zoom: (zoom ?? this.zoom).clamp(minZoom, maxZoom),
-      );
+  }) => GlobeCamera(
+    centerLatDeg: (centerLatDeg ?? this.centerLatDeg).clamp(
+      minLatDeg,
+      maxLatDeg,
+    ),
+    centerLonDeg: wrapLongitude(centerLonDeg ?? this.centerLonDeg),
+    zoom: (zoom ?? this.zoom).clamp(minZoom, maxZoom),
+  );
 
   /// Wraps longitude into `[-180, 180]`.
   static double wrapLongitude(double lonDeg) {
@@ -95,11 +120,7 @@ class GlobeCamera {
     final lat = latDeg * _degToRad;
     final lon = lonDeg * _degToRad;
     final cosLat = math.cos(lat);
-    return Vec3(
-      cosLat * math.sin(lon),
-      math.sin(lat),
-      cosLat * math.cos(lon),
-    );
+    return Vec3(cosLat * math.sin(lon), math.sin(lat), cosLat * math.cos(lon));
   }
 
   /// Converts a unit vector back to `(latDeg, lonDeg)`.
@@ -287,15 +308,93 @@ List<GlobeCluster> clusterStations(
       sz += v.z;
     }
     final (meanLat, meanLon) = GlobeCamera.unitToLatLon(Vec3(sx, sy, sz));
-    clusters.add(GlobeCluster(
-      id: entry.key,
-      lat: meanLat,
-      lon: meanLon,
-      stations: List.unmodifiable(list),
-    ));
+    clusters.add(
+      GlobeCluster(
+        id: entry.key,
+        lat: meanLat,
+        lon: meanLon,
+        stations: List.unmodifiable(list),
+      ),
+    );
   }
 
   // Paint smaller clusters first, larger/popular ones on top.
+  clusters.sort((a, b) => a.count.compareTo(b.count));
+  return clusters;
+}
+
+/// Spatial station clustering tuned for OpenStreetMap slippy-tile zoom levels (`2..18`).
+List<GlobeCluster> clusterStationsForOsm(
+  Iterable<RadioStation> stations, {
+  required double zoom,
+}) {
+  final zi = zoom.round();
+  final double cellDeg = switch (zi) {
+    <= 2 => 7.0,
+    3 => 4.0,
+    4 => 2.0,
+    5 => 1.0,
+    6 => 0.5,
+    7 => 0.25,
+    8 => 0.12,
+    9 => 0.05,
+    10 => 0.02,
+    _ => 0.005,
+  };
+
+  final buckets = <String, List<RadioStation>>{};
+  for (final s in stations) {
+    if (!s.hasValidGeo) continue;
+    final la = s.lat!;
+    final lo = s.lon!;
+    final latIdx = ((la + 90.0) / cellDeg).floor();
+    final cosLat = math.cos(la * _degToRad).abs().clamp(0.18, 1.0);
+    final lonStep = cellDeg / cosLat;
+    final lonIdx = ((lo + 180.0) / lonStep).floor();
+    final key = 'osm:$zi:$latIdx:$lonIdx';
+    (buckets[key] ??= <RadioStation>[]).add(s);
+  }
+
+  final clusters = <GlobeCluster>[];
+  for (final entry in buckets.entries) {
+    final list = entry.value;
+    list.sort((a, b) {
+      final v = b.votes.compareTo(a.votes);
+      if (v != 0) return v;
+      final c = b.clickCount.compareTo(a.clickCount);
+      if (c != 0) return c;
+      return a.name.compareTo(b.name);
+    });
+    if (list.length == 1) {
+      final s = list.first;
+      clusters.add(
+        GlobeCluster(
+          id: entry.key,
+          lat: s.lat!,
+          lon: s.lon!,
+          stations: List.unmodifiable(list),
+        ),
+      );
+      continue;
+    }
+    var sx = 0.0, sy = 0.0, sz = 0.0;
+    for (final s in list) {
+      final v = GlobeCamera.latLonToUnit(s.lat!, s.lon!);
+      sx += v.x;
+      sy += v.y;
+      sz += v.z;
+    }
+    final (meanLat, meanLon) = GlobeCamera.unitToLatLon(Vec3(sx, sy, sz));
+    clusters.add(
+      GlobeCluster(
+        id: entry.key,
+        lat: meanLat,
+        lon: meanLon,
+        stations: List.unmodifiable(list),
+      ),
+    );
+  }
+
   clusters.sort((a, b) => a.count.compareTo(b.count));
   return clusters;
 }

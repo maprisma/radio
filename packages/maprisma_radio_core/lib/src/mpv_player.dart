@@ -8,14 +8,7 @@ import 'package:path/path.dart' as p;
 import 'station.dart';
 
 /// Playback lifecycle status of the live internet radio stream.
-enum PlaybackStatus {
-  stopped,
-  connecting,
-  buffering,
-  playing,
-  paused,
-  error,
-}
+enum PlaybackStatus { stopped, connecting, buffering, playing, paused, error }
 
 /// Immutable snapshot of current radio playback state.
 class PlaybackSnapshot {
@@ -60,17 +53,16 @@ class PlaybackSnapshot {
     bool clearLiveCodec = false,
     int? liveBitrate,
     bool clearLiveBitrate = false,
-  }) =>
-      PlaybackSnapshot(
-        status: status ?? this.status,
-        station: clearStation ? null : (station ?? this.station),
-        streamTitle: streamTitle ?? this.streamTitle,
-        volume: volume ?? this.volume,
-        muted: muted ?? this.muted,
-        errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
-        liveCodec: clearLiveCodec ? null : (liveCodec ?? this.liveCodec),
-        liveBitrate: clearLiveBitrate ? null : (liveBitrate ?? this.liveBitrate),
-      );
+  }) => PlaybackSnapshot(
+    status: status ?? this.status,
+    station: clearStation ? null : (station ?? this.station),
+    streamTitle: streamTitle ?? this.streamTitle,
+    volume: volume ?? this.volume,
+    muted: muted ?? this.muted,
+    errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+    liveCodec: clearLiveCodec ? null : (liveCodec ?? this.liveCodec),
+    liveBitrate: clearLiveBitrate ? null : (liveBitrate ?? this.liveBitrate),
+  );
 }
 
 /// Abstract player contract so UI & tests can swap in a fake player cleanly.
@@ -151,7 +143,11 @@ class MpvRadioPlayer implements RadioPlayer {
             0,
             timeout: const Duration(milliseconds: 250),
           );
-          sock.write('${jsonEncode({'command': ['quit']})}\n');
+          sock.write(
+            '${jsonEncode({
+              'command': ['quit'],
+            })}\n',
+          );
           await sock.flush().timeout(const Duration(milliseconds: 200));
           sock.destroy();
         } on Object {
@@ -184,10 +180,12 @@ class MpvRadioPlayer implements RadioPlayer {
     if (_disposed) return false;
     final exe = mpvExecutable ?? whichCommand('mpv');
     if (exe == null || exe.isEmpty) {
-      _emit(_snapshot.copyWith(
-        status: PlaybackStatus.error,
-        errorMessage: 'mpv is not installed',
-      ));
+      _emit(
+        _snapshot.copyWith(
+          status: PlaybackStatus.error,
+          errorMessage: 'mpv is not installed',
+        ),
+      );
       return false;
     }
 
@@ -207,32 +205,32 @@ class MpvRadioPlayer implements RadioPlayer {
 
     final Process proc;
     try {
-      proc = await Process.start(
-        exe,
-        [
-          '--idle=yes',
-          '--no-video',
-          '--no-config',
-          '--no-terminal',
-          '--ytdl=no',
-          '--load-scripts=no',
-          '--audio-display=no',
-          '--force-window=no',
-          '--cache=yes',
-          '--demuxer-max-bytes=4MiB',
-          '--demuxer-readahead-secs=5',
-          '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1',
-          '--user-agent=MaprismaRadio/0.2.0',
-          '--volume=${_snapshot.volume.round()}',
-          if (_snapshot.muted) '--mute=yes',
-          '--input-ipc-server=$socketPath',
-        ],
-      );
+      proc = await Process.start(exe, [
+        '--idle=yes',
+        '--no-video',
+        '--no-config',
+        '--no-terminal',
+        '--ytdl=no',
+        '--load-scripts=no',
+        '--load-unsafe-playlists=no',
+        '--audio-display=no',
+        '--force-window=no',
+        '--cache=yes',
+        '--demuxer-max-bytes=4MiB',
+        '--demuxer-readahead-secs=5',
+        '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1',
+        '--user-agent=MaprismaRadio/0.2.0',
+        '--volume=${_snapshot.volume.round()}',
+        if (_snapshot.muted) '--mute=yes',
+        '--input-ipc-server=$socketPath',
+      ]);
     } on Object catch (e) {
-      _emit(_snapshot.copyWith(
-        status: PlaybackStatus.error,
-        errorMessage: 'Could not start mpv: $e',
-      ));
+      _emit(
+        _snapshot.copyWith(
+          status: PlaybackStatus.error,
+          errorMessage: 'Could not start mpv: $e',
+        ),
+      );
       return false;
     }
 
@@ -244,16 +242,18 @@ class MpvRadioPlayer implements RadioPlayer {
     _process = proc;
     unawaited(proc.stdout.drain<void>());
     unawaited(proc.stderr.drain<void>());
-    unawaited(proc.exitCode.then((_) {
-      if (!identical(_process, proc)) return;
-      _process = null;
-      final sock = _socket;
-      _socket = null;
-      sock?.destroy();
-      if (!_disposed && _wantPlaying) {
-        _scheduleReconnect();
-      }
-    }));
+    unawaited(
+      proc.exitCode.then((_) {
+        if (!identical(_process, proc)) return;
+        _process = null;
+        final sock = _socket;
+        _socket = null;
+        sock?.destroy();
+        if (!_disposed && _wantPlaying) {
+          _scheduleReconnect();
+        }
+      }),
+    );
 
     Socket? connected;
     final deadline = DateTime.now().add(const Duration(seconds: 4));
@@ -277,10 +277,12 @@ class MpvRadioPlayer implements RadioPlayer {
       connected?.destroy();
       await _teardownProcess();
       if (!_disposed) {
-        _emit(_snapshot.copyWith(
-          status: PlaybackStatus.error,
-          errorMessage: 'Could not connect to mpv IPC socket',
-        ));
+        _emit(
+          _snapshot.copyWith(
+            status: PlaybackStatus.error,
+            errorMessage: 'Could not connect to mpv IPC socket',
+          ),
+        );
       }
       return false;
     }
@@ -292,19 +294,19 @@ class MpvRadioPlayer implements RadioPlayer {
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen(
-      _onIpcLine,
-      onError: (_) {
-        if (!identical(_socket, sock)) return;
-        _socket = null;
-        sock.destroy();
-        if (_wantPlaying && !_disposed) _scheduleReconnect();
-      },
-      onDone: () {
-        if (!identical(_socket, sock)) return;
-        _socket = null;
-        if (_wantPlaying && !_disposed) _scheduleReconnect();
-      },
-    );
+          _onIpcLine,
+          onError: (_) {
+            if (!identical(_socket, sock)) return;
+            _socket = null;
+            sock.destroy();
+            if (_wantPlaying && !_disposed) _scheduleReconnect();
+          },
+          onDone: () {
+            if (!identical(_socket, sock)) return;
+            _socket = null;
+            if (_wantPlaying && !_disposed) _scheduleReconnect();
+          },
+        );
 
     _sendCommand(['observe_property', 1, 'metadata']);
     _sendCommand(['observe_property', 2, 'media-title']);
@@ -344,19 +346,23 @@ class MpvRadioPlayer implements RadioPlayer {
     switch (event) {
       case 'start-file':
         if (_wantPlaying) {
-          _emit(_snapshot.copyWith(
-            status: PlaybackStatus.connecting,
-            clearError: true,
-          ));
+          _emit(
+            _snapshot.copyWith(
+              status: PlaybackStatus.connecting,
+              clearError: true,
+            ),
+          );
         }
       case 'file-loaded':
         _connectTimeoutTimer?.cancel();
         _reconnectAttempts = 0;
         if (_wantPlaying) {
-          _emit(_snapshot.copyWith(
-            status: PlaybackStatus.playing,
-            clearError: true,
-          ));
+          _emit(
+            _snapshot.copyWith(
+              status: PlaybackStatus.playing,
+              clearError: true,
+            ),
+          );
         }
       case 'end-file':
         _connectTimeoutTimer?.cancel();
@@ -416,10 +422,12 @@ class MpvRadioPlayer implements RadioPlayer {
                 _snapshot.status == PlaybackStatus.buffering)) {
           _connectTimeoutTimer?.cancel();
           _reconnectAttempts = 0;
-          _emit(_snapshot.copyWith(
-            status: PlaybackStatus.playing,
-            clearError: true,
-          ));
+          _emit(
+            _snapshot.copyWith(
+              status: PlaybackStatus.playing,
+              clearError: true,
+            ),
+          );
         }
       case 'audio-codec-name':
         if (data is String && data.trim().isNotEmpty) {
@@ -454,20 +462,21 @@ class MpvRadioPlayer implements RadioPlayer {
     if (_reconnectTimer?.isActive == true) return;
     if (_reconnectAttempts >= 3) {
       _wantPlaying = false;
-      _emit(_snapshot.copyWith(
-        status: PlaybackStatus.error,
-        errorMessage: 'Stream unavailable',
-      ));
+      _emit(
+        _snapshot.copyWith(
+          status: PlaybackStatus.error,
+          errorMessage: 'Stream unavailable',
+        ),
+      );
       return;
     }
     _reconnectAttempts += 1;
     final delay = Duration(seconds: 1 << _reconnectAttempts);
     final gen = _generation;
     final station = _snapshot.station!;
-    _emit(_snapshot.copyWith(
-      status: PlaybackStatus.buffering,
-      clearError: true,
-    ));
+    _emit(
+      _snapshot.copyWith(status: PlaybackStatus.buffering, clearError: true),
+    );
     _reconnectTimer = Timer(delay, () {
       if (_disposed || !_wantPlaying || _generation != gen) return;
       unawaited(_loadStation(station, gen));
@@ -479,12 +488,14 @@ class MpvRadioPlayer implements RadioPlayer {
     if (_disposed) return;
     if (!isSafeStreamUrl(station.streamUrl)) {
       _wantPlaying = false;
-      _emit(_snapshot.copyWith(
-        status: PlaybackStatus.error,
-        station: station,
-        streamTitle: '',
-        errorMessage: 'Blocked unsafe stream URL',
-      ));
+      _emit(
+        _snapshot.copyWith(
+          status: PlaybackStatus.error,
+          station: station,
+          streamTitle: '',
+          errorMessage: 'Blocked unsafe stream URL',
+        ),
+      );
       return;
     }
 
@@ -494,14 +505,16 @@ class MpvRadioPlayer implements RadioPlayer {
     _wantPlaying = true;
     final gen = ++_generation;
 
-    _emit(_snapshot.copyWith(
-      status: PlaybackStatus.connecting,
-      station: station,
-      streamTitle: '',
-      clearError: true,
-      clearLiveCodec: true,
-      clearLiveBitrate: true,
-    ));
+    _emit(
+      _snapshot.copyWith(
+        status: PlaybackStatus.connecting,
+        station: station,
+        streamTitle: '',
+        clearError: true,
+        clearLiveCodec: true,
+        clearLiveBitrate: true,
+      ),
+    );
 
     await _loadStation(station, gen);
   }
@@ -535,10 +548,7 @@ class MpvRadioPlayer implements RadioPlayer {
     _connectTimeoutTimer?.cancel();
     _reconnectAttempts = 0;
     _sendCommand(['stop']);
-    _emit(_snapshot.copyWith(
-      status: PlaybackStatus.paused,
-      clearError: true,
-    ));
+    _emit(_snapshot.copyWith(status: PlaybackStatus.paused, clearError: true));
   }
 
   @override
@@ -558,13 +568,15 @@ class MpvRadioPlayer implements RadioPlayer {
     _connectTimeoutTimer?.cancel();
     _reconnectAttempts = 0;
     _sendCommand(['stop']);
-    _emit(_snapshot.copyWith(
-      status: PlaybackStatus.stopped,
-      streamTitle: '',
-      clearError: true,
-      clearLiveCodec: true,
-      clearLiveBitrate: true,
-    ));
+    _emit(
+      _snapshot.copyWith(
+        status: PlaybackStatus.stopped,
+        streamTitle: '',
+        clearError: true,
+        clearLiveCodec: true,
+        clearLiveBitrate: true,
+      ),
+    );
   }
 
   @override
@@ -589,7 +601,11 @@ class MpvRadioPlayer implements RadioPlayer {
     _socket = null;
     if (sock != null) {
       try {
-        sock.write('${jsonEncode({'command': ['quit']})}\n');
+        sock.write(
+          '${jsonEncode({
+            'command': ['quit'],
+          })}\n',
+        );
         await sock.flush().timeout(const Duration(milliseconds: 200));
       } on Object {
         // Ignore flush errors during shutdown.
@@ -633,7 +649,7 @@ class MpvRadioPlayer implements RadioPlayer {
 /// Deterministic in-memory player for unit and widget tests.
 class FakeRadioPlayer implements RadioPlayer {
   FakeRadioPlayer({double initialVolume = 80.0})
-      : _snapshot = PlaybackSnapshot(volume: initialVolume);
+    : _snapshot = PlaybackSnapshot(volume: initialVolume);
 
   final _controller = StreamController<PlaybackSnapshot>.broadcast();
   PlaybackSnapshot _snapshot;
@@ -659,21 +675,22 @@ class FakeRadioPlayer implements RadioPlayer {
   @override
   Future<void> play(RadioStation station) async {
     playedStations.add(station);
-    emitForTest(_snapshot.copyWith(
-      status: PlaybackStatus.playing,
-      station: station,
-      streamTitle: 'Live Broadcast · ${station.displayName}',
-      clearError: true,
-    ));
+    emitForTest(
+      _snapshot.copyWith(
+        status: PlaybackStatus.playing,
+        station: station,
+        streamTitle: 'Live Broadcast · ${station.displayName}',
+        clearError: true,
+      ),
+    );
   }
 
   @override
   Future<void> pause() async {
     if (!_snapshot.isActive) return;
-    emitForTest(_snapshot.copyWith(
-      status: PlaybackStatus.paused,
-      clearError: true,
-    ));
+    emitForTest(
+      _snapshot.copyWith(status: PlaybackStatus.paused, clearError: true),
+    );
   }
 
   @override
@@ -684,11 +701,13 @@ class FakeRadioPlayer implements RadioPlayer {
 
   @override
   Future<void> stop() async {
-    emitForTest(_snapshot.copyWith(
-      status: PlaybackStatus.stopped,
-      streamTitle: '',
-      clearError: true,
-    ));
+    emitForTest(
+      _snapshot.copyWith(
+        status: PlaybackStatus.stopped,
+        streamTitle: '',
+        clearError: true,
+      ),
+    );
   }
 
   @override

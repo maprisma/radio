@@ -12,8 +12,11 @@ import 'globe_texture.dart';
 /// Controller for commanding the 3D Earth globe (fly-to, zoom, rotate, reset).
 class EarthGlobeController extends ChangeNotifier {
   EarthGlobeController({
-    GlobeCamera initialCamera =
-        const GlobeCamera(centerLatDeg: 32.0, centerLonDeg: 10.0, zoom: 1.05),
+    GlobeCamera initialCamera = const GlobeCamera(
+      centerLatDeg: 32.0,
+      centerLonDeg: 10.0,
+      zoom: 1.05,
+    ),
   }) : _camera = initialCamera;
 
   GlobeCamera _camera;
@@ -58,10 +61,12 @@ class EarthGlobeController extends ChangeNotifier {
   void nudge(double dLatDeg, double dLonDeg) {
     _onCancelMotion?.call();
     final stepScale = 1.0 / _camera.zoom;
-    updateCamera(_camera.copyWith(
-      centerLatDeg: _camera.centerLatDeg + dLatDeg * stepScale,
-      centerLonDeg: _camera.centerLonDeg + dLonDeg * stepScale,
-    ));
+    updateCamera(
+      _camera.copyWith(
+        centerLatDeg: _camera.centerLatDeg + dLatDeg * stepScale,
+        centerLonDeg: _camera.centerLonDeg + dLonDeg * stepScale,
+      ),
+    );
   }
 
   void resetView() {
@@ -80,6 +85,7 @@ class EarthGlobe extends StatefulWidget {
     required this.onClusterTap,
     this.activeStation,
     this.selectedClusterId,
+    this.skin,
     this.autoRotate = true,
     this.isPlaying = false,
     this.active = true,
@@ -89,6 +95,7 @@ class EarthGlobe extends StatefulWidget {
   final List<RadioStation> stations;
   final RadioStation? activeStation;
   final String? selectedClusterId;
+  final MapSkin? skin;
   final bool autoRotate;
   final bool isPlaying;
   final bool active;
@@ -104,8 +111,9 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
   WorldMapGeometry? _geometry;
   Brightness? _textureBrightness;
   int? _textureAccentArgb;
+  String? _textureSkinId;
   bool _loadingTexture = false;
-  (Brightness, Color)? _pendingTextureRequest;
+  (Brightness, Color, MapSkin?)? _pendingTextureRequest;
 
   // Spatial clusters recomputed only when stations or zoom tier changes.
   List<GlobeCluster> _clusters = const [];
@@ -170,7 +178,18 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
       _attachController(widget.controller);
     }
     if (!identical(oldWidget.stations, widget.stations)) {
+      _hoveredCluster = null;
       _recomputeClusters(force: true);
+    }
+    if (oldWidget.skin?.id != widget.skin?.id && _geometry != null) {
+      final theme = Theme.of(context);
+      unawaited(
+        _rebuildTexture(
+          theme.brightness,
+          theme.colorScheme.primary,
+          widget.skin,
+        ),
+      );
     }
   }
 
@@ -181,8 +200,15 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
     final accentArgb = theme.colorScheme.primary.toARGB32();
     if (_geometry != null &&
         (_textureBrightness != theme.brightness ||
-            _textureAccentArgb != accentArgb)) {
-      unawaited(_rebuildTexture(theme.brightness, theme.colorScheme.primary));
+            _textureAccentArgb != accentArgb ||
+            _textureSkinId != widget.skin?.id)) {
+      unawaited(
+        _rebuildTexture(
+          theme.brightness,
+          theme.colorScheme.primary,
+          widget.skin,
+        ),
+      );
     }
   }
 
@@ -212,7 +238,11 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
       _shader = (results[0] as ui.FragmentProgram).fragmentShader();
       _geometry = results[1] as WorldMapGeometry;
       final theme = Theme.of(context);
-      await _rebuildTexture(theme.brightness, theme.colorScheme.primary);
+      await _rebuildTexture(
+        theme.brightness,
+        theme.colorScheme.primary,
+        widget.skin,
+      );
     } on Object {
       // Headless / test environment without shaders falls back gracefully to Canvas sphere.
       try {
@@ -224,12 +254,16 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _rebuildTexture(Brightness brightness, Color accent) async {
+  Future<void> _rebuildTexture(
+    Brightness brightness,
+    Color accent,
+    MapSkin? skin,
+  ) async {
     final geom = _geometry;
     if (geom == null) return;
     if (_loadingTexture) {
-      // Queue latest theme change instead of dropping it while a build is in flight.
-      _pendingTextureRequest = (brightness, accent);
+      // Queue latest theme/skin change instead of dropping it while a build is in flight.
+      _pendingTextureRequest = (brightness, accent, skin);
       return;
     }
     _loadingTexture = true;
@@ -239,6 +273,7 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
         geometry: geom,
         brightness: brightness,
         accent: accent,
+        skin: skin,
       );
       if (!mounted) {
         image.dispose();
@@ -249,6 +284,7 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
         _earthTexture = image;
         _textureBrightness = brightness;
         _textureAccentArgb = targetArgb;
+        _textureSkinId = skin?.id;
       });
       prev?.dispose();
     } on Object {
@@ -258,18 +294,18 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
       final pending = _pendingTextureRequest;
       _pendingTextureRequest = null;
       if (pending != null && mounted) {
-        unawaited(_rebuildTexture(pending.$1, pending.$2));
+        unawaited(_rebuildTexture(pending.$1, pending.$2, pending.$3));
       }
     }
   }
 
   int _zoomBucket(double zoom) => switch (zoom) {
-        < 1.35 => 0,
-        < 2.1 => 1,
-        < 3.4 => 2,
-        < 4.8 => 3,
-        _ => 4,
-      };
+    < 1.35 => 0,
+    < 2.1 => 1,
+    < 3.4 => 2,
+    < 4.8 => 3,
+    _ => 4,
+  };
 
   void _recomputeClusters({bool force = false}) {
     final bucket = _zoomBucket(widget.controller.camera.zoom);
@@ -323,10 +359,12 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
     if (!_dragging && !_flyController.isAnimating) {
       if (_velLon.abs() > 0.15 || _velLat.abs() > 0.15) {
         final cam = widget.controller.camera;
-        widget.controller.updateCamera(cam.copyWith(
-          centerLatDeg: cam.centerLatDeg + _velLat * dt,
-          centerLonDeg: cam.centerLonDeg + _velLon * dt,
-        ));
+        widget.controller.updateCamera(
+          cam.copyWith(
+            centerLatDeg: cam.centerLatDeg + _velLat * dt,
+            centerLonDeg: cam.centerLonDeg + _velLon * dt,
+          ),
+        );
         final damp = math.pow(0.06, dt).toDouble();
         _velLon *= damp;
         _velLat *= damp;
@@ -336,9 +374,9 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
           !widget.isPlaying &&
           widget.selectedClusterId == null) {
         final cam = widget.controller.camera;
-        widget.controller.updateCamera(cam.copyWith(
-          centerLonDeg: cam.centerLonDeg + 2.8 * dt,
-        ));
+        widget.controller.updateCamera(
+          cam.copyWith(centerLonDeg: cam.centerLonDeg + 2.8 * dt),
+        );
         return;
       }
     }
@@ -384,10 +422,12 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
     final dLon = -details.delta.dx * degPerPx;
     final dLat = details.delta.dy * degPerPx;
 
-    widget.controller.updateCamera(cam.copyWith(
-      centerLatDeg: cam.centerLatDeg + dLat,
-      centerLonDeg: cam.centerLonDeg + dLon,
-    ));
+    widget.controller.updateCamera(
+      cam.copyWith(
+        centerLatDeg: cam.centerLatDeg + dLat,
+        centerLonDeg: cam.centerLonDeg + dLon,
+      ),
+    );
   }
 
   void _onPanEnd(DragEndDetails details) {
@@ -405,9 +445,12 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
 
   void _onPointerSignal(PointerSignalEvent event) {
     if (event is! PointerScrollEvent) return;
-    if (event.scrollDelta.dy == 0) return;
+    final dy = event.scrollDelta.dy;
+    if (dy == 0) return;
     _flyController.stop();
-    final factor = event.scrollDelta.dy < 0 ? 1.16 : (1.0 / 1.16);
+    // Scale proportionally so smooth touchpad micro-scrolls don't jump zoom levels.
+    final notches = (-dy / 100.0).clamp(-2.5, 2.5);
+    final factor = math.pow(1.16, notches).toDouble();
     final cam = widget.controller.camera;
     widget.controller.updateCamera(cam.copyWith(zoom: cam.zoom * factor));
   }
@@ -472,8 +515,8 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
             cursor: _dragging
                 ? SystemMouseCursors.grabbing
                 : (_hoveredCluster != null
-                    ? SystemMouseCursors.click
-                    : SystemMouseCursors.grab),
+                      ? SystemMouseCursors.click
+                      : SystemMouseCursors.grab),
             onHover: _onHover,
             onExit: (_) {
               if (_hoveredCluster != null) {
@@ -627,7 +670,8 @@ class _GlobePainter extends CustomPainter {
       final limbFade = (pt.z / 0.25).clamp(0.25, 1.0);
       final isHovered = cluster.id == hoveredClusterId;
       final isSelected = cluster.id == selectedClusterId;
-      final containsActive = activeStation != null &&
+      final containsActive =
+          activeStation != null &&
           cluster.stations.any((s) => s.uuid == activeStation!.uuid);
 
       final baseR = 2.6 + cluster.glowWeight * 4.4;
@@ -637,14 +681,10 @@ class _GlobePainter extends CustomPainter {
           : (isSelected ? accent : beaconColor);
 
       final haloR = dotR * (isHovered ? 3.2 : 2.5);
-      haloPaint.shader = ui.Gradient.radial(
-        pos,
-        haloR,
-        [
-          color.withValues(alpha: (isHovered ? 0.55 : 0.36) * limbFade),
-          color.withValues(alpha: 0.0),
-        ],
-      );
+      haloPaint.shader = ui.Gradient.radial(pos, haloR, [
+        color.withValues(alpha: (isHovered ? 0.55 : 0.36) * limbFade),
+        color.withValues(alpha: 0.0),
+      ]);
       canvas.drawCircle(pos, haloR, haloPaint);
 
       corePaint.color = color.withValues(alpha: 0.94 * limbFade);
@@ -794,8 +834,8 @@ class _HoverTooltip extends StatelessWidget {
                   Text(
                     cluster.count == 1
                         ? (cluster.primary.locationLabel.isNotEmpty
-                            ? cluster.primary.locationLabel
-                            : cluster.primary.qualityLabel)
+                              ? cluster.primary.locationLabel
+                              : cluster.primary.qualityLabel)
                         : trf('{0} stations · {1}', [
                             cluster.count,
                             cluster.primary.displayName,

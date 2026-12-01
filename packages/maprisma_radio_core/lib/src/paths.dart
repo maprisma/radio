@@ -10,10 +10,10 @@ class RadioPaths {
     String? cacheDir,
     String? runtimeDir,
     Map<String, String>? env,
-  })  : _env = env ?? Platform.environment,
-        _configOverride = configDir,
-        _cacheOverride = cacheDir,
-        _runtimeOverride = runtimeDir;
+  }) : _env = env ?? Platform.environment,
+       _configOverride = configDir,
+       _cacheOverride = cacheDir,
+       _runtimeOverride = runtimeDir;
 
   final Map<String, String> _env;
   final String? _configOverride;
@@ -39,6 +39,7 @@ class RadioPaths {
   String get favoritesFile => p.join(configDir, 'favorites.json');
   String get lastStationFile => p.join(configDir, 'last_station.json');
   String get stationsCacheFile => p.join(cacheDir, 'stations_cache.json');
+  String get tilesCacheDir => p.join(cacheDir, 'tiles');
   String get playbackStateFile => p.join(runtimeDir, 'playback.json');
   String get mpvSocketPath => p.join(runtimeDir, 'mpv-$pid.sock');
 }

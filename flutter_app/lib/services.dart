@@ -15,8 +15,14 @@ class RadioServices {
     required this.client,
     required this.player,
     required this.readLook,
+    MapTileCache? tileCache,
     this.autoLoadCatalog = true,
-  });
+  }) : tileCache =
+           tileCache ??
+           MapTileCache(
+             cacheDir: paths.tilesCacheDir,
+             allowNetwork: autoLoadCatalog,
+           );
 
   final RadioPaths paths;
   final SettingsStore settings;
@@ -25,6 +31,7 @@ class RadioServices {
   final PlaybackStatePublisher playbackPublisher;
   final RadioBrowserClient client;
   final RadioPlayer player;
+  final MapTileCache tileCache;
   final Future<Map<String, dynamic>> Function() readLook;
   final bool autoLoadCatalog;
 

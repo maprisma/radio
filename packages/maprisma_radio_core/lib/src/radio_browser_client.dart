@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:maprisma_core_kit/files.dart';
 
@@ -18,13 +19,13 @@ class RadioBrowserClient {
     List<String>? fallbackMirrors,
     this.cacheTtl = const Duration(hours: 24),
   }) : _mirrors = List<String>.from(
-          fallbackMirrors ??
-              const [
-                'de1.api.radio-browser.info',
-                'fi1.api.radio-browser.info',
-                'at1.api.radio-browser.info',
-              ],
-        );
+         fallbackMirrors ??
+             const [
+               'de1.api.radio-browser.info',
+               'fi1.api.radio-browser.info',
+               'at1.api.radio-browser.info',
+             ],
+       );
 
   final String cacheFilePath;
   final String userAgent;
@@ -75,10 +76,7 @@ class RadioBrowserClient {
 
   /// Discovers available Radio Browser servers (best effort) and shuffles the mirror pool.
   Future<List<String>> _orderedMirrors() async {
-    final pool = <String>[
-      ?_activeMirror,
-      ..._mirrors,
-    ];
+    final pool = <String>[?_activeMirror, ..._mirrors];
     try {
       final ips = await InternetAddress.lookup('all.api.radio-browser.info')
           .timeout(const Duration(seconds: 3));
@@ -114,16 +112,74 @@ class RadioBrowserClient {
         ..userAgent = userAgent;
       try {
         final uri = Uri.parse('https://$host$pathAndQuery');
-        final req = await client.getUrl(uri).timeout(timeout);
-        req.headers.set(HttpHeaders.userAgentHeader, userAgent);
-        req.headers.set(HttpHeaders.acceptHeader, 'application/json');
-        final res = await req.close().timeout(timeout);
-        if (res.statusCode < 200 || res.statusCode >= 300) {
-          await res.drain<void>();
-          lastError = HttpException('HTTP ${res.statusCode} from $host', uri: uri);
+        final deadline = DateTime.now().add(timeout);
+        var currentUri = uri;
+        HttpClientResponse? res;
+        for (var hops = 0; hops < 3; hops++) {
+          final remaining = deadline.difference(DateTime.now());
+          if (remaining <= Duration.zero) {
+            throw TimeoutException('Radio Browser request timed out');
+          }
+          final req = await client.getUrl(currentUri).timeout(remaining);
+          req.followRedirects = false;
+          req.headers.set(HttpHeaders.userAgentHeader, userAgent);
+          req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+          final r = await req.close().timeout(remaining);
+          if (r.isRedirect) {
+            final loc = r.headers.value(HttpHeaders.locationHeader);
+            if (loc == null) {
+              res = null;
+              break;
+            }
+            final next = currentUri.resolve(loc);
+            if (next.scheme.toLowerCase() != 'https' ||
+                !next.host.toLowerCase().endsWith('.api.radio-browser.info')) {
+              res = null;
+              break;
+            }
+            try {
+              await r.drain<void>().timeout(const Duration(seconds: 2));
+            } on Object {
+              // Connection will be closed cleanly if redirect body hangs.
+            }
+            currentUri = next;
+            continue;
+          }
+          res = r;
+          break;
+        }
+        if (res == null || res.statusCode < 200 || res.statusCode >= 300) {
+          lastError = HttpException(
+            'HTTP ${res?.statusCode ?? 0} from $host',
+            uri: currentUri,
+          );
           continue;
         }
-        final body = await utf8.decodeStream(res).timeout(timeout);
+        const maxApiBytes = 12 * 1024 * 1024;
+        final builder = BytesBuilder(copy: false);
+        var tooLarge = false;
+        final bodyRemaining = deadline.difference(DateTime.now());
+        if (bodyRemaining <= Duration.zero) {
+          throw TimeoutException('Radio Browser body timed out');
+        }
+        await for (final chunk in res.timeout(bodyRemaining)) {
+          if (DateTime.now().isAfter(deadline)) {
+            throw TimeoutException('Radio Browser body timed out');
+          }
+          builder.add(chunk);
+          if (builder.length > maxApiBytes) {
+            tooLarge = true;
+            break;
+          }
+        }
+        if (tooLarge) {
+          lastError = HttpException(
+            'Response exceeded 12 MiB from $host',
+            uri: currentUri,
+          );
+          continue;
+        }
+        final body = utf8.decode(builder.takeBytes());
         _activeMirror = host;
         return jsonDecode(body);
       } on Object catch (e) {
@@ -223,10 +279,7 @@ class RadioBrowserClient {
     if (stationUuid.isEmpty || stationUuid.startsWith('seed-')) return;
     try {
       final encoded = Uri.encodeComponent(stationUuid);
-      await _getJson(
-        '/json/url/$encoded',
-        timeout: const Duration(seconds: 5),
-      );
+      await _getJson('/json/url/$encoded', timeout: const Duration(seconds: 5));
     } on Object {
       // Fire-and-forget.
     }

@@ -26,6 +26,8 @@ class RadioSettingsPage extends StatelessWidget {
     final lang = settings['language'] as String? ?? 'auto';
     final appearance = settings['appearance'] as String? ?? 'desktop';
     final corners = settings['corners'] as String? ?? 'desktop';
+    final mapSkin = settings['map_skin'] as String? ?? 'auto';
+    final showBorders = settings['show_borders'] != false;
     final autoRotate = settings['auto_rotate'] != false;
     final f12 = settings['screenshot_key'] != false;
 
@@ -68,8 +70,9 @@ class RadioSettingsPage extends StatelessWidget {
                   ),
                   SettingsChoice<String>(
                     title: tr('Appearance'),
-                    description:
-                        tr('Follow the desktop theme or switch light and dark'),
+                    description: tr(
+                      'Follow the desktop theme or switch light and dark',
+                    ),
                     value: appearance,
                     choices: [
                       ('desktop', tr('Follow the desktop')),
@@ -91,20 +94,40 @@ class RadioSettingsPage extends StatelessWidget {
                   ),
                   SettingsToggle(
                     title: tr('F12 takes a screenshot'),
-                    description:
-                        tr('Saves the window into Pictures/Maprisma Radio'),
+                    description: tr(
+                      'Saves the window into Pictures/Maprisma Radio',
+                    ),
                     value: f12,
                     onChanged: (v) => onSetting('screenshot_key', v),
                   ),
                 ],
               ),
               SettingsSection(
-                title: tr('Globe & Radio Directory'),
+                title: tr('Map, Globe & Radio Directory'),
                 children: [
+                  SettingsChoice<String>(
+                    title: tr('Map skin'),
+                    description: tr('Default OpenStreetMap & Atlas skin'),
+                    value: mapSkin,
+                    choices: [
+                      ('auto', tr('Automatic (follows theme)')),
+                      for (final s in radioMapSkins) (s.id, tr(s.labelKey)),
+                    ],
+                    onChanged: (v) => onSetting('map_skin', v),
+                  ),
+                  SettingsToggle(
+                    title: tr('Country borders overlay'),
+                    description: tr(
+                      'Draw crisp Natural Earth country borders over every map skin',
+                    ),
+                    value: showBorders,
+                    onChanged: (v) => onSetting('show_borders', v),
+                  ),
                   SettingsToggle(
                     title: tr('Gently rotate globe when idle'),
-                    description:
-                        tr('Pauses automatically while dragging or playing'),
+                    description: tr(
+                      'Pauses automatically while dragging or playing',
+                    ),
                     value: autoRotate,
                     onChanged: (v) => onSetting('auto_rotate', v),
                   ),
@@ -115,8 +138,9 @@ class RadioSettingsPage extends StatelessWidget {
                       sourceText,
                     ]),
                     trailing: OutlinedButton.icon(
-                      onPressed:
-                          model.loadingCatalog ? null : model.refreshCatalog,
+                      onPressed: model.loadingCatalog
+                          ? null
+                          : model.refreshCatalog,
                       icon: model.loadingCatalog
                           ? const SizedBox(
                               width: 14,
@@ -132,7 +156,9 @@ class RadioSettingsPage extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 12),
                 child: Text(
-                  tr('Station metadata by radio-browser.info · Map coastlines by Natural Earth (Public Domain)'),
+                  tr(
+                    'Station metadata by radio-browser.info · Map tiles by OpenStreetMap, CARTO, Esri & OpenTopoMap · Borders by Natural Earth (Public Domain)',
+                  ),
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),

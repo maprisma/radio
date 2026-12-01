@@ -52,6 +52,8 @@ class RadioModel extends ChangeNotifier {
   List<RadioStation> _filteredStations = const [];
 
   StationFilterState _filter = const StationFilterState();
+  String _activeViewId = 'atlas';
+  bool _continentOnly = true;
   String _favoritesQuery = '';
   GlobeCluster? _selectedCluster;
 
@@ -68,6 +70,9 @@ class RadioModel extends ChangeNotifier {
   List<RadioStation> get allStations => _allStations;
   List<RadioStation> get filteredStations => _filteredStations;
   StationFilterState get filter => _filter;
+  String get activeViewId => _activeViewId;
+  ContinentView get activeView => viewTabFromId(_activeViewId);
+  bool get continentOnly => _continentOnly;
   String get favoritesQuery => _favoritesQuery;
   GlobeCluster? get selectedCluster => _selectedCluster;
   CatalogSource get catalogSource => _catalogSource;
@@ -143,6 +148,32 @@ class RadioModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setActiveView(String viewId) {
+    final view = viewTabFromId(viewId);
+    _activeViewId = view.id;
+    _selectedCluster = null;
+    _syncContinentFilter();
+    _applyFilter();
+    notifyListeners();
+  }
+
+  void setContinentOnly(bool only) {
+    if (_continentOnly == only) return;
+    _continentOnly = only;
+    _selectedCluster = null;
+    _syncContinentFilter();
+    _applyFilter();
+    notifyListeners();
+  }
+
+  void _syncContinentFilter() {
+    if (_continentOnly && continentViewIds.contains(_activeViewId)) {
+      _filter = _filter.copyWith(continentId: _activeViewId);
+    } else {
+      _filter = _filter.copyWith(clearContinent: true);
+    }
+  }
+
   void setSearchQuery(String query, {bool triggerRemote = true}) {
     if (_filter.query == query) return;
     _filter = _filter.copyWith(query: query);
@@ -194,6 +225,7 @@ class RadioModel extends ChangeNotifier {
   void clearFilters() {
     _remoteSearchDebounce?.cancel();
     _filter = const StationFilterState();
+    _syncContinentFilter();
     _remoteExtra = const [];
     _selectedCluster = null;
     _applyFilter();
@@ -335,6 +367,7 @@ class RadioModel extends ChangeNotifier {
     _remoteSearchDebounce?.cancel();
     _volumeSaveDebounce?.cancel();
     services.playbackPublisher.clear();
+    services.tileCache.dispose();
     unawaited(_playerSub?.cancel());
     unawaited(services.player.dispose());
     super.dispose();
