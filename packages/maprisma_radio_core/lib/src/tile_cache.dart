@@ -7,6 +7,7 @@ import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
 import 'map_skins.dart';
+import 'safe_net.dart';
 
 const int maxTileBytes = 1024 * 1024; // 1 MiB cap
 
@@ -121,7 +122,7 @@ class _TileJob {
 class MapTileCache {
   MapTileCache({
     required this.cacheDir,
-    this.userAgent = 'MaprismaRadio/0.7.0 (https://maprisma.com)',
+    this.userAgent = 'MaprismaRadio/0.7.1 (https://maprisma.com)',
     this.allowNetwork = true,
   }) {
     unawaited(removeLegacyCacheDirs());
@@ -334,9 +335,7 @@ class MapTileCache {
   }
 
   Future<Uint8List?> _download(_TileJob job) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 6)
-      ..userAgent = userAgent;
+    final client = publicHttpClient(userAgent: userAgent);
     try {
       final uri = Uri.parse(job.url);
       final req = await client.getUrl(uri).timeout(const Duration(seconds: 8));

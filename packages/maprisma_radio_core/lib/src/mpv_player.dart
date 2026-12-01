@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
+import 'safe_net.dart';
 import 'station.dart';
 import 'topic_search.dart';
 
@@ -110,17 +112,72 @@ abstract class RadioPlayer {
 ///
 /// Never invokes a shell; stream URLs are strictly validated as HTTP(S) and passed
 /// over JSON IPC to an isolated `--no-video --no-config --ytdl=no` mpv instance.
+/// Longest mpv IPC line accepted (stream metadata arrives through it); longer lines are dropped.
+const int maxMpvIpcLineBytes = 256 * 1024;
+
+/// Positions / durations beyond a week are not real episodes (and would overflow MPRIS int64 µs).
+const double maxMediaSeconds = 7 * 86400.0;
+
+/// A finite media time in [0, maxMediaSeconds], or null.
+double? clampMediaSeconds(Object? value) {
+  if (value is! num) return null;
+  final d = value.toDouble();
+  if (!d.isFinite) return null;
+  return d.clamp(0.0, maxMediaSeconds).toDouble();
+}
+
+/// Splits UTF-8 bytes into lines, dropping every line longer than [maxBytes] (never buffers more).
+class BoundedLineSplitter extends StreamTransformerBase<List<int>, String> {
+  const BoundedLineSplitter(this.maxBytes);
+  final int maxBytes;
+
+  @override
+  Stream<String> bind(Stream<List<int>> stream) async* {
+    final buf = BytesBuilder(copy: false);
+    var skipping = false;
+    await for (final chunk in stream) {
+      var start = 0;
+      for (var i = 0; i < chunk.length; i++) {
+        if (chunk[i] != 0x0a) continue;
+        if (!skipping) {
+          buf.add(chunk.sublist(start, i));
+          if (buf.length <= maxBytes) {
+            yield utf8.decode(buf.takeBytes(), allowMalformed: true);
+          }
+        }
+        buf.clear();
+        skipping = false;
+        start = i + 1;
+      }
+      if (!skipping && start < chunk.length) {
+        buf.add(chunk.sublist(start));
+        if (buf.length > maxBytes) {
+          buf.clear();
+          skipping = true;
+        }
+      }
+    }
+  }
+}
+
 class MpvRadioPlayer implements RadioPlayer {
   MpvRadioPlayer({
     required this.socketPath,
     this.mpvExecutable,
     double initialVolume = 80.0,
-  }) : _snapshot = PlaybackSnapshot(volume: initialVolume.clamp(0.0, 100.0)) {
+    Future<bool> Function(String url)? streamHostCheck,
+  }) : _snapshot = PlaybackSnapshot(volume: initialVolume.clamp(0.0, 100.0)),
+       _streamHostCheck = streamHostCheck ?? hostIsPublic {
     unawaited(_cleanupOrphanSockets(File(socketPath).parent.path));
   }
 
   final String socketPath;
   final String? mpvExecutable;
+
+  /// Station URLs come from a directory anyone can edit: refuse hosts that resolve to
+  /// loopback/LAN/non-public addresses before mpv connects (mpv's own later lookup and its
+  /// redirects remain outside this check).
+  final Future<bool> Function(String url) _streamHostCheck;
 
   final _controller = StreamController<PlaybackSnapshot>.broadcast();
   final _eofController = StreamController<AudioContribution>.broadcast();
@@ -268,7 +325,7 @@ class MpvRadioPlayer implements RadioPlayer {
         '--demuxer-max-bytes=4MiB',
         '--demuxer-readahead-secs=5',
         '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1',
-        '--user-agent=MaprismaRadio/0.7.0',
+        '--user-agent=MaprismaRadio/0.7.1',
         '--volume=${_snapshot.volume.round()}',
         if (_snapshot.muted) '--mute=yes',
         '--input-ipc-server=$socketPath',
@@ -341,8 +398,7 @@ class MpvRadioPlayer implements RadioPlayer {
     _socket = sock;
     _socketSub = sock
         .cast<List<int>>()
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .transform(const LineSplitter())
+        .transform(const BoundedLineSplitter(maxMpvIpcLineBytes))
         .listen(
           _onIpcLine,
           onError: (_) {
@@ -384,6 +440,14 @@ class MpvRadioPlayer implements RadioPlayer {
   }
 
   void _onIpcLine(String line) {
+    try {
+      _handleIpcLine(line);
+    } on Object {
+      // One malformed line must never stop playback updates.
+    }
+  }
+
+  void _handleIpcLine(String line) {
     if (_disposed || line.trim().isEmpty) return;
     final Object? decoded;
     try {
@@ -528,19 +592,19 @@ class MpvRadioPlayer implements RadioPlayer {
           _emit(_snapshot.copyWith(liveCodec: data.trim().toUpperCase()));
         }
       case 'audio-bitrate':
-        if (data is num && data > 0) {
-          _emit(_snapshot.copyWith(liveBitrate: (data / 1000).round()));
+        if (data is num && data.isFinite && data > 0) {
+          _emit(_snapshot.copyWith(liveBitrate: (data.clamp(0, 1e8) / 1000).round()));
         }
       case 'time-pos':
-        if (_snapshot.isOnDemand && data is num && data.isFinite && data >= 0) {
-          final pos = data.toDouble();
+        final pos = clampMediaSeconds(data);
+        if (_snapshot.isOnDemand && pos != null) {
           if ((pos - _snapshot.positionSec).abs() >= 0.5) {
             _emit(_snapshot.copyWith(positionSec: pos));
           }
         }
       case 'duration':
-        if (_snapshot.isOnDemand && data is num && data.isFinite && data > 0) {
-          final dur = data.toDouble();
+        final dur = clampMediaSeconds(data);
+        if (_snapshot.isOnDemand && dur != null && dur > 0) {
           if ((dur - _snapshot.durationSec).abs() >= 0.5) {
             _emit(_snapshot.copyWith(durationSec: dur));
           }
@@ -714,10 +778,11 @@ class MpvRadioPlayer implements RadioPlayer {
   @override
   Future<void> seek(double seconds) async {
     if (_disposed || !_snapshot.isOnDemand) return;
+    if (!seconds.isFinite) return;
     final maxDur = _snapshot.durationSec;
     final target = maxDur > 0
-        ? seconds.clamp(0.0, maxDur)
-        : (seconds < 0 ? 0.0 : seconds);
+        ? seconds.clamp(0.0, maxDur).toDouble()
+        : seconds.clamp(0.0, maxMediaSeconds).toDouble();
     if (_onDemandFileLoaded) {
       _sendCommand(['seek', target, 'absolute']);
     } else {
@@ -733,6 +798,18 @@ class MpvRadioPlayer implements RadioPlayer {
   }
 
   Future<void> _loadStation(RadioStation station, int gen) async {
+    final public = await _streamHostCheck(station.streamUrl);
+    if (_disposed || _generation != gen || !_wantPlaying) return;
+    if (!public) {
+      _wantPlaying = false;
+      _emit(
+        _snapshot.copyWith(
+          status: PlaybackStatus.error,
+          errorMessage: 'Blocked stream on a private or unresolvable host',
+        ),
+      );
+      return;
+    }
     final ready = await _ensureStarted();
     if (!ready || _disposed || _generation != gen || !_wantPlaying) return;
 

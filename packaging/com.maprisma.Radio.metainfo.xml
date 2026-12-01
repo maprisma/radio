@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.7.1" date="2026-12-01">
+      <description>
+        <p>Security fixes: public-only connections with DNS pinning for every web request, a stream host check before playback, stricter URL rules, bounded mpv metadata and capped directory/search data; the CBC Topic Search feed works again.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-01">
       <description>
         <p>Built-in Ask AI (Ctrl+0): Topics scout, Station finder, Now playing context, and Listening briefing powered by signed-in AI CLI agents (Claude Code, Codex, pi, Hermes, and catalog helpers with strictly tool-disabled sandboxing) or free local LLM servers (Ollama, llama-server, LM Studio, and pi local models) selectable directly on the Ask AI screen and in Settings › AI; bounded plain-text answers with validated, URL-free clickable chips that jump straight into Topic Search or live Globe station filtering; plus quick ✨ Ask AI shortcuts in the Now Playing bar and Topics view.</p>

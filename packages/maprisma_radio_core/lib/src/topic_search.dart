@@ -7,8 +7,16 @@ import 'package:maprisma_core_kit/files.dart';
 
 import 'categories.dart';
 import 'station.dart';
+import 'safe_net.dart';
 
-const String topicUserAgent = 'MaprismaRadio/0.7.0 (https://maprisma.com)';
+/// Items taken from one provider answer (like the RSS parser's cap).
+const int maxProviderItems = 120;
+
+/// Longest episode duration accepted (one week).
+const int maxDurationSeconds = 7 * 86400;
+
+// No URL in this agent: some broadcaster CDNs (CBC/Akamai) stall requests whose agent holds a URL.
+const String topicUserAgent = 'MaprismaRadio/0.7.1 (Maprisma app)';
 const int maxTopicResponseBytes = 2 * 1024 * 1024; // 2 MiB hard cap
 
 /// Validates that [url] is a safe, non-local `https://` URL.
@@ -303,9 +311,7 @@ class DefaultTopicHttpClient implements TopicHttpClient {
       );
     }
 
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 6)
-      ..userAgent = userAgent;
+    final client = publicHttpClient(userAgent: userAgent);
     try {
       final deadline = DateTime.now().add(timeout);
       var currentUri = uri;
@@ -538,7 +544,7 @@ class ArdAudiothekProvider implements TopicSearchProvider {
     if (nodes is! List) return const [];
 
     final out = <AudioContribution>[];
-    for (final raw in nodes) {
+    for (final raw in nodes.take(maxProviderItems)) {
       if (raw is! Map) continue;
       final id = '${raw['id'] ?? ''}'.trim();
       final title = _cleanWhitespace('${raw['title'] ?? ''}');
@@ -1224,7 +1230,7 @@ class ItunesPodcastProvider implements TopicSearchProvider {
     if (results is! List) return const [];
 
     final out = <AudioContribution>[];
-    for (final raw in results) {
+    for (final raw in results.take(maxProviderItems)) {
       if (raw is! Map) continue;
       final audioUrl = (raw['episodeUrl'] as String? ?? '').trim();
       final title = _cleanWhitespace('${raw['trackName'] ?? ''}');
@@ -1239,8 +1245,11 @@ class ItunesPodcastProvider implements TopicSearchProvider {
       final publishedAt = _normalizeIsoDate(
         (raw['releaseDate'] as String? ?? '').trim(),
       );
-      final millis = (raw['trackTimeMillis'] as num?)?.toInt() ?? 0;
-      final durationSec = millis > 0 ? (millis / 1000).round() : 0;
+      final rawMillis = raw['trackTimeMillis'];
+      // huge or non-finite numbers (a 400-digit integer decodes to Infinity) never abort the parse
+      final durationSec = rawMillis is num && rawMillis.isFinite && rawMillis > 0
+          ? (rawMillis.clamp(0, maxDurationSeconds * 1000) / 1000).round()
+          : (rawMillis is num && rawMillis > 0 ? maxDurationSeconds : 0);
 
       final rawCover =
           (raw['artworkUrl160'] as String?) ??

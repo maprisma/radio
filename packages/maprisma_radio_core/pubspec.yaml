@@ -1,7 +1,7 @@
 name: maprisma_radio_core
 description: Pure-Dart core for Maprisma Radio (Radio Browser API, station filtering, 3D globe math & clustering, favorites store, mpv IPC player, i18n).
 publish_to: 'none'
-version: 0.7.0
+version: 0.7.1
 
 environment:
   sdk: ^3.13.5

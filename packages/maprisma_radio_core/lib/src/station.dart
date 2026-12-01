@@ -2,71 +2,21 @@ import 'dart:io';
 
 import 'categories.dart';
 import 'continents.dart';
-
-bool _isPrivateOrLocalIp(InternetAddress addr) {
-  if (addr.isLoopback || addr.isLinkLocal || addr.isMulticast) return true;
-  final raw = addr.rawAddress;
-  if (addr.type == InternetAddressType.IPv4 && raw.length == 4) {
-    final a = raw[0], b = raw[1];
-    if (a == 0 || a == 10 || a == 127) return true;
-    if (a == 100 && b >= 64 && b <= 127) return true; // CGNAT
-    if (a == 169 && b == 254) return true; // Link-local / metadata
-    if (a == 172 && b >= 16 && b <= 31) return true; // RFC1918
-    if (a == 192 && b == 168) return true; // RFC1918
-    if (a >= 224) return true; // Multicast / reserved
-    return false;
-  }
-  if (addr.type == InternetAddressType.IPv6 && raw.length == 16) {
-    // Check unspecified ::
-    if (raw.every((byte) => byte == 0)) return true;
-    // Unique local fc00::/7
-    if ((raw[0] & 0xfe) == 0xfc) return true;
-    // IPv4-mapped ::ffff:a.b.c.d
-    var isV4Mapped = true;
-    for (var i = 0; i < 10; i++) {
-      if (raw[i] != 0) {
-        isV4Mapped = false;
-        break;
-      }
-    }
-    if (isV4Mapped && raw[10] == 0xff && raw[11] == 0xff) {
-      final v4 = InternetAddress.fromRawAddress(
-        raw.sublist(12, 16),
-        type: InternetAddressType.IPv4,
-      );
-      return _isPrivateOrLocalIp(v4);
-    }
-  }
-  return false;
-}
+import 'safe_net.dart';
 
 bool _isBlockedHost(String hostname) {
-  var host = hostname.trim().toLowerCase();
-  while (host.endsWith('.')) {
-    host = host.substring(0, host.length - 1);
-  }
-  if (host.isEmpty ||
-      host == 'localhost' ||
-      host.endsWith('.localhost') ||
-      host.endsWith('.local')) {
+  // same rules as safe_net.dart: local names, odd numeric IPv4 forms and every non-public
+  // IP literal (CGNAT, NAT64, 6to4/Teredo, ULA, link-local …) are refused
+  final String host;
+  try {
+    host = bareHost(hostname);
+  } on BlockedHostException {
     return true;
   }
-  // Strip IPv6 brackets if present
-  if (host.startsWith('[') && host.endsWith(']')) {
-    host = host.substring(1, host.length - 1);
-  }
   final parsed = InternetAddress.tryParse(host);
-  if (parsed != null) {
-    return _isPrivateOrLocalIp(parsed);
-  }
-  // Reject non-standard integer/octal/hex IPv4 literals (e.g. 2130706433, 127.1, 0x7f.0.0.1)
-  // that InternetAddress.tryParse rejects but getaddrinfo still resolves to loopback.
-  if (RegExp(r'^[0-9a-fx.]+$').hasMatch(host)) {
-    final labels = host.split('.');
-    if (labels.every((l) => RegExp(r'^(0x[0-9a-f]+|[0-9]+)$').hasMatch(l))) {
-      return true;
-    }
-  }
+  if (parsed != null) return isBlockedAddress(parsed);
+  final labels = host.split('.');
+  if (labels.every((l) => RegExp(r'^(0x[0-9a-f]*|[0-9]+)$').hasMatch(l))) return true;
   return false;
 }
 
@@ -77,14 +27,17 @@ bool isSafeStreamUrl(String url) {
   if (trimmed.isEmpty || trimmed.length > 2048 || trimmed.startsWith('-')) {
     return false;
   }
+  // printable ASCII only: no C0/C1 controls, spaces, backslashes or look-alike characters
   for (var i = 0; i < trimmed.length; i++) {
     final code = trimmed.codeUnitAt(i);
-    if (code <= 0x20 || code == 0x7f) return false;
+    if (code <= 0x20 || code >= 0x7f || code == 0x5c) return false;
   }
   final uri = Uri.tryParse(trimmed);
   if (uri == null) return false;
   final scheme = uri.scheme.toLowerCase();
   if (scheme != 'http' && scheme != 'https') return false;
+  if (uri.userInfo.isNotEmpty) return false;
+  if (uri.hasPort && (uri.port <= 0 || uri.port > 65535)) return false;
   if (uri.host.isEmpty || _isBlockedHost(uri.host)) return false;
   return true;
 }
@@ -241,7 +194,9 @@ class RadioStation {
         : (isSafeStreamUrl(rawUrl) ? rawUrl : '');
     if (streamUrl.isEmpty) return null;
 
-    final rawTags = (json['tags'] as String? ?? '')
+    final tagText = json['tags'] is String ? json['tags'] as String : '';
+    // only the first 4 KiB of tags are looked at (12 are kept): a huge tag list costs nothing
+    final rawTags = (tagText.length > 4096 ? tagText.substring(0, 4096) : tagText)
         .split(',')
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
@@ -322,7 +277,7 @@ class RadioStation {
     }
     final rawTags = json['tags'];
     final tags = rawTags is List
-        ? rawTags.whereType<String>().toList()
+        ? rawTags.take(32).whereType<String>().map((t) => t.length > 200 ? t.substring(0, 200) : t).toList()
         : const <String>[];
     final cc =
         (json['countryCode'] as String? ?? json['country_code'] as String? ?? '')

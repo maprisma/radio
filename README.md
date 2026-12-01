@@ -13,6 +13,7 @@ Stream international radio stations on an interactive 3D Earth globe (`Erdkugel`
 - **Category Filters**: Filter both the 3D globe and station list instantaneously by genre (`All`, `News`, `Jazz`, `Rock`, `Pop`, `Classical`, `Electronic`, `Chill & Lo-Fi`, `Hip-Hop & Soul`, `Blues`, `Metal`, `Folk & Country`, `World & Latin`, `Talk & Culture`, `Sports`).
 - **Manageable, Searchable Favorites**: Dedicated collapsible Favorites rail with its own search bar, drag-to-reorder, custom nicknames, quick-play keyboard slots `1`–`9`, show-on-globe, and removal with Undo.
 - **Reliable Linux Audio (`mpv` IPC)**: Isolated `--no-video --no-config --ytdl=no` mpv backend over UNIX JSON IPC with strict HTTP(S) URL validation, live ICY `StreamTitle` display, codec/bitrate telemetry, reconnect backoff, and clean shutdown.
+- **Network safety**: every web request (Radio Browser, Topic Search, map tiles) resolves the host once, refuses hosts with any private/loopback/link-local/CGNAT/NAT64 answer and connects to the checked IP (TLS keeps the real host name, redirects are checked the same way, no proxy); stream hosts are checked the same way right before mpv opens them (mpv's own later lookup and redirects stay outside this check).
 - **Maprisma Desktop Integration**: Single-instance GTK runner (`com.maprisma.Radio`), see-through/glassy window support (`~/.config/maprisma/windows.json`), Esc rule 5a, remembered window size/position, F12 screenshots, and 8 built-in languages (`en, de, fr, es, it, pt, nl, pl`).
 
 ## Keyboard Shortcuts

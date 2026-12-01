@@ -1,6 +1,6 @@
 [package]
 name = "maprisma-radio-bar"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 license = "MIT"
 description = "Maprisma Radio's bar icon: the COSMIC panel applet and the SNI tray for KDE Plasma and Hyprland"

@@ -7,6 +7,14 @@ import 'dart:typed_data';
 import 'package:maprisma_core_kit/files.dart';
 
 import 'station.dart';
+import 'safe_net.dart';
+
+/// Most stations read back from the directory cache.
+const int maxCachedStations = 6000;
+
+final RegExp _stationUuid = RegExp(
+  r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+);
 
 /// Client for the community-run Radio Browser directory (`radio-browser.info`).
 ///
@@ -15,7 +23,7 @@ import 'station.dart';
 class RadioBrowserClient {
   RadioBrowserClient({
     required this.cacheFilePath,
-    this.userAgent = 'MaprismaRadio/0.7.0 (https://maprisma.com)',
+    this.userAgent = 'MaprismaRadio/0.7.1 (https://maprisma.com)',
     List<String>? fallbackMirrors,
     this.cacheTtl = const Duration(hours: 24),
   }) : _mirrors = List<String>.from(
@@ -46,7 +54,7 @@ class RadioBrowserClient {
       final rawList = decoded['stations'];
       if (rawList is! List) return (const [], false);
       final out = <RadioStation>[];
-      for (final item in rawList) {
+      for (final item in rawList.take(maxCachedStations)) {
         if (item is Map) {
           final st = RadioStation.fromJson(Map<String, dynamic>.from(item));
           if (st != null) out.add(st);
@@ -107,9 +115,7 @@ class RadioBrowserClient {
     final mirrors = await _orderedMirrors();
     Object? lastError;
     for (final host in mirrors) {
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 6)
-        ..userAgent = userAgent;
+      final client = publicHttpClient(userAgent: userAgent);
       try {
         final uri = Uri.parse('https://$host$pathAndQuery');
         final deadline = DateTime.now().add(timeout);
@@ -202,7 +208,8 @@ class RadioBrowserClient {
       timeout: const Duration(seconds: 22),
     );
     if (geoRaw is List) {
-      for (final item in geoRaw) {
+      // a mirror that ignores limit= must not flood memory: take at most what was asked for
+      for (final item in geoRaw.take(geoLimit)) {
         if (item is Map) {
           final st = RadioStation.fromRadioBrowserJson(
             Map<String, dynamic>.from(item),
@@ -220,7 +227,7 @@ class RadioBrowserClient {
         timeout: const Duration(seconds: 12),
       );
       if (topRaw is List) {
-        for (final item in topRaw) {
+        for (final item in topRaw.take(1000)) {
           if (item is Map) {
             final st = RadioStation.fromRadioBrowserJson(
               Map<String, dynamic>.from(item),
@@ -264,7 +271,7 @@ class RadioBrowserClient {
     final out = <RadioStation>[];
     final seen = <String>{};
     if (raw is List) {
-      for (final item in raw) {
+      for (final item in raw.take(limit.clamp(1, 100))) {
         if (item is Map) {
           final st = RadioStation.fromRadioBrowserJson(
             Map<String, dynamic>.from(item),
@@ -291,7 +298,7 @@ class RadioBrowserClient {
           timeout: const Duration(seconds: 8),
         );
         if (tagRaw is List) {
-          for (final item in tagRaw) {
+          for (final item in tagRaw.take(max(10, limit - out.length).clamp(1, 100))) {
             if (item is Map) {
               final st = RadioStation.fromRadioBrowserJson(
                 Map<String, dynamic>.from(item),
@@ -309,12 +316,8 @@ class RadioBrowserClient {
 
   /// Reports a station click/play to Radio Browser (best practice; never throws).
   Future<void> reportClick(String stationUuid) async {
-    if (stationUuid.isEmpty ||
-        stationUuid.startsWith('seed-') ||
-        stationUuid.startsWith('custom-') ||
-        stationUuid.startsWith('topic-')) {
-      return;
-    }
+    // only real Radio Browser station UUIDs (never custom, starter, topic or imported ids)
+    if (!_stationUuid.hasMatch(stationUuid)) return;
     try {
       final encoded = Uri.encodeComponent(stationUuid);
       await _getJson('/json/url/$encoded', timeout: const Duration(seconds: 5));

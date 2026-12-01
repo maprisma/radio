@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.1 — 2026-12-01
+
+Security fixes ported from the Earth Radio Map marketplace review:
+
+- **Public-only connections:** every web request (Radio Browser, Topic Search, map tiles) now resolves the host once, refuses it when any answer is a private, loopback, link-local, CGNAT, NAT64/6to4/Teredo or other non-public address, and connects to the checked IP (TLS still verifies the real host name); redirects go through the same check, and no proxy is used.
+- **Stream host check:** before mpv opens a station or episode, its host is resolved and refused when it points into the local network.
+- **Stricter URLs:** stream, homepage and cover URLs must be printable ASCII without credentials or backslashes, with a valid port; local names (`.lan`, `.internal`, `.home.arpa`) are refused.
+- **Bounded data:** mpv IPC lines are capped at 256 KiB (stream metadata cannot exhaust memory) and a bad line never stops playback updates; media times are clamped; Radio Browser answers, directory cache, ARD/iTunes results and favorites imports are capped; a huge iTunes duration no longer breaks Podcast search; click reports only for real station UUIDs.
+- **CBC feed fixed:** Topic Search now uses a short user agent (CBC's CDN stalled requests whose agent contained a URL).
+
 ## 0.7.0 — 2026-12-01
 
 - **Ask AI (`Ctrl+0`):** New built-in Ask AI tab with four modes—**Topics scout**, **Station finder**, **Now playing**, and **Listening briefing**—plus clickable example prompts (fill-only until you click **Ask** or press Enter), active station/song/on-demand context card, closable cloud token usage hint, copyable plain-text answers, and zero-URL structured action chips that jump directly into real Topic Search or Globe station filtering.

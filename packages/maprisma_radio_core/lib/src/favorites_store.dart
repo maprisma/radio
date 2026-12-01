@@ -6,6 +6,9 @@ import 'package:maprisma_core_kit/files.dart';
 import 'categories.dart';
 import 'station.dart';
 
+/// Imports stop here; the favorites file stays far below its read cap.
+const int maxFavorites = 2000;
+
 /// Persistent, ordered, searchable favorites store saved atomically to JSON.
 ///
 /// Stores full station snapshots so favorites survive offline use and API changes,
@@ -160,6 +163,7 @@ class FavoritesStore {
     final seenUrls = {for (final s in _items) s.streamUrl};
     var added = 0;
     for (final st in stations) {
+      if (_items.length >= maxFavorites) break;
       if (seenUuids.contains(st.uuid) || seenUrls.contains(st.streamUrl)) {
         continue;
       }

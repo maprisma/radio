@@ -18,6 +18,7 @@ export 'src/paths.dart';
 export 'src/playback_state.dart';
 export 'src/playlist_io.dart';
 export 'src/radio_browser_client.dart';
+export 'src/safe_net.dart';
 export 'src/seed_stations.dart';
 export 'src/song_log_store.dart';
 export 'src/station.dart';
