@@ -11,6 +11,8 @@ class StationDrawer extends StatelessWidget {
     super.key,
     required this.model,
     required this.onPlayAndFly,
+    this.onFlyOnly,
+    this.onOpenWebsite,
     required this.onClose,
     required this.onClearCluster,
     this.width = 332,
@@ -18,6 +20,8 @@ class StationDrawer extends StatelessWidget {
 
   final RadioModel model;
   final void Function(RadioStation station) onPlayAndFly;
+  final void Function(RadioStation station)? onFlyOnly;
+  final void Function(RadioStation station)? onOpenWebsite;
   final VoidCallback onClose;
   final VoidCallback onClearCluster;
   final double width;
@@ -168,6 +172,10 @@ class StationDrawer extends StatelessWidget {
                         active: active,
                         favorite: fav,
                         onTap: () => onPlayAndFly(st),
+                        onFly: onFlyOnly != null ? () => onFlyOnly!(st) : null,
+                        onOpenWebsite: onOpenWebsite != null
+                            ? () => onOpenWebsite!(st)
+                            : null,
                         onToggleFavorite: () => model.toggleFavorite(st),
                       );
                     },
@@ -185,6 +193,8 @@ class _StationRow extends StatelessWidget {
     required this.active,
     required this.favorite,
     required this.onTap,
+    this.onFly,
+    this.onOpenWebsite,
     required this.onToggleFavorite,
   });
 
@@ -192,6 +202,8 @@ class _StationRow extends StatelessWidget {
   final bool active;
   final bool favorite;
   final VoidCallback onTap;
+  final VoidCallback? onFly;
+  final VoidCallback? onOpenWebsite;
   final VoidCallback onToggleFavorite;
 
   @override
@@ -276,6 +288,55 @@ class _StationRow extends StatelessWidget {
                         : scheme.onSurfaceVariant.withValues(alpha: 0.8),
                   ),
                 ),
+                if ((onFly != null && station.hasValidGeo) ||
+                    (onOpenWebsite != null &&
+                        isSafeStreamUrl(station.homepage)))
+                  PopupMenuButton<String>(
+                    tooltip: tr('Station options'),
+                    icon: Icon(
+                      Icons.more_vert_rounded,
+                      size: 18,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
+                    onSelected: (action) {
+                      switch (action) {
+                        case 'fly':
+                          onFly?.call();
+                        case 'website':
+                          onOpenWebsite?.call();
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      if (onFly != null && station.hasValidGeo)
+                        PopupMenuItem(
+                          value: 'fly',
+                          child: Row(
+                            children: [
+                              const Icon(Icons.public_rounded, size: 17),
+                              const SizedBox(width: 8),
+                              Text(tr('Show on map')),
+                            ],
+                          ),
+                        ),
+                      if (onOpenWebsite != null &&
+                          isSafeStreamUrl(station.homepage))
+                        PopupMenuItem(
+                          value: 'website',
+                          child: Row(
+                            children: [
+                              const Icon(Icons.open_in_new_rounded, size: 17),
+                              const SizedBox(width: 8),
+                              Text(tr('Open website')),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
               ],
             ),
           ),

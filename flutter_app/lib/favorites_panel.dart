@@ -13,6 +13,7 @@ class FavoritesPanel extends StatefulWidget {
     required this.model,
     required this.onPlayAndFly,
     required this.onFlyOnly,
+    this.onOpenWebsite,
     required this.onClose,
     required this.onRemoved,
     this.width = 288,
@@ -21,6 +22,7 @@ class FavoritesPanel extends StatefulWidget {
   final RadioModel model;
   final void Function(RadioStation station) onPlayAndFly;
   final void Function(RadioStation station) onFlyOnly;
+  final void Function(RadioStation station)? onOpenWebsite;
   final VoidCallback onClose;
   final void Function(int index, RadioStation station) onRemoved;
   final double width;
@@ -30,8 +32,9 @@ class FavoritesPanel extends StatefulWidget {
 }
 
 class _FavoritesPanelState extends State<FavoritesPanel> {
-  late final TextEditingController _searchController =
-      TextEditingController(text: widget.model.favoritesQuery);
+  late final TextEditingController _searchController = TextEditingController(
+    text: widget.model.favoritesQuery,
+  );
 
   @override
   void dispose() {
@@ -91,8 +94,10 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                 ),
                 if (total > 0)
                   Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
                     decoration: BoxDecoration(
                       color: scheme.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(10),
@@ -130,8 +135,10 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                   hintText: tr('Search favorites…'),
                   prefixIcon: const Icon(Icons.search_rounded, size: 16),
                   prefixIconConstraints: const BoxConstraints(minWidth: 34),
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
                   suffixIcon: searching
                       ? IconButton(
                           tooltip: tr('Clear'),
@@ -155,70 +162,76 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
             child: total == 0
                 ? _EmptyFavorites(scheme: scheme, theme: theme)
                 : favorites.isEmpty
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: Text(
-                            tr('No matching favorites'),
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Text(
+                        tr('No matching favorites'),
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
                         ),
-                      )
-                    : searching
-                        ? ListView.builder(
-                            padding: const EdgeInsets.symmetric(vertical: 6),
-                            itemCount: favorites.length,
-                            itemBuilder: (ctx, i) => _FavoriteTile(
-                              key: ValueKey('fav-search-${favorites[i].uuid}'),
-                              station: favorites[i],
-                              slotIndex: widget.model.favorites
-                                  .indexWhere((s) => s.uuid == favorites[i].uuid),
-                              isPlaying: isPlaying &&
-                                  activeUuid == favorites[i].uuid,
-                              showDragHandle: false,
-                              onTap: () => widget.onPlayAndFly(favorites[i]),
-                              onFly: () => widget.onFlyOnly(favorites[i]),
-                              onRename: () => _renameDialog(favorites[i]),
-                              onRemove: () {
-                                final removed =
-                                    widget.model.removeFavorite(favorites[i].uuid);
-                                if (removed != null) {
-                                  widget.onRemoved(removed.$1, removed.$2);
-                                }
-                              },
-                            ),
-                          )
-                        : ReorderableListView.builder(
-                            padding: const EdgeInsets.symmetric(vertical: 6),
-                            buildDefaultDragHandles: false,
-                            itemCount: favorites.length,
-                            onReorderItem: (from, to) =>
-                                widget.model.reorderFavorites(
-                              from,
-                              to > from ? to + 1 : to,
-                            ),
-                            itemBuilder: (ctx, i) => _FavoriteTile(
-                              key: ValueKey('fav-${favorites[i].uuid}'),
-                              station: favorites[i],
-                              slotIndex: i,
-                              isPlaying: isPlaying &&
-                                  activeUuid == favorites[i].uuid,
-                              showDragHandle: true,
-                              onTap: () => widget.onPlayAndFly(favorites[i]),
-                              onFly: () => widget.onFlyOnly(favorites[i]),
-                              onRename: () => _renameDialog(favorites[i]),
-                              onRemove: () {
-                                final removed =
-                                    widget.model.removeFavorite(favorites[i].uuid);
-                                if (removed != null) {
-                                  widget.onRemoved(removed.$1, removed.$2);
-                                }
-                              },
-                            ),
-                          ),
+                      ),
+                    ),
+                  )
+                : searching
+                ? ListView.builder(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    itemCount: favorites.length,
+                    itemBuilder: (ctx, i) => _FavoriteTile(
+                      key: ValueKey('fav-search-${favorites[i].uuid}'),
+                      station: favorites[i],
+                      slotIndex: widget.model.favorites.indexWhere(
+                        (s) => s.uuid == favorites[i].uuid,
+                      ),
+                      isPlaying: isPlaying && activeUuid == favorites[i].uuid,
+                      showDragHandle: false,
+                      onTap: () => widget.onPlayAndFly(favorites[i]),
+                      onFly: () => widget.onFlyOnly(favorites[i]),
+                      onOpenWebsite: widget.onOpenWebsite != null
+                          ? () => widget.onOpenWebsite!(favorites[i])
+                          : null,
+                      onRename: () => _renameDialog(favorites[i]),
+                      onRemove: () {
+                        final removed = widget.model.removeFavorite(
+                          favorites[i].uuid,
+                        );
+                        if (removed != null) {
+                          widget.onRemoved(removed.$1, removed.$2);
+                        }
+                      },
+                    ),
+                  )
+                : ReorderableListView.builder(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    buildDefaultDragHandles: false,
+                    itemCount: favorites.length,
+                    onReorderItem: (from, to) => widget.model.reorderFavorites(
+                      from,
+                      to > from ? to + 1 : to,
+                    ),
+                    itemBuilder: (ctx, i) => _FavoriteTile(
+                      key: ValueKey('fav-${favorites[i].uuid}'),
+                      station: favorites[i],
+                      slotIndex: i,
+                      isPlaying: isPlaying && activeUuid == favorites[i].uuid,
+                      showDragHandle: true,
+                      onTap: () => widget.onPlayAndFly(favorites[i]),
+                      onFly: () => widget.onFlyOnly(favorites[i]),
+                      onOpenWebsite: widget.onOpenWebsite != null
+                          ? () => widget.onOpenWebsite!(favorites[i])
+                          : null,
+                      onRename: () => _renameDialog(favorites[i]),
+                      onRemove: () {
+                        final removed = widget.model.removeFavorite(
+                          favorites[i].uuid,
+                        );
+                        if (removed != null) {
+                          widget.onRemoved(removed.$1, removed.$2);
+                        }
+                      },
+                    ),
+                  ),
           ),
 
           if (total > 0 && !searching)
@@ -268,10 +281,7 @@ class _RenameFavoriteDialogState extends State<_RenameFavoriteDialog> {
           controller: _controller,
           autofocus: true,
           maxLength: 80,
-          decoration: InputDecoration(
-            hintText: st.name,
-            counterText: '',
-          ),
+          decoration: InputDecoration(hintText: st.name, counterText: ''),
           onSubmitted: (v) => Navigator.pop(context, v),
         ),
       ),
@@ -314,13 +324,12 @@ class _EmptyFavorites extends StatelessWidget {
               color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
             ),
             const SizedBox(height: 10),
-            Text(
-              tr('No favorites yet'),
-              style: theme.textTheme.titleSmall,
-            ),
+            Text(tr('No favorites yet'), style: theme.textTheme.titleSmall),
             const SizedBox(height: 6),
             Text(
-              tr('Click the star on any station to save it here for instant tuning.'),
+              tr(
+                'Click the star on any station to save it here for instant tuning.',
+              ),
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
@@ -342,6 +351,7 @@ class _FavoriteTile extends StatefulWidget {
     required this.showDragHandle,
     required this.onTap,
     required this.onFly,
+    this.onOpenWebsite,
     required this.onRename,
     required this.onRemove,
   });
@@ -352,6 +362,7 @@ class _FavoriteTile extends StatefulWidget {
   final bool showDragHandle;
   final VoidCallback onTap;
   final VoidCallback onFly;
+  final VoidCallback? onOpenWebsite;
   final VoidCallback onRename;
   final VoidCallback onRemove;
 
@@ -377,9 +388,7 @@ class _FavoriteTileState extends State<_FavoriteTile> {
         child: Material(
           color: widget.isPlaying
               ? scheme.primary.withValues(alpha: 0.14)
-              : (_hovered
-                  ? scheme.surfaceContainerHigh
-                  : Colors.transparent),
+              : (_hovered ? scheme.surfaceContainerHigh : Colors.transparent),
           borderRadius: BorderRadius.circular(radii.control),
           child: InkWell(
             borderRadius: BorderRadius.circular(radii.control),
@@ -396,8 +405,9 @@ class _FavoriteTileState extends State<_FavoriteTile> {
                         child: Icon(
                           Icons.drag_indicator_rounded,
                           size: 16,
-                          color: scheme.onSurfaceVariant
-                              .withValues(alpha: _hovered ? 0.9 : 0.45),
+                          color: scheme.onSurfaceVariant.withValues(
+                            alpha: _hovered ? 0.9 : 0.45,
+                          ),
                         ),
                       ),
                     ),
@@ -480,11 +490,16 @@ class _FavoriteTileState extends State<_FavoriteTile> {
                       color: scheme.onSurfaceVariant,
                     ),
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
                     onSelected: (action) {
                       switch (action) {
                         case 'fly':
                           widget.onFly();
+                        case 'website':
+                          widget.onOpenWebsite?.call();
                         case 'rename':
                           widget.onRename();
                         case 'remove':
@@ -503,6 +518,18 @@ class _FavoriteTileState extends State<_FavoriteTile> {
                             ],
                           ),
                         ),
+                      if (widget.onOpenWebsite != null &&
+                          isSafeStreamUrl(st.homepage))
+                        PopupMenuItem(
+                          value: 'website',
+                          child: Row(
+                            children: [
+                              const Icon(Icons.open_in_new_rounded, size: 17),
+                              const SizedBox(width: 8),
+                              Text(tr('Open website')),
+                            ],
+                          ),
+                        ),
                       PopupMenuItem(
                         value: 'rename',
                         child: Row(
@@ -517,11 +544,16 @@ class _FavoriteTileState extends State<_FavoriteTile> {
                         value: 'remove',
                         child: Row(
                           children: [
-                            Icon(Icons.delete_outline_rounded,
-                                size: 17, color: scheme.error),
+                            Icon(
+                              Icons.delete_outline_rounded,
+                              size: 17,
+                              color: scheme.error,
+                            ),
                             const SizedBox(width: 8),
-                            Text(tr('Remove'),
-                                style: TextStyle(color: scheme.error)),
+                            Text(
+                              tr('Remove'),
+                              style: TextStyle(color: scheme.error),
+                            ),
                           ],
                         ),
                       ),

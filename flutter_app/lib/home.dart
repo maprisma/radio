@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -326,6 +327,16 @@ class RadioHomeState extends State<RadioHome> {
 
   void _flyOnly(RadioStation station) {
     _flyToStation(station, globeMinZoom: 2.2);
+  }
+
+  Future<void> _openWebsite(RadioStation station) async {
+    final url = station.homepage.trim();
+    if (!isSafeStreamUrl(url)) return;
+    try {
+      await Process.start('xdg-open', [url], mode: ProcessStartMode.detached);
+    } on Object {
+      // Ignore if xdg-open is unavailable in headless/minimal environments.
+    }
   }
 
   void _onClusterTap(GlobeCluster cluster) {
@@ -1019,6 +1030,7 @@ class RadioHomeState extends State<RadioHome> {
                         width: favW,
                         onPlayAndFly: _playAndFly,
                         onFlyOnly: _flyOnly,
+                        onOpenWebsite: _openWebsite,
                         onClose: () => setState(() => _favoritesOpen = false),
                         onRemoved: _onFavoriteRemoved,
                       );
@@ -1027,6 +1039,8 @@ class RadioHomeState extends State<RadioHome> {
                         model: widget.model,
                         width: drawerW,
                         onPlayAndFly: _playAndFly,
+                        onFlyOnly: _flyOnly,
+                        onOpenWebsite: _openWebsite,
                         onClose: () {
                           setState(() => _drawerOpen = false);
                           widget.model.selectCluster(null);
