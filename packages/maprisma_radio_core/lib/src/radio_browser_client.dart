@@ -15,7 +15,7 @@ import 'station.dart';
 class RadioBrowserClient {
   RadioBrowserClient({
     required this.cacheFilePath,
-    this.userAgent = 'MaprismaRadio/0.3.0 (https://maprisma.com)',
+    this.userAgent = 'MaprismaRadio/0.3.1 (https://maprisma.com)',
     List<String>? fallbackMirrors,
     this.cacheTtl = const Duration(hours: 24),
   }) : _mirrors = List<String>.from(

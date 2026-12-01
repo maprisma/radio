@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.3.1" date="2026-12-01">
+      <description>
+        <p>Map skins work again without an API key: CARTO now refuses keyless tiles, so Dark and Light use the Esri dark and light gray canvas with labels, Hybrid uses Esri labels, and Voyager was removed. Sharper maps (satellite imagery loads one zoom level deeper on HiDPI screens, better tile level rounding and filtering) and more readable secondary text on every theme.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-01">
       <description>
         <p>Added interactive OpenStreetMap World and 6 Continent tabs alongside the 3D Earth Atlas, 7 switchable map skins (Dark Matter, Voyager, Standard OSM, Positron Light, Satellite, Hybrid, Terrain), Natural Earth country borders overlay, touchpad scroll scaling, and network/stream security hardening.</p>

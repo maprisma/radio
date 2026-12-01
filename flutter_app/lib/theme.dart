@@ -142,15 +142,25 @@ ThemeData appTheme(
     scheme = scheme.copyWith(
       primary: hexColor(colors, 'accent') ?? scheme.primary,
       onPrimary: switch (hexColor(colors, 'accent')) {
-        final accent? =>
-          accent.computeLuminance() > .4 ? Colors.black : Colors.white,
+        final accent? => contrastRatio(Colors.black, accent) >=
+                contrastRatio(Colors.white, accent)
+            ? Colors.black
+            : Colors.white,
         null => scheme.onPrimary,
       },
       surface: background,
       onSurface: foreground,
-      onSurfaceVariant: hexColor(colors, 'muted') == null
-          ? step(.6)
-          : Color.lerp(hexColor(colors, 'muted'), foreground, .35),
+      // Secondary text: many themes ship a very dark `muted` (e.g. #54546D)
+      // that is hard to read on dark surfaces, so it is lifted toward the
+      // foreground until it reaches 7:1 (WCAG AAA) on every panel surface.
+      onSurfaceVariant: readableAccent(
+        hexColor(colors, 'muted') == null
+            ? step(.6)
+            : Color.lerp(hexColor(colors, 'muted'), foreground, .45)!,
+        [background, step(.05), step(.11), step(.14)],
+        foreground,
+        minimum: 7.0,
+      ),
       surfaceContainerLowest: step(.02),
       surfaceContainerLow: step(.05),
       surfaceContainer: step(.08),

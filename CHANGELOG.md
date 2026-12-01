@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 — 2026-12-01
+
+- **Map skins work again without an API key.** CARTO now answers keyless requests with an "API key required" image, which broke Dark Matter, Voyager, Positron Light and the Hybrid labels. **Dark** and **Light** now use Esri's dark and light gray canvas with a label layer, **Hybrid** uses Esri's Boundaries & Places labels, and Voyager was removed. Old CARTO tiles are deleted from the cache.
+- **Sharper maps:** satellite imagery (Satellite, Hybrid) loads one zoom level deeper on HiDPI screens; tile levels are rounded instead of floored (at most ~1.4× scaling) and drawn with mipmapped filtering.
+- **Readable secondary text:** dimmed text is lifted to 7:1 contrast on every panel surface (dark `muted` theme colours were hard to read), and text on accent buttons picks black or white by contrast.
+
 ## 0.3.0 — 2026-12-01
 
 - Interactive OpenStreetMap **World** & **6 Continent** tabs (`Ctrl+2`–`Ctrl+8`: World, Europe, North America, South America, Asia, Africa, Oceania with seamless ±180° wrapping) alongside the animated **Atlas 3D** globe (`Ctrl+1`).

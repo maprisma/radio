@@ -9,6 +9,10 @@ import 'package:path/path.dart' as p;
 import 'map_skins.dart';
 
 const int maxTileBytes = 1024 * 1024; // 1 MiB cap
+
+/// Cache folders of dropped tile sources. CARTO now only answers with an
+/// "API key required" placeholder image, so those cached tiles are useless.
+const legacyTileCacheDirs = ['dark', 'voyager', 'light', 'hybrid_labels'];
 const int maxTileDimension = 512; // blocks decompression bombs
 const Duration tileCacheTtl = Duration(days: 14);
 const int maxCachedTileFiles = 2500;
@@ -117,9 +121,11 @@ class _TileJob {
 class MapTileCache {
   MapTileCache({
     required this.cacheDir,
-    this.userAgent = 'MaprismaRadio/0.3.0 (https://maprisma.com)',
+    this.userAgent = 'MaprismaRadio/0.3.1 (https://maprisma.com)',
     this.allowNetwork = true,
-  });
+  }) {
+    unawaited(removeLegacyCacheDirs());
+  }
 
   final String cacheDir;
   final String userAgent;
@@ -160,10 +166,11 @@ class MapTileCache {
     final n = 1 << z;
     if (y < 0 || y >= n) throw RangeError.range(y, 0, n - 1, 'y');
     final wx = ((x % n) + n) % n;
-    // Hybrid uses Esri World Imagery for base layer; share satellite cache folder.
+    // One folder per tile source (Satellite and Hybrid share Esri imagery).
+    final skin = mapSkinById[skinId]!;
     final folder = layer == 'base'
-        ? (skinId == 'hybrid' ? 'satellite' : skinId)
-        : '${skinId}_labels';
+        ? (skin.baseCache.isNotEmpty ? skin.baseCache : skinId)
+        : (skin.overlayCache.isNotEmpty ? skin.overlayCache : '${skinId}_labels');
     return p.join(cacheDir, folder, '$z', '$wx', '$y.tile');
   }
 
@@ -378,6 +385,45 @@ class MapTileCache {
       }
     } on Object {
       // Tile cache write errors are non-fatal.
+    }
+  }
+
+  /// Deletes cached `*.tile` files (then empty folders) of dropped tile sources.
+  /// Symlinks are never followed.
+  Future<void> removeLegacyCacheDirs() async {
+    for (final name in legacyTileCacheDirs) {
+      final top = p.join(cacheDir, name);
+      try {
+        if (FileSystemEntity.typeSync(top, followLinks: false) !=
+            FileSystemEntityType.directory) {
+          continue;
+        }
+        final dirs = <Directory>[];
+        await for (final entity in Directory(top).list(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (entity is File && entity.path.endsWith('.tile')) {
+            try {
+              await entity.delete();
+            } on Object {
+              // Ignore.
+            }
+          } else if (entity is Directory) {
+            dirs.add(entity);
+          }
+        }
+        dirs.sort((a, b) => b.path.length.compareTo(a.path.length));
+        for (final d in [...dirs, Directory(top)]) {
+          try {
+            await d.delete();
+          } on Object {
+            // Not empty or gone: leave it.
+          }
+        }
+      } on Object {
+        // Non-fatal.
+      }
     }
   }
 

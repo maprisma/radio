@@ -464,9 +464,9 @@ void main() {
           expect(mapSkinFromId(skin.id, preferDark: false).id, skin.id);
         }
         expect(mapSkinFromId(null, preferDark: true).id, 'dark');
-        expect(mapSkinFromId(null, preferDark: false).id, 'voyager');
+        expect(mapSkinFromId(null, preferDark: false).id, 'light');
         expect(mapSkinFromId('nonexistent', preferDark: true).id, 'dark');
-        expect(mapSkinFromId('../etc/passwd', preferDark: false).id, 'voyager');
+        expect(mapSkinFromId('../etc/passwd', preferDark: false).id, 'light');
       },
     );
 
@@ -561,7 +561,11 @@ void main() {
       final satBase = cache.tilePath('satellite', 'base', 3, 2, 1);
       final hybridOverlay = cache.tilePath('hybrid', 'overlay', 3, 2, 1);
       expect(hybridBase, satBase);
-      expect(hybridOverlay, contains('hybrid_labels'));
+      expect(hybridOverlay, contains('esri_places'));
+      expect(
+        cache.tilePath('light', 'overlay', 3, 2, 1),
+        contains('esri_light_labels'),
+      );
       expect(p.isWithin(tmp.path, hybridBase), isTrue);
 
       // Invalid skin via readCachedSync / fetchTile returns null cleanly
@@ -590,6 +594,28 @@ void main() {
       Directory(p.dirname(linkPath)).createSync(recursive: true);
       Link(linkPath).createSync(validPath);
       expect(cache.readCachedSync('dark', 'base', 2, 3, 1), isNull);
+    });
+
+    test('MapTileCache removes old CARTO tile folders, never via symlinks', () async {
+      final tmp = Directory.systemTemp.createTempSync('maprisma-radio-legacy-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final old = Directory(p.join(tmp.path, 'voyager', '2', '1'))
+        ..createSync(recursive: true);
+      File(p.join(old.path, '0.tile')).writeAsBytesSync([1]);
+      final keep = Directory(p.join(tmp.path, 'osm', '2', '1'))
+        ..createSync(recursive: true);
+      File(p.join(keep.path, '0.tile')).writeAsBytesSync([1]);
+      final outside = Directory(p.join(tmp.path, 'elsewhere'))..createSync();
+      File(p.join(outside.path, '1.tile')).writeAsBytesSync([1]);
+      Link(p.join(tmp.path, 'light')).createSync(outside.path);
+
+      final cache = MapTileCache(cacheDir: tmp.path, allowNetwork: false);
+      addTearDown(cache.dispose);
+      await cache.removeLegacyCacheDirs();
+
+      expect(Directory(p.join(tmp.path, 'voyager')).existsSync(), isFalse);
+      expect(File(p.join(keep.path, '0.tile')).existsSync(), isTrue);
+      expect(File(p.join(outside.path, '1.tile')).existsSync(), isTrue);
     });
   });
 }

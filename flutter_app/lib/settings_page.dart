@@ -157,7 +157,7 @@ class RadioSettingsPage extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 12),
                 child: Text(
                   tr(
-                    'Station metadata by radio-browser.info · Map tiles by OpenStreetMap, CARTO, Esri & OpenTopoMap · Borders by Natural Earth (Public Domain)',
+                    'Station metadata by radio-browser.info · Map tiles by OpenStreetMap, Esri & OpenTopoMap, no API key needed · Borders by Natural Earth (Public Domain)',
                   ),
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,

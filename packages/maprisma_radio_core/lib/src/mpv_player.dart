@@ -219,7 +219,7 @@ class MpvRadioPlayer implements RadioPlayer {
         '--demuxer-max-bytes=4MiB',
         '--demuxer-readahead-secs=5',
         '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1',
-        '--user-agent=MaprismaRadio/0.3.0',
+        '--user-agent=MaprismaRadio/0.3.1',
         '--volume=${_snapshot.volume.round()}',
         if (_snapshot.muted) '--mute=yes',
         '--input-ipc-server=$socketPath',

@@ -16,6 +16,9 @@ class MapSkin {
     required this.globeCoastArgb,
     required this.globeBorderArgb,
     required this.globeGridArgb,
+    this.baseCache = '',
+    this.overlayCache = '',
+    this.hidpiBase = false,
   });
 
   final String id;
@@ -33,15 +36,25 @@ class MapSkin {
   final int globeCoastArgb;
   final int globeBorderArgb;
   final int globeGridArgb;
+
+  /// Disk-cache folder per tile source, so skins sharing a source share the cache.
+  final String baseCache;
+  final String overlayCache;
+
+  /// Text-free imagery: load one zoom level deeper on HiDPI screens for sharp pixels.
+  final bool hidpiBase;
 }
 
 const List<MapSkin> radioMapSkins = [
   MapSkin(
     id: 'dark',
-    labelKey: 'Dark Matter',
-    tileUrl: 'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
-    attribution: '© OpenStreetMap contributors · © CARTO',
-    maxZoom: 18,
+    labelKey: 'Dark',
+    tileUrl:
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    overlayUrl:
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+    attribution: '© Esri, HERE, Garmin · © OpenStreetMap contributors',
+    maxZoom: 16,
     isDark: true,
     borderColorArgb: 0x738FC2FA,
     globeOceanPoleArgb: 0xFF060E1A,
@@ -51,23 +64,8 @@ const List<MapSkin> radioMapSkins = [
     globeCoastArgb: 0xFF4E78A8,
     globeBorderArgb: 0xFF6FA4DC,
     globeGridArgb: 0xFF294362,
-  ),
-  MapSkin(
-    id: 'voyager',
-    labelKey: 'Voyager',
-    tileUrl:
-        'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
-    attribution: '© OpenStreetMap contributors · © CARTO',
-    maxZoom: 18,
-    isDark: false,
-    borderColorArgb: 0x7A385780,
-    globeOceanPoleArgb: 0xFF8AB8DD,
-    globeOceanEqArgb: 0xFFBFE0F6,
-    globeLandTopArgb: 0xFFEBE7DB,
-    globeLandBotArgb: 0xFFD8E3CD,
-    globeCoastArgb: 0xFF5F86A3,
-    globeBorderArgb: 0xFF6A7F91,
-    globeGridArgb: 0xFF8FB4CF,
+    baseCache: 'esri_dark',
+    overlayCache: 'esri_dark_labels',
   ),
   MapSkin(
     id: 'osm',
@@ -84,13 +82,17 @@ const List<MapSkin> radioMapSkins = [
     globeCoastArgb: 0xFF4B83A8,
     globeBorderArgb: 0xFF7C5B9E,
     globeGridArgb: 0xFF7AA9C4,
+    baseCache: 'osm',
   ),
   MapSkin(
     id: 'light',
-    labelKey: 'Positron Light',
-    tileUrl: 'https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
-    attribution: '© OpenStreetMap contributors · © CARTO',
-    maxZoom: 18,
+    labelKey: 'Light',
+    tileUrl:
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    overlayUrl:
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+    attribution: '© Esri, HERE, Garmin · © OpenStreetMap contributors',
+    maxZoom: 16,
     isDark: false,
     borderColorArgb: 0x6B404D61,
     globeOceanPoleArgb: 0xFFCFDCE6,
@@ -100,6 +102,8 @@ const List<MapSkin> radioMapSkins = [
     globeCoastArgb: 0xFF8798A8,
     globeBorderArgb: 0xFF6E7F90,
     globeGridArgb: 0xFFBAC8D4,
+    baseCache: 'esri_light',
+    overlayCache: 'esri_light_labels',
   ),
   MapSkin(
     id: 'satellite',
@@ -116,14 +120,16 @@ const List<MapSkin> radioMapSkins = [
     globeCoastArgb: 0xFF68A885,
     globeBorderArgb: 0xFFFACC15,
     globeGridArgb: 0xFF1C4A73,
+    baseCache: 'satellite',
+    hidpiBase: true,
   ),
   MapSkin(
     id: 'hybrid',
     labelKey: 'Hybrid',
     tileUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     overlayUrl:
-        'https://a.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}.png',
-    attribution: '© Esri · © OpenStreetMap contributors · © CARTO',
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+    attribution: '© Esri, Maxar, Earthstar Geographics, HERE, Garmin',
     maxZoom: 17,
     isDark: true,
     borderColorArgb: 0xB8FFE661,
@@ -134,6 +140,9 @@ const List<MapSkin> radioMapSkins = [
     globeCoastArgb: 0xFF7EC8A0,
     globeBorderArgb: 0xFFFDE047,
     globeGridArgb: 0xFF1E4970,
+    baseCache: 'satellite',
+    overlayCache: 'esri_places',
+    hidpiBase: true,
   ),
   MapSkin(
     id: 'terrain',
@@ -150,6 +159,7 @@ const List<MapSkin> radioMapSkins = [
     globeCoastArgb: 0xFF587B64,
     globeBorderArgb: 0xFF8B3A2B,
     globeGridArgb: 0xFF7AA0B8,
+    baseCache: 'terrain',
   ),
 ];
 
@@ -162,7 +172,7 @@ MapSkin mapSkinFromId(String? skinId, {required bool preferDark}) {
     final found = mapSkinById[skinId];
     if (found != null) return found;
   }
-  return mapSkinById[preferDark ? 'dark' : 'voyager']!;
+  return mapSkinById[preferDark ? 'dark' : 'light']!;
 }
 
 /// Safely formats an allowlisted tile URL template using strictly bounded integer coordinates.

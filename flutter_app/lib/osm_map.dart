@@ -633,6 +633,7 @@ class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
                       images: _images,
                       lookupTile: _lookupOrRequestTile,
                       paintVersion: _paintVersion,
+                      devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
                     ),
                   ),
                   if (_hoveredCluster != null && _hoverPos != null)
@@ -668,6 +669,7 @@ class _OsmMapPainter extends CustomPainter {
     required this.images,
     required this.lookupTile,
     required this.paintVersion,
+    required this.devicePixelRatio,
   });
 
   final OsmMapCamera camera;
@@ -685,6 +687,12 @@ class _OsmMapPainter extends CustomPainter {
   final ui.Image? Function(String skinId, String layer, int z, int x, int y)
   lookupTile;
   final int paintVersion;
+  final double devicePixelRatio;
+
+  /// Tile level for the current zoom: rounded (tiles are scaled by at most
+  /// ~1.41x), plus extra levels for sharp imagery on HiDPI screens.
+  int _tileZoom(int extraLevels) =>
+      (camera.zoom + extraLevels + 0.5).floor().clamp(2, skin.maxZoom);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -698,23 +706,45 @@ class _OsmMapPainter extends CustomPainter {
       Paint()..color = Color(skin.globeOceanPoleArgb),
     );
 
-    final tileZ = (camera.zoom + 0.15).floor().clamp(2, skin.maxZoom);
-    final scale = math.pow(2.0, camera.zoom - tileZ).toDouble();
+    // Text-free imagery loads one level deeper per doubling of the screen
+    // scale (crisp on HiDPI); tiles with labels keep their level so text stays
+    // readable.
+    final hidpiExtra = skin.hidpiBase
+        ? (math.log(math.max(1.0, devicePixelRatio)) / math.ln2).round()
+        : 0;
+    final baseZ = _tileZoom(hidpiExtra);
+    final labelZ = _tileZoom(0);
     final ws = _tileSize * math.pow(2.0, camera.zoom).toDouble();
     final cxWorld = lonToNormX(camera.centerLon) * ws;
     final cyWorld = latToNormY(camera.centerLat) * ws;
 
     // 1. Base map tiles
-    _paintTileLayer(canvas, 'base', tileZ, scale, cxWorld, cyWorld, size);
+    _paintTileLayer(
+      canvas,
+      'base',
+      baseZ,
+      math.pow(2.0, camera.zoom - baseZ).toDouble(),
+      cxWorld,
+      cyWorld,
+      size,
+    );
 
     // 2. Vector country borders (Natural Earth)
     if (showBorders && geometry != null) {
       _paintCountryBorders(canvas, size, ws, cxWorld, cyWorld);
     }
 
-    // 3. Hybrid label overlay tiles (above borders so place names stay crisp)
+    // 3. Label overlay tiles (above borders so place names stay crisp)
     if (skin.overlayUrl != null) {
-      _paintTileLayer(canvas, 'overlay', tileZ, scale, cxWorld, cyWorld, size);
+      _paintTileLayer(
+        canvas,
+        'overlay',
+        labelZ,
+        math.pow(2.0, camera.zoom - labelZ).toDouble(),
+        cxWorld,
+        cyWorld,
+        size,
+      );
     }
 
     // 4. Radio station clusters & active broadcast pulse
@@ -742,7 +772,8 @@ class _OsmMapPainter extends CustomPainter {
     final ty0 = math.max(0, ((cyWorld - halfH) / tilePx).floor());
     final ty1 = math.min(n - 1, ((cyWorld + halfH) / tilePx).floor());
 
-    final imgPaint = Paint()..filterQuality = FilterQuality.low;
+    // Medium = bilinear with mipmaps: smooth when tiles are drawn smaller.
+    final imgPaint = Paint()..filterQuality = FilterQuality.medium;
 
     for (var ty = ty0; ty <= ty1; ty++) {
       final sy = halfH + (ty * tilePx - cyWorld);
@@ -979,7 +1010,8 @@ class _OsmMapPainter extends CustomPainter {
       oldDelegate.isPlaying != isPlaying ||
       oldDelegate.pulsePhase != pulsePhase ||
       oldDelegate.accentColor != accentColor ||
-      oldDelegate.paintVersion != paintVersion;
+      oldDelegate.paintVersion != paintVersion ||
+      oldDelegate.devicePixelRatio != devicePixelRatio;
 }
 
 class _OsmHoverTooltip extends StatelessWidget {
