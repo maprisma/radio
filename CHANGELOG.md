@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 — 2026-12-01
+
+- **Modular Topic Search (`Topics` tab, `Ctrl+9`):** Search on-demand radio reports, documentaries, and episodes across national and international public broadcasters via three modular HTTPS-only providers: **ARD Audiothek** (GraphQL), curated official **Public Radio RSS** feeds (**Deutschlandfunk**, **Dlf Kultur**, **Dlf Nova**, **ORF Ö1**, **SRF**, **BBC World Service**, **NPR**, **Radio France**, **CBC**), and **iTunes Podcasts**—with parallel execution, per-provider timeouts, non-fatal geo-block/timeout diagnostics, disk caching, and deduplication.
+- **Topic filters & quick suggestions:** Filter results by **Language** (`All`, `DE`, `EN`, `FR`), **Broadcaster** (`All`, `ARD`, `Dlf`, `BBC`, `NPR`, `Radio France`, `ORF`, `SRF`, `CBC`, `Podcasts`), and sort by **Relevance** or **Newest**, plus one-click topic suggestion chips and safe HTTPS website links.
+- **Persistent Queue / Watchlist (`Favorites | Recent | Songs | Queue`):** Save up to 100 on-demand episodes to a persistent queue (`topic_queue.json`) in the left rail; playback automatically advances to the next queued episode when an on-demand item reaches EOF.
+- **On-Demand audio playback & seek bar:** Observed `time-pos` and `duration` over mpv IPC, true pause-in-place for on-demand episodes, compact **Seek Bar** with `−15s` / `+15s` skip buttons, `mm:ss / mm:ss` counter, and `ON DEMAND` badge in the Now Playing bar (automatically hidden during live radio), plus Radio Browser click-reporting guard for synthetic `topic-` items.
+
 ## 0.5.0 — 2026-12-01
 
 - **Native MPRIS2 / D-Bus media integration:** Exposes `org.mpris.MediaPlayer2.MaprismaRadio` directly from the Linux runner so hardware media keys, `playerctl`, KDE/GNOME/Hyprland media applets, and lock-screen controls work seamlessly—even while playing in the background.

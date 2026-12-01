@@ -121,7 +121,7 @@ class _TileJob {
 class MapTileCache {
   MapTileCache({
     required this.cacheDir,
-    this.userAgent = 'MaprismaRadio/0.5.0 (https://maprisma.com)',
+    this.userAgent = 'MaprismaRadio/0.6.0 (https://maprisma.com)',
     this.allowNetwork = true,
   }) {
     unawaited(removeLegacyCacheDirs());

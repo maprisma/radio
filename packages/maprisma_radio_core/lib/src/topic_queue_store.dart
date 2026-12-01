@@ -1,0 +1,118 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:maprisma_core_kit/files.dart';
+
+import 'topic_search.dart';
+
+/// Persistent watchlist / playback queue for on-demand topic audio contributions.
+///
+/// Stored atomically in `$XDG_CONFIG_HOME/maprisma-radio/topic_queue.json`, capped at [maxItems].
+class TopicQueueStore {
+  TopicQueueStore(this.filePath, {this.maxItems = 100});
+
+  final String filePath;
+  final int maxItems;
+  final List<AudioContribution> _items = [];
+
+  List<AudioContribution> get items => List.unmodifiable(_items);
+  int get length => _items.length;
+  bool get isEmpty => _items.isEmpty;
+
+  bool contains(String id) => _items.any((c) => c.id == id);
+
+  int indexOf(String id) => _items.indexWhere((c) => c.id == id);
+
+  /// Returns the contribution immediately following [id] in the queue, or null.
+  AudioContribution? nextAfter(String id) {
+    final idx = indexOf(id);
+    if (idx < 0 || idx + 1 >= _items.length) return null;
+    return _items[idx + 1];
+  }
+
+  /// Loads queued contributions from disk. Safe on missing or corrupt files.
+  List<AudioContribution> load() {
+    _items.clear();
+    try {
+      final raw = readRegularNoFollow(filePath);
+      if (raw.trim().isEmpty) return items;
+      final decoded = jsonDecode(raw);
+      final list = decoded is Map ? decoded['items'] : decoded;
+      if (list is List) {
+        final seen = <String>{};
+        for (final entry in list) {
+          if (_items.length >= maxItems) break;
+          if (entry is Map) {
+            try {
+              final item = AudioContribution.fromJson(
+                Map<String, dynamic>.from(entry),
+              );
+              if (item != null && seen.add(item.id)) {
+                _items.add(item);
+              }
+            } on Object {
+              // Skip individual malformed entries without losing the rest.
+            }
+          }
+        }
+      }
+    } on Object {
+      // Keep empty queue on unreadable or corrupt file.
+    }
+    return items;
+  }
+
+  /// Saves current queue atomically with a file lock.
+  void save() {
+    try {
+      final parent = File(filePath).parent.path;
+      makePrivateFolder(parent);
+      final payload = jsonEncode({
+        'version': 1,
+        'items': [for (final c in _items) c.toJson()],
+      });
+      withFileLock('$filePath.lock', () {
+        atomicPrivateWrite(filePath, payload);
+      });
+    } on Object {
+      // Never crash UI on transient disk write failure.
+    }
+  }
+
+  /// Appends [contribution] to the queue if not already present. Returns true if added.
+  bool add(AudioContribution contribution) {
+    if (contains(contribution.id)) return false;
+    if (_items.any((c) => c.audioUrl == contribution.audioUrl)) return false;
+    _items.add(contribution);
+    if (_items.length > maxItems) {
+      _items.removeRange(0, _items.length - maxItems);
+    }
+    save();
+    return true;
+  }
+
+  /// Removes a queued item by [id]. Returns true if removed.
+  bool remove(String id) {
+    final idx = indexOf(id);
+    if (idx < 0) return false;
+    _items.removeAt(idx);
+    save();
+    return true;
+  }
+
+  /// Toggles membership in the queue. Returns `true` if now queued, `false` if removed.
+  bool toggle(AudioContribution contribution) {
+    if (contains(contribution.id)) {
+      remove(contribution.id);
+      return false;
+    }
+    return add(contribution);
+  }
+
+  /// Clears all items from the queue.
+  void clear() {
+    if (_items.isEmpty) return;
+    _items.clear();
+    save();
+  }
+}

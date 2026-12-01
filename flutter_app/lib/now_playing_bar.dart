@@ -131,7 +131,11 @@ class NowPlayingBar extends StatelessWidget {
     final marks = markColors(context);
     final snap = model.playback;
     final station = snap.station;
-    final isFav = station != null && model.isFavorite(station.uuid);
+    final contribution = snap.contribution;
+    final isOnDemand = snap.isOnDemand;
+    final isFav = !isOnDemand && station != null && model.isFavorite(station.uuid);
+    final isQueued =
+        isOnDemand && contribution != null && model.isInTopicQueue(contribution.id);
     final isError = snap.status == PlaybackStatus.error;
 
     final liveCodec = snap.liveCodec ?? station?.codec ?? '';
@@ -151,29 +155,44 @@ class NowPlayingBar extends StatelessWidget {
       PlaybackStatus.stopped => scheme.onSurfaceVariant,
     };
 
+    final onDemandSubtitle = contribution != null
+        ? [
+            if (contribution.broadcaster.isNotEmpty) contribution.broadcaster,
+            if (contribution.showTitle.isNotEmpty) contribution.showTitle,
+          ].join(' · ')
+        : '';
+
     final statusLine = switch (snap.status) {
       PlaybackStatus.playing =>
-        snap.streamTitle.isNotEmpty
-            ? snap.streamTitle
-            : (station?.locationLabel.isNotEmpty == true
-                  ? trf('Live · {0}', [station!.locationLabel])
-                  : tr('Live')),
+        isOnDemand
+            ? (onDemandSubtitle.isNotEmpty ? onDemandSubtitle : tr('On Demand'))
+            : (snap.streamTitle.isNotEmpty
+                  ? snap.streamTitle
+                  : (station?.locationLabel.isNotEmpty == true
+                        ? trf('Live · {0}', [station!.locationLabel])
+                        : tr('Live'))),
       PlaybackStatus.connecting => tr('Connecting to stream…'),
       PlaybackStatus.buffering => tr('Buffering…'),
       PlaybackStatus.paused =>
-        station?.locationLabel.isNotEmpty == true
-            ? trf('Paused · {0}', [station!.locationLabel])
-            : tr('Paused'),
+        isOnDemand
+            ? (onDemandSubtitle.isNotEmpty
+                  ? trf('Paused · {0}', [onDemandSubtitle])
+                  : tr('Paused'))
+            : (station?.locationLabel.isNotEmpty == true
+                  ? trf('Paused · {0}', [station!.locationLabel])
+                  : tr('Paused')),
       PlaybackStatus.error =>
         snap.errorMessage != null
             ? tr(snap.errorMessage!)
             : tr('Stream unavailable'),
       PlaybackStatus.stopped =>
-        station != null
-            ? (station.locationLabel.isNotEmpty
-                  ? station.locationLabel
-                  : tr('Stopped'))
-            : tr('Spin the globe and click a glowing beacon to tune in'),
+        isOnDemand
+            ? (onDemandSubtitle.isNotEmpty ? onDemandSubtitle : tr('Stopped'))
+            : (station != null
+                  ? (station.locationLabel.isNotEmpty
+                        ? station.locationLabel
+                        : tr('Stopped'))
+                  : tr('Spin the globe and click a glowing beacon to tune in')),
     };
 
     Widget stationInfo({required bool showQuality}) => Row(
@@ -252,7 +271,32 @@ class NowPlayingBar extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (showQuality && quality.isNotEmpty) ...[
+                  if (isOnDemand) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      key: const ValueKey('on-demand-badge'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(
+                          color: scheme.primary.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Text(
+                        tr('ON DEMAND'),
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontFamily: monoFont(context),
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: accentText(context),
+                        ),
+                      ),
+                    ),
+                  ] else if (showQuality && quality.isNotEmpty) ...[
                     const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -358,7 +402,22 @@ class NowPlayingBar extends StatelessWidget {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (station != null)
+            if (isOnDemand && contribution != null)
+              IconButton(
+                key: const ValueKey('now-playing-queue'),
+                tooltip: isQueued
+                    ? tr('Remove from queue')
+                    : tr('Add to queue'),
+                visualDensity: VisualDensity.compact,
+                onPressed: () => model.toggleTopicQueue(contribution),
+                icon: Icon(
+                  isQueued
+                      ? Icons.playlist_add_check_rounded
+                      : Icons.playlist_add_rounded,
+                  color: isQueued ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+              )
+            else if (station != null)
               IconButton(
                 key: const ValueKey('now-playing-favorite'),
                 tooltip: isFav
@@ -571,6 +630,34 @@ class NowPlayingBar extends StatelessWidget {
         final w = constraints.maxWidth;
         final twoRow = w < 680;
 
+        final mainContent = twoRow
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  stationInfo(showQuality: w >= 480),
+                  const SizedBox(height: 4),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      controls(
+                        compact: w < 560,
+                        sliderWidth: w >= 480 ? 84 : 60,
+                      ),
+                    ],
+                  ),
+                ],
+              )
+            : Row(
+                children: [
+                  Expanded(child: stationInfo(showQuality: w >= 780)),
+                  const SizedBox(width: 8),
+                  controls(
+                    compact: w < 820,
+                    sliderWidth: w >= 940 ? 108 : 80,
+                  ),
+                ],
+              );
+
         return Container(
           constraints: const BoxConstraints(minHeight: 62),
           padding: EdgeInsets.symmetric(
@@ -582,35 +669,150 @@ class NowPlayingBar extends StatelessWidget {
             borderRadius: BorderRadius.circular(radii.radius),
             border: Border.all(color: scheme.outlineVariant),
           ),
-          child: twoRow
+          child: isOnDemand
               ? Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    stationInfo(showQuality: w >= 480),
+                    mainContent,
                     const SizedBox(height: 4),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        controls(
-                          compact: w < 560,
-                          sliderWidth: w >= 480 ? 84 : 60,
-                        ),
-                      ],
+                    _OnDemandSeekBar(
+                      positionSec: snap.positionSec,
+                      durationSec: snap.durationSec,
+                      enabled:
+                          snap.status == PlaybackStatus.playing ||
+                          snap.status == PlaybackStatus.paused,
+                      onSeek: (sec) => model.seek(sec),
+                      onSeekRelative: (delta) => model.seekRelative(delta),
                     ),
                   ],
                 )
-              : Row(
-                  children: [
-                    Expanded(child: stationInfo(showQuality: w >= 780)),
-                    const SizedBox(width: 8),
-                    controls(
-                      compact: w < 820,
-                      sliderWidth: w >= 940 ? 108 : 80,
-                    ),
-                  ],
-                ),
+              : mainContent,
         );
       },
+    );
+  }
+}
+
+class _OnDemandSeekBar extends StatefulWidget {
+  const _OnDemandSeekBar({
+    required this.positionSec,
+    required this.durationSec,
+    required this.enabled,
+    required this.onSeek,
+    required this.onSeekRelative,
+  });
+
+  final double positionSec;
+  final double durationSec;
+  final bool enabled;
+  final void Function(double seconds) onSeek;
+  final void Function(double deltaSeconds) onSeekRelative;
+
+  @override
+  State<_OnDemandSeekBar> createState() => _OnDemandSeekBarState();
+}
+
+class _OnDemandSeekBarState extends State<_OnDemandSeekBar> {
+  double? _draggingSec;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final hasDuration = widget.durationSec > 0;
+    final maxDur = math.max(widget.durationSec, 1.0);
+    final shownPos = (_draggingSec ?? widget.positionSec).clamp(0.0, maxDur);
+    final posLabel = formatDurationSeconds(shownPos.round());
+    final durLabel = hasDuration
+        ? formatDurationSeconds(widget.durationSec.round())
+        : '--:--';
+    final canSeek = widget.enabled && hasDuration;
+
+    return SizedBox(
+      key: const ValueKey('on-demand-seek-bar'),
+      height: 28,
+      child: Row(
+        children: [
+          IconButton(
+            key: const ValueKey('seek-back-15'),
+            tooltip: tr('Back 15s'),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            onPressed: widget.enabled
+                ? () => widget.onSeekRelative(-15.0)
+                : null,
+            icon: Icon(
+              Icons.fast_rewind_rounded,
+              size: 18,
+              color: widget.enabled
+                  ? scheme.onSurfaceVariant
+                  : scheme.onSurfaceVariant.withValues(alpha: 0.38),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Text(
+            posLabel,
+            key: const ValueKey('seek-pos-label'),
+            style: theme.textTheme.labelSmall?.copyWith(
+              fontFamily: monoFont(context),
+              fontSize: 10.5,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          Expanded(
+            child: SliderTheme(
+              data: theme.sliderTheme.copyWith(
+                trackHeight: 3,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+              ),
+              child: Slider(
+                key: const ValueKey('on-demand-seek-slider'),
+                value: shownPos,
+                min: 0.0,
+                max: maxDur,
+                onChanged: canSeek
+                    ? (v) => setState(() => _draggingSec = v)
+                    : null,
+                onChangeEnd: canSeek
+                    ? (v) {
+                        setState(() => _draggingSec = null);
+                        widget.onSeek(v);
+                      }
+                    : null,
+              ),
+            ),
+          ),
+          Text(
+            durLabel,
+            key: const ValueKey('seek-dur-label'),
+            style: theme.textTheme.labelSmall?.copyWith(
+              fontFamily: monoFont(context),
+              fontSize: 10.5,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            key: const ValueKey('seek-forward-15'),
+            tooltip: tr('Forward 15s'),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            onPressed: widget.enabled
+                ? () => widget.onSeekRelative(15.0)
+                : null,
+            icon: Icon(
+              Icons.fast_forward_rounded,
+              size: 18,
+              color: widget.enabled
+                  ? scheme.onSurfaceVariant
+                  : scheme.onSurfaceVariant.withValues(alpha: 0.38),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

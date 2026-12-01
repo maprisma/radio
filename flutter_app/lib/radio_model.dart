@@ -18,6 +18,7 @@ class RadioModel extends ChangeNotifier {
     _favorites = services.favorites..load();
     _history = services.history..load();
     _songLog = services.songLog..load();
+    _topicQueue = services.topicQueue..load();
     _allStations = buildSeedStations();
     _applyFilter();
 
@@ -29,17 +30,20 @@ class RadioModel extends ChangeNotifier {
     services.playbackPublisher.publish(_playback);
 
     _playerSub = services.player.states.listen((snap) {
-      final prevUuid = _playback.station?.uuid;
+      final prev = _playback;
+      final prevUuid = prev.station?.uuid;
       _playback = snap;
       final st = snap.station;
       if (st != null) {
-        if (st.uuid != prevUuid) {
+        if (!snap.isOnDemand && st.uuid != prevUuid) {
           services.lastStation.save(st);
         }
         if (snap.status == PlaybackStatus.error) {
-          _failedUuids.add(st.uuid);
-          if (_scanTimer != null) _scanSecondsLeft = 1;
-        } else if (snap.status == PlaybackStatus.playing) {
+          if (!snap.isOnDemand) {
+            _failedUuids.add(st.uuid);
+            if (_scanTimer != null) _scanSecondsLeft = 1;
+          }
+        } else if (snap.status == PlaybackStatus.playing && !snap.isOnDemand) {
           _failedUuids.remove(st.uuid);
           if (snap.streamTitle.isNotEmpty) {
             _history.updateTrack(st.uuid, snap.streamTitle);
@@ -47,8 +51,31 @@ class RadioModel extends ChangeNotifier {
           }
         }
       }
-      services.playbackPublisher.publish(snap);
+      final metaChanged =
+          prev.status != snap.status ||
+          prevUuid != st?.uuid ||
+          prev.station?.displayName != st?.displayName ||
+          prev.streamTitle != snap.streamTitle ||
+          prev.isOnDemand != snap.isOnDemand ||
+          prev.volume != snap.volume ||
+          prev.muted != snap.muted ||
+          prev.errorMessage != snap.errorMessage ||
+          prev.liveCodec != snap.liveCodec ||
+          prev.liveBitrate != snap.liveBitrate ||
+          prev.durationSec != snap.durationSec ||
+          prev.contribution?.id != snap.contribution?.id;
+      if (metaChanged) {
+        services.playbackPublisher.publish(snap);
+      }
       notifyListeners();
+    });
+
+    _eofSub = services.player.onDemandEnded.listen((ended) {
+      if (_disposed) return;
+      final next = _topicQueue.nextAfter(ended.id);
+      if (next != null) {
+        unawaited(playContribution(next));
+      }
     });
 
     if (services.autoLoadCatalog) {
@@ -60,9 +87,12 @@ class RadioModel extends ChangeNotifier {
   late final FavoritesStore _favorites;
   late final HistoryStore _history;
   late final SongLogStore _songLog;
+  late final TopicQueueStore _topicQueue;
   final Set<String> _failedUuids = {};
   StreamSubscription<PlaybackSnapshot>? _playerSub;
+  StreamSubscription<AudioContribution>? _eofSub;
   Timer? _remoteSearchDebounce;
+  Timer? _topicSearchDebounce;
   Timer? _volumeSaveDebounce;
   Timer? _sleepTimer;
   int _sleepSecondsLeft = 0;
@@ -70,6 +100,18 @@ class RadioModel extends ChangeNotifier {
   Timer? _scanTimer;
   int _scanSecondsLeft = 0;
   void Function(RadioStation station)? onAutoStepStation;
+
+  // --- Topic Search state ---
+  String _topicQuery = '';
+  String _topicLanguage = '';
+  String _topicBroadcaster = '';
+  TopicSortMode _topicSortMode = TopicSortMode.relevance;
+  List<AudioContribution> _topicResults = const [];
+  List<TopicProviderError> _topicErrors = const [];
+  bool _topicLoading = false;
+  bool _topicFromCache = false;
+  bool _topicSearched = false;
+  int _topicSearchSeq = 0;
 
   List<RadioStation> _allStations = const [];
   List<RadioStation> _remoteExtra = const [];
@@ -124,6 +166,19 @@ class RadioModel extends ChangeNotifier {
   List<HistoryEntry> get history => _history.items;
   List<SongLogEntry> get songLog => _songLog.items;
   bool isFavorite(String uuid) => _favorites.contains(uuid);
+
+  // --- Topic Search & Queue getters ---
+  String get topicQuery => _topicQuery;
+  String get topicLanguage => _topicLanguage;
+  String get topicBroadcaster => _topicBroadcaster;
+  TopicSortMode get topicSortMode => _topicSortMode;
+  List<AudioContribution> get topicResults => _topicResults;
+  List<TopicProviderError> get topicErrors => _topicErrors;
+  bool get topicLoading => _topicLoading;
+  bool get topicFromCache => _topicFromCache;
+  bool get topicSearched => _topicSearched;
+  List<AudioContribution> get topicQueue => _topicQueue.items;
+  bool isInTopicQueue(String id) => _topicQueue.contains(id);
 
   /// Stations currently displayed in the right-hand drawer.
   List<RadioStation> get drawerStations =>
@@ -361,6 +416,7 @@ class RadioModel extends ChangeNotifier {
   }
 
   bool toggleFavorite(RadioStation station) {
+    if (station.uuid.startsWith('topic-')) return false;
     final added = _favorites.toggle(station);
     notifyListeners();
     return added;
@@ -399,6 +455,139 @@ class RadioModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  // --- Topic Search & On-Demand Queue ---
+  void setTopicQuery(String query, {bool immediate = false}) {
+    _topicSearchDebounce?.cancel();
+    _topicSearchSeq++;
+    _topicQuery = query;
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      _topicResults = const [];
+      _topicErrors = const [];
+      _topicLoading = false;
+      _topicFromCache = false;
+      _topicSearched = false;
+      notifyListeners();
+      return;
+    }
+    notifyListeners();
+    if (immediate) {
+      unawaited(searchTopics());
+    } else {
+      _topicSearchDebounce = Timer(
+        const Duration(milliseconds: 400),
+        () => unawaited(searchTopics()),
+      );
+    }
+  }
+
+  void setTopicLanguage(String language) {
+    final norm = language.trim().toLowerCase();
+    if (_topicLanguage == norm) return;
+    _topicLanguage = norm;
+    notifyListeners();
+    if (_topicQuery.trim().isNotEmpty) {
+      unawaited(searchTopics());
+    }
+  }
+
+  void setTopicBroadcaster(String broadcaster) {
+    final norm = broadcaster.trim();
+    if (_topicBroadcaster == norm) return;
+    _topicBroadcaster = norm;
+    notifyListeners();
+    if (_topicQuery.trim().isNotEmpty) {
+      unawaited(searchTopics());
+    }
+  }
+
+  void setTopicSortMode(TopicSortMode mode) {
+    if (_topicSortMode == mode) return;
+    _topicSortMode = mode;
+    notifyListeners();
+    if (_topicQuery.trim().isNotEmpty) {
+      unawaited(searchTopics());
+    }
+  }
+
+  void dismissTopicErrors() {
+    if (_topicErrors.isEmpty) return;
+    _topicErrors = const [];
+    notifyListeners();
+  }
+
+  Future<void> searchTopics({bool forceRefresh = false}) async {
+    _topicSearchDebounce?.cancel();
+    final trimmed = _topicQuery.trim();
+    if (_disposed || trimmed.isEmpty) return;
+
+    final seq = ++_topicSearchSeq;
+    _topicLoading = true;
+    _topicErrors = const [];
+    notifyListeners();
+
+    try {
+      final result = await services.topicSearch.search(
+        TopicSearchQuery(
+          query: trimmed,
+          language: _topicLanguage,
+          broadcaster: _topicBroadcaster,
+          sortMode: _topicSortMode,
+        ),
+        forceRefresh: forceRefresh,
+      );
+      if (_disposed || seq != _topicSearchSeq) return;
+      _topicResults = result.items;
+      _topicErrors = result.errors;
+      _topicFromCache = result.fromCache;
+      _topicSearched = true;
+    } on Object catch (e) {
+      if (_disposed || seq != _topicSearchSeq) return;
+      _topicErrors = [
+        TopicProviderError(
+          providerId: 'aggregator',
+          providerLabel: 'Topics',
+          kind: TopicErrorKind.network,
+          message: '$e',
+        ),
+      ];
+      _topicSearched = true;
+    } finally {
+      if (!_disposed && seq == _topicSearchSeq) {
+        _topicLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  bool toggleTopicQueue(AudioContribution contribution) {
+    final added = _topicQueue.toggle(contribution);
+    notifyListeners();
+    return added;
+  }
+
+  bool removeFromTopicQueue(String id) {
+    final removed = _topicQueue.remove(id);
+    if (removed) notifyListeners();
+    return removed;
+  }
+
+  void clearTopicQueue() {
+    if (_topicQueue.isEmpty) return;
+    _topicQueue.clear();
+    notifyListeners();
+  }
+
+  Future<void> playContribution(AudioContribution contribution) async {
+    stopScanMode();
+    await services.player.playContribution(contribution);
+  }
+
+  Future<void> seek(double seconds) => services.player.seek(seconds);
+
+  Future<void> seekRelative(double deltaSeconds) =>
+      services.player.seekRelative(deltaSeconds);
+
   // --- Playback controls ---
   Future<void> playStation(RadioStation station) async {
     services.lastStation.save(station);
@@ -409,6 +598,10 @@ class RadioModel extends ChangeNotifier {
   }
 
   Future<void> retryActiveStation() async {
+    if (_playback.isOnDemand && _playback.contribution != null) {
+      await playContribution(_playback.contribution!);
+      return;
+    }
     final st = _playback.station;
     if (st == null) return;
     _failedUuids.remove(st.uuid);
@@ -547,6 +740,10 @@ class RadioModel extends ChangeNotifier {
   }
 
   Future<void> resumePlayback() async {
+    if (_playback.isOnDemand && _playback.contribution != null) {
+      await services.player.resume();
+      return;
+    }
     final st = _playback.station ?? services.lastStation.load();
     if (st == null) return;
     await playStation(st);
@@ -635,12 +832,14 @@ class RadioModel extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _remoteSearchDebounce?.cancel();
+    _topicSearchDebounce?.cancel();
     _volumeSaveDebounce?.cancel();
     _sleepTimer?.cancel();
     _scanTimer?.cancel();
     services.playbackPublisher.clear();
     services.tileCache.dispose();
     unawaited(_playerSub?.cancel());
+    unawaited(_eofSub?.cancel());
     unawaited(services.player.dispose());
     super.dispose();
   }

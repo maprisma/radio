@@ -11,6 +11,7 @@ class ContinentView {
     required this.centerLon,
     required this.osmZoom,
     this.isGlobe = false,
+    this.isTopics = false,
     required this.shortcutIndex,
   });
 
@@ -21,6 +22,7 @@ class ContinentView {
   final double centerLon;
   final double osmZoom;
   final bool isGlobe;
+  final bool isTopics;
   final int shortcutIndex;
 }
 
@@ -99,6 +101,16 @@ const List<ContinentView> radioViewTabs = [
     centerLon: 158.0,
     osmZoom: 3.9,
     shortcutIndex: 8,
+  ),
+  ContinentView(
+    id: 'topics',
+    labelKey: 'Topics',
+    shortLabel: 'Topics',
+    centerLat: 0.0,
+    centerLon: 0.0,
+    osmZoom: 2.0,
+    isTopics: true,
+    shortcutIndex: 9,
   ),
 ];
 

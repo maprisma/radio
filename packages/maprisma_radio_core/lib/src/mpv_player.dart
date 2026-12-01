@@ -6,6 +6,7 @@ import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
 import 'station.dart';
+import 'topic_search.dart';
 
 /// Playback lifecycle status of the live internet radio stream.
 enum PlaybackStatus { stopped, connecting, buffering, playing, paused, error }
@@ -21,6 +22,10 @@ class PlaybackSnapshot {
     this.errorMessage,
     this.liveCodec,
     this.liveBitrate,
+    this.isOnDemand = false,
+    this.positionSec = 0.0,
+    this.durationSec = 0.0,
+    this.contribution,
   });
 
   final PlaybackStatus status;
@@ -31,6 +36,10 @@ class PlaybackSnapshot {
   final String? errorMessage;
   final String? liveCodec;
   final int? liveBitrate;
+  final bool isOnDemand;
+  final double positionSec;
+  final double durationSec;
+  final AudioContribution? contribution;
 
   /// True while actively streaming (connecting, buffering, or playing audio).
   bool get isActive =>
@@ -53,6 +62,11 @@ class PlaybackSnapshot {
     bool clearLiveCodec = false,
     int? liveBitrate,
     bool clearLiveBitrate = false,
+    bool? isOnDemand,
+    double? positionSec,
+    double? durationSec,
+    AudioContribution? contribution,
+    bool clearContribution = false,
   }) => PlaybackSnapshot(
     status: status ?? this.status,
     station: clearStation ? null : (station ?? this.station),
@@ -62,6 +76,10 @@ class PlaybackSnapshot {
     errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     liveCodec: clearLiveCodec ? null : (liveCodec ?? this.liveCodec),
     liveBitrate: clearLiveBitrate ? null : (liveBitrate ?? this.liveBitrate),
+    isOnDemand: isOnDemand ?? this.isOnDemand,
+    positionSec: positionSec ?? this.positionSec,
+    durationSec: durationSec ?? this.durationSec,
+    contribution: clearContribution ? null : (contribution ?? this.contribution),
   );
 }
 
@@ -69,10 +87,17 @@ class PlaybackSnapshot {
 abstract class RadioPlayer {
   PlaybackSnapshot get snapshot;
   Stream<PlaybackSnapshot> get states;
+  Stream<AudioContribution> get onDemandEnded;
 
   void setSelectedStation(RadioStation station);
   void updateStationLabel(String uuid, String? customName);
   Future<void> play(RadioStation station);
+  Future<void> playContribution(
+    AudioContribution contribution, {
+    double startAtSec = 0.0,
+  });
+  Future<void> seek(double seconds);
+  Future<void> seekRelative(double deltaSeconds);
   Future<void> pause();
   Future<void> resume();
   Future<void> stop();
@@ -98,6 +123,7 @@ class MpvRadioPlayer implements RadioPlayer {
   final String? mpvExecutable;
 
   final _controller = StreamController<PlaybackSnapshot>.broadcast();
+  final _eofController = StreamController<AudioContribution>.broadcast();
   PlaybackSnapshot _snapshot;
 
   Process? _process;
@@ -111,6 +137,8 @@ class MpvRadioPlayer implements RadioPlayer {
   bool _disposed = false;
   bool _wantPlaying = false;
   bool _hasIcyMetadata = false;
+  bool _onDemandFileLoaded = false;
+  double _pendingSeekSec = 0.0;
   int _generation = 0;
 
   @override
@@ -118,6 +146,9 @@ class MpvRadioPlayer implements RadioPlayer {
 
   @override
   Stream<PlaybackSnapshot> get states => _controller.stream;
+
+  @override
+  Stream<AudioContribution> get onDemandEnded => _eofController.stream;
 
   void _emit(PlaybackSnapshot next) {
     if (_disposed) return;
@@ -237,7 +268,7 @@ class MpvRadioPlayer implements RadioPlayer {
         '--demuxer-max-bytes=4MiB',
         '--demuxer-readahead-secs=5',
         '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1',
-        '--user-agent=MaprismaRadio/0.5.0',
+        '--user-agent=MaprismaRadio/0.6.0',
         '--volume=${_snapshot.volume.round()}',
         if (_snapshot.muted) '--mute=yes',
         '--input-ipc-server=$socketPath',
@@ -264,6 +295,7 @@ class MpvRadioPlayer implements RadioPlayer {
       proc.exitCode.then((_) {
         if (!identical(_process, proc)) return;
         _process = null;
+        _onDemandFileLoaded = false;
         final sock = _socket;
         _socket = null;
         sock?.destroy();
@@ -332,6 +364,8 @@ class MpvRadioPlayer implements RadioPlayer {
     _sendCommand(['observe_property', 4, 'core-idle']);
     _sendCommand(['observe_property', 5, 'audio-codec-name']);
     _sendCommand(['observe_property', 6, 'audio-bitrate']);
+    _sendCommand(['observe_property', 7, 'time-pos']);
+    _sendCommand(['observe_property', 8, 'duration']);
     return true;
   }
 
@@ -375,6 +409,14 @@ class MpvRadioPlayer implements RadioPlayer {
         _connectTimeoutTimer?.cancel();
         _reconnectAttempts = 0;
         if (_wantPlaying) {
+          if (_snapshot.isOnDemand) {
+            _onDemandFileLoaded = true;
+            if (_pendingSeekSec > 0.5) {
+              final target = _pendingSeekSec;
+              _pendingSeekSec = 0.0;
+              _sendCommand(['seek', target, 'absolute']);
+            }
+          }
           _emit(
             _snapshot.copyWith(
               status: PlaybackStatus.playing,
@@ -385,7 +427,33 @@ class MpvRadioPlayer implements RadioPlayer {
       case 'end-file':
         _connectTimeoutTimer?.cancel();
         final reason = decoded['reason'] as String? ?? '';
+        final wasLoaded = _onDemandFileLoaded;
+        if (_snapshot.isOnDemand && reason != 'redirect') {
+          _onDemandFileLoaded = false;
+        }
         if (!_wantPlaying || reason == 'stop' || reason == 'redirect') return;
+        if (reason == 'eof' && _snapshot.isOnDemand) {
+          // Ignore stale EOF from a replaced/unloaded track.
+          if (!wasLoaded) return;
+          _wantPlaying = false;
+          _reconnectAttempts = 0;
+          _pendingSeekSec = 0.0;
+          _generation++;
+          final ended = _snapshot.contribution;
+          _emit(
+            _snapshot.copyWith(
+              status: PlaybackStatus.stopped,
+              positionSec: _snapshot.durationSec > 0
+                  ? _snapshot.durationSec
+                  : _snapshot.positionSec,
+              clearError: true,
+            ),
+          );
+          if (ended != null && !_eofController.isClosed) {
+            _eofController.add(ended);
+          }
+          return;
+        }
         if (reason == 'error' || reason == 'eof') {
           _scheduleReconnect();
         }
@@ -410,6 +478,7 @@ class MpvRadioPlayer implements RadioPlayer {
     if (!_wantPlaying) return;
     switch (name) {
       case 'metadata':
+        if (_snapshot.isOnDemand) return;
         if (data is Map) {
           final title = _extractIcyTitle(data) ?? '';
           if (title.isNotEmpty) {
@@ -422,6 +491,7 @@ class MpvRadioPlayer implements RadioPlayer {
           }
         }
       case 'media-title':
+        if (_snapshot.isOnDemand) return;
         if (data is String) {
           final cleaned = data.trim();
           final stationUrl = _snapshot.station?.streamUrl ?? '';
@@ -461,6 +531,20 @@ class MpvRadioPlayer implements RadioPlayer {
         if (data is num && data > 0) {
           _emit(_snapshot.copyWith(liveBitrate: (data / 1000).round()));
         }
+      case 'time-pos':
+        if (_snapshot.isOnDemand && data is num && data.isFinite && data >= 0) {
+          final pos = data.toDouble();
+          if ((pos - _snapshot.positionSec).abs() >= 0.5) {
+            _emit(_snapshot.copyWith(positionSec: pos));
+          }
+        }
+      case 'duration':
+        if (_snapshot.isOnDemand && data is num && data.isFinite && data > 0) {
+          final dur = data.toDouble();
+          if ((dur - _snapshot.durationSec).abs() >= 0.5) {
+            _emit(_snapshot.copyWith(durationSec: dur));
+          }
+        }
     }
   }
 
@@ -498,6 +582,9 @@ class MpvRadioPlayer implements RadioPlayer {
     final delay = Duration(seconds: 1 << _reconnectAttempts);
     final gen = _generation;
     final station = _snapshot.station!;
+    if (_snapshot.isOnDemand && _snapshot.positionSec > 0.5) {
+      _pendingSeekSec = _snapshot.positionSec;
+    }
     _emit(
       _snapshot.copyWith(status: PlaybackStatus.buffering, clearError: true),
     );
@@ -523,6 +610,10 @@ class MpvRadioPlayer implements RadioPlayer {
           status: PlaybackStatus.error,
           station: station,
           streamTitle: '',
+          isOnDemand: false,
+          positionSec: 0.0,
+          durationSec: 0.0,
+          clearContribution: true,
           clearLiveCodec: true,
           clearLiveBitrate: true,
           errorMessage: 'Blocked unsafe stream URL',
@@ -536,6 +627,8 @@ class MpvRadioPlayer implements RadioPlayer {
     _reconnectAttempts = 0;
     _wantPlaying = true;
     _hasIcyMetadata = false;
+    _onDemandFileLoaded = false;
+    _pendingSeekSec = 0.0;
     final gen = ++_generation;
 
     _emit(
@@ -543,6 +636,10 @@ class MpvRadioPlayer implements RadioPlayer {
         status: PlaybackStatus.connecting,
         station: station,
         streamTitle: '',
+        isOnDemand: false,
+        positionSec: 0.0,
+        durationSec: 0.0,
+        clearContribution: true,
         clearError: true,
         clearLiveCodec: true,
         clearLiveBitrate: true,
@@ -552,12 +649,96 @@ class MpvRadioPlayer implements RadioPlayer {
     await _loadStation(station, gen);
   }
 
+  @override
+  Future<void> playContribution(
+    AudioContribution contribution, {
+    double startAtSec = 0.0,
+  }) async {
+    if (_disposed) return;
+    final station = contribution.toStation();
+    if (!isSafeStreamUrl(contribution.audioUrl)) {
+      _reconnectTimer?.cancel();
+      _connectTimeoutTimer?.cancel();
+      _reconnectAttempts = 0;
+      _wantPlaying = false;
+      _hasIcyMetadata = false;
+      _onDemandFileLoaded = false;
+      _pendingSeekSec = 0.0;
+      _generation++;
+      _sendCommand(['stop']);
+      _emit(
+        _snapshot.copyWith(
+          status: PlaybackStatus.error,
+          station: station,
+          streamTitle: contribution.title,
+          isOnDemand: true,
+          positionSec: 0.0,
+          durationSec: contribution.durationSec.toDouble(),
+          contribution: contribution,
+          clearLiveCodec: true,
+          clearLiveBitrate: true,
+          errorMessage: 'Blocked unsafe stream URL',
+        ),
+      );
+      return;
+    }
+
+    _reconnectTimer?.cancel();
+    _connectTimeoutTimer?.cancel();
+    _reconnectAttempts = 0;
+    _wantPlaying = true;
+    _hasIcyMetadata = false;
+    _onDemandFileLoaded = false;
+    final safeStart = startAtSec > 0 ? startAtSec : 0.0;
+    _pendingSeekSec = safeStart;
+    final gen = ++_generation;
+
+    _emit(
+      _snapshot.copyWith(
+        status: PlaybackStatus.connecting,
+        station: station,
+        streamTitle: contribution.title,
+        isOnDemand: true,
+        positionSec: safeStart,
+        durationSec: contribution.durationSec.toDouble(),
+        contribution: contribution,
+        clearError: true,
+        clearLiveCodec: true,
+        clearLiveBitrate: true,
+      ),
+    );
+
+    await _loadStation(station, gen);
+  }
+
+  @override
+  Future<void> seek(double seconds) async {
+    if (_disposed || !_snapshot.isOnDemand) return;
+    final maxDur = _snapshot.durationSec;
+    final target = maxDur > 0
+        ? seconds.clamp(0.0, maxDur)
+        : (seconds < 0 ? 0.0 : seconds);
+    if (_onDemandFileLoaded) {
+      _sendCommand(['seek', target, 'absolute']);
+    } else {
+      _pendingSeekSec = target;
+    }
+    _emit(_snapshot.copyWith(positionSec: target));
+  }
+
+  @override
+  Future<void> seekRelative(double deltaSeconds) async {
+    if (_disposed || !_snapshot.isOnDemand) return;
+    await seek(_snapshot.positionSec + deltaSeconds);
+  }
+
   Future<void> _loadStation(RadioStation station, int gen) async {
     final ready = await _ensureStarted();
     if (!ready || _disposed || _generation != gen || !_wantPlaying) return;
 
     _sendCommand(['set_property', 'volume', _snapshot.volume]);
     _sendCommand(['set_property', 'mute', _snapshot.muted]);
+    _sendCommand(['set_property', 'pause', false]);
     _sendCommand(['loadfile', station.streamUrl, 'replace']);
 
     _connectTimeoutTimer?.cancel();
@@ -571,8 +752,8 @@ class MpvRadioPlayer implements RadioPlayer {
     });
   }
 
-  /// Pauses live radio cleanly by stopping the stream while keeping the station ready
-  /// so [resume] rejoins the live edge immediately.
+  /// Pauses live radio cleanly by stopping the stream (so [resume] rejoins the live edge),
+  /// or pauses mpv in place for on-demand audio so playback position is preserved.
   @override
   Future<void> pause() async {
     if (_disposed || !_snapshot.isActive) return;
@@ -582,13 +763,36 @@ class MpvRadioPlayer implements RadioPlayer {
     _connectTimeoutTimer?.cancel();
     _reconnectAttempts = 0;
     _hasIcyMetadata = false;
-    _sendCommand(['stop']);
+    if (_snapshot.isOnDemand && _onDemandFileLoaded) {
+      _sendCommand(['set_property', 'pause', true]);
+    } else {
+      _onDemandFileLoaded = false;
+      _sendCommand(['stop']);
+    }
     _emit(_snapshot.copyWith(status: PlaybackStatus.paused, clearError: true));
   }
 
   @override
   Future<void> resume() async {
     if (_disposed) return;
+    if (_snapshot.isOnDemand && _snapshot.contribution != null) {
+      if (_snapshot.isPaused &&
+          _onDemandFileLoaded &&
+          _process != null &&
+          _socket != null) {
+        _wantPlaying = true;
+        _sendCommand(['set_property', 'pause', false]);
+        _emit(
+          _snapshot.copyWith(status: PlaybackStatus.playing, clearError: true),
+        );
+        return;
+      }
+      await playContribution(
+        _snapshot.contribution!,
+        startAtSec: _snapshot.positionSec,
+      );
+      return;
+    }
     final st = _snapshot.station;
     if (st == null) return;
     await play(st);
@@ -599,15 +803,21 @@ class MpvRadioPlayer implements RadioPlayer {
     if (_disposed) return;
     _generation++;
     _wantPlaying = false;
+    _onDemandFileLoaded = false;
+    _pendingSeekSec = 0.0;
     _reconnectTimer?.cancel();
     _connectTimeoutTimer?.cancel();
     _reconnectAttempts = 0;
     _hasIcyMetadata = false;
     _sendCommand(['stop']);
+    _sendCommand(['set_property', 'pause', false]);
     _emit(
       _snapshot.copyWith(
         status: PlaybackStatus.stopped,
-        streamTitle: '',
+        streamTitle: _snapshot.isOnDemand
+            ? (_snapshot.contribution?.title ?? '')
+            : '',
+        positionSec: 0.0,
         clearError: true,
         clearLiveCodec: true,
         clearLiveBitrate: true,
@@ -678,6 +888,7 @@ class MpvRadioPlayer implements RadioPlayer {
     _reconnectTimer?.cancel();
     _connectTimeoutTimer?.cancel();
     await _teardownProcess();
+    await _eofController.close();
     await _controller.close();
   }
 }
@@ -688,8 +899,11 @@ class FakeRadioPlayer implements RadioPlayer {
     : _snapshot = PlaybackSnapshot(volume: initialVolume);
 
   final _controller = StreamController<PlaybackSnapshot>.broadcast();
+  final _eofController = StreamController<AudioContribution>.broadcast();
   PlaybackSnapshot _snapshot;
   final List<RadioStation> playedStations = [];
+  final List<AudioContribution> playedContributions = [];
+  final List<double> seekPositions = [];
 
   @override
   PlaybackSnapshot get snapshot => _snapshot;
@@ -697,9 +911,27 @@ class FakeRadioPlayer implements RadioPlayer {
   @override
   Stream<PlaybackSnapshot> get states => _controller.stream;
 
+  @override
+  Stream<AudioContribution> get onDemandEnded => _eofController.stream;
+
   void emitForTest(PlaybackSnapshot next) {
     _snapshot = next;
     if (!_controller.isClosed) _controller.add(next);
+  }
+
+  void emitOnDemandEofForTest() {
+    final ended = _snapshot.contribution;
+    if (!_snapshot.isOnDemand || ended == null) return;
+    emitForTest(
+      _snapshot.copyWith(
+        status: PlaybackStatus.stopped,
+        positionSec: _snapshot.durationSec > 0
+            ? _snapshot.durationSec
+            : _snapshot.positionSec,
+        clearError: true,
+      ),
+    );
+    if (!_eofController.isClosed) _eofController.add(ended);
   }
 
   @override
@@ -731,9 +963,50 @@ class FakeRadioPlayer implements RadioPlayer {
         status: PlaybackStatus.playing,
         station: station,
         streamTitle: 'Live Broadcast · ${station.displayName}',
+        isOnDemand: false,
+        positionSec: 0.0,
+        durationSec: 0.0,
+        clearContribution: true,
         clearError: true,
       ),
     );
+  }
+
+  @override
+  Future<void> playContribution(
+    AudioContribution contribution, {
+    double startAtSec = 0.0,
+  }) async {
+    playedContributions.add(contribution);
+    emitForTest(
+      _snapshot.copyWith(
+        status: PlaybackStatus.playing,
+        station: contribution.toStation(),
+        streamTitle: contribution.title,
+        isOnDemand: true,
+        positionSec: startAtSec > 0 ? startAtSec : 0.0,
+        durationSec: contribution.durationSec.toDouble(),
+        contribution: contribution,
+        clearError: true,
+      ),
+    );
+  }
+
+  @override
+  Future<void> seek(double seconds) async {
+    if (!_snapshot.isOnDemand) return;
+    final maxDur = _snapshot.durationSec;
+    final target = maxDur > 0
+        ? seconds.clamp(0.0, maxDur)
+        : (seconds < 0 ? 0.0 : seconds);
+    seekPositions.add(target);
+    emitForTest(_snapshot.copyWith(positionSec: target));
+  }
+
+  @override
+  Future<void> seekRelative(double deltaSeconds) async {
+    if (!_snapshot.isOnDemand) return;
+    await seek(_snapshot.positionSec + deltaSeconds);
   }
 
   @override
@@ -746,6 +1019,16 @@ class FakeRadioPlayer implements RadioPlayer {
 
   @override
   Future<void> resume() async {
+    if (_snapshot.isOnDemand && _snapshot.contribution != null) {
+      if (_snapshot.isPaused) {
+        emitForTest(
+          _snapshot.copyWith(status: PlaybackStatus.playing, clearError: true),
+        );
+      } else {
+        await playContribution(_snapshot.contribution!);
+      }
+      return;
+    }
     final st = _snapshot.station;
     if (st != null) await play(st);
   }
@@ -755,7 +1038,10 @@ class FakeRadioPlayer implements RadioPlayer {
     emitForTest(
       _snapshot.copyWith(
         status: PlaybackStatus.stopped,
-        streamTitle: '',
+        streamTitle: _snapshot.isOnDemand
+            ? (_snapshot.contribution?.title ?? '')
+            : '',
+        positionSec: 0.0,
         clearError: true,
       ),
     );
@@ -773,6 +1059,7 @@ class FakeRadioPlayer implements RadioPlayer {
 
   @override
   Future<void> dispose() async {
+    await _eofController.close();
     await _controller.close();
   }
 }

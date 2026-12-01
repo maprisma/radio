@@ -18,9 +18,15 @@ class RadioServices {
     HistoryStore? history,
     SongLogStore? songLog,
     MapTileCache? tileCache,
+    TopicSearchAggregator? topicSearch,
+    TopicQueueStore? topicQueue,
     this.autoLoadCatalog = true,
   }) : history = history ?? HistoryStore(paths.historyFile),
        songLog = songLog ?? SongLogStore(paths.songsFile),
+       topicSearch =
+           topicSearch ??
+           TopicSearchAggregator(cacheFilePath: paths.topicCacheFile),
+       topicQueue = topicQueue ?? TopicQueueStore(paths.topicQueueFile),
        tileCache =
            tileCache ??
            MapTileCache(
@@ -38,6 +44,8 @@ class RadioServices {
   final RadioBrowserClient client;
   final RadioPlayer player;
   final MapTileCache tileCache;
+  final TopicSearchAggregator topicSearch;
+  final TopicQueueStore topicQueue;
   final Future<Map<String, dynamic>> Function() readLook;
   final bool autoLoadCatalog;
 

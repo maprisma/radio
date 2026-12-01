@@ -14,6 +14,7 @@ import 'radio_model.dart';
 import 'settings_page.dart';
 import 'station_drawer.dart';
 import 'theme.dart';
+import 'topic_search_view.dart';
 
 /// Main Maprisma Radio workspace: responsive top search & category filter bar,
 /// resizable Favorites rail, center interactive 3D Earth globe, resizable station drawer,
@@ -39,6 +40,7 @@ class RadioHome extends StatefulWidget {
 class RadioHomeState extends State<RadioHome> {
   final _globeKey = GlobalKey(debugLabel: 'earth-globe');
   final _osmKey = GlobalKey(debugLabel: 'osm-map');
+  final _favPanelKey = GlobalKey(debugLabel: 'favorites-panel');
   final _globeController = EarthGlobeController();
   final _osmController = OsmMapController();
   final _searchController = TextEditingController();
@@ -73,7 +75,7 @@ class RadioHomeState extends State<RadioHome> {
     if (savedView != null && savedView != widget.model.activeViewId) {
       final view = viewTabFromId(savedView);
       widget.model.setActiveView(view.id);
-      if (!view.isGlobe) {
+      if (!view.isGlobe && !view.isTopics) {
         _osmController.jumpTo(view.centerLat, view.centerLon, view.osmZoom);
       }
     }
@@ -152,12 +154,13 @@ class RadioHomeState extends State<RadioHome> {
 
   void _selectView(String viewId, {bool animate = true}) {
     final view = viewTabFromId(viewId);
-    final wasGlobe = widget.model.activeView.isGlobe;
+    final wasNonOsm =
+        widget.model.activeView.isGlobe || widget.model.activeView.isTopics;
     widget.model.setActiveView(view.id);
     widget.onSetting('last_view', view.id);
-    if (!view.isGlobe) {
+    if (!view.isGlobe && !view.isTopics) {
       final skin = _activeSkin(Theme.of(context).brightness);
-      if (animate && !wasGlobe) {
+      if (animate && !wasNonOsm) {
         _osmController.flyTo(
           view.centerLat,
           view.centerLon,
@@ -182,7 +185,7 @@ class RadioHomeState extends State<RadioHome> {
     final keys = HardwareKeyboard.instance;
     final logical = event.logicalKey;
 
-    // Ctrl+F focuses search bar; Ctrl+1..8 switch Atlas 3D, World, and Continent tabs.
+    // Ctrl+F focuses search bar; Ctrl+1..9 switch Atlas 3D, World, Continent, and Topics tabs.
     if (keys.isControlPressed && !keys.isAltPressed && !keys.isMetaPressed) {
       if (logical == LogicalKeyboardKey.keyF) {
         _searchFocus.requestFocus();
@@ -197,6 +200,7 @@ class RadioHomeState extends State<RadioHome> {
         LogicalKeyboardKey.digit6,
         LogicalKeyboardKey.digit7,
         LogicalKeyboardKey.digit8,
+        LogicalKeyboardKey.digit9,
       ];
       final idx = tabDigits.indexOf(logical);
       if (idx >= 0 && idx < radioViewTabs.length) {
@@ -222,8 +226,9 @@ class RadioHomeState extends State<RadioHome> {
     }
     if (_isTextInputFocused()) return false;
 
-    final isGlobe = widget.model.activeView.isGlobe;
     final activeView = widget.model.activeView;
+    final isGlobe = activeView.isGlobe;
+    final isTopics = activeView.isTopics;
     final skin = _activeSkin(Theme.of(context).brightness);
     final maxOsmZ = skin.maxZoom.toDouble();
 
@@ -266,14 +271,16 @@ class RadioHomeState extends State<RadioHome> {
     }
     if (logical == LogicalKeyboardKey.keyB &&
         !keys.isShiftPressed &&
-        !isGlobe) {
+        !isGlobe &&
+        !isTopics) {
       final showBorders = widget.settings['show_borders'] != false;
       widget.onSetting('show_borders', !showBorders);
       return true;
     }
-    if (logical == LogicalKeyboardKey.digit0 ||
-        logical == LogicalKeyboardKey.numpad0 ||
-        logical == LogicalKeyboardKey.home) {
+    if (!isTopics &&
+        (logical == LogicalKeyboardKey.digit0 ||
+            logical == LogicalKeyboardKey.numpad0 ||
+            logical == LogicalKeyboardKey.home)) {
       _resetView(isGlobe: isGlobe, activeView: activeView, maxOsmZ: maxOsmZ);
       return true;
     }
@@ -289,15 +296,16 @@ class RadioHomeState extends State<RadioHome> {
     }
     if (logical == LogicalKeyboardKey.keyF && !keys.isShiftPressed) {
       final active = widget.model.playback.station;
-      if (active != null) {
+      if (active != null && !widget.model.playback.isOnDemand) {
         _toggleFavoriteWithUndo(active);
         return true;
       }
     }
-    if (event.character == '+' ||
-        logical == LogicalKeyboardKey.equal ||
-        logical == LogicalKeyboardKey.add ||
-        logical == LogicalKeyboardKey.numpadAdd) {
+    if (!isTopics &&
+        (event.character == '+' ||
+            logical == LogicalKeyboardKey.equal ||
+            logical == LogicalKeyboardKey.add ||
+            logical == LogicalKeyboardKey.numpadAdd)) {
       if (isGlobe) {
         _globeController.zoomBy(1.25);
       } else {
@@ -305,9 +313,10 @@ class RadioHomeState extends State<RadioHome> {
       }
       return true;
     }
-    if (event.character == '-' ||
-        logical == LogicalKeyboardKey.minus ||
-        logical == LogicalKeyboardKey.numpadSubtract) {
+    if (!isTopics &&
+        (event.character == '-' ||
+            logical == LogicalKeyboardKey.minus ||
+            logical == LogicalKeyboardKey.numpadSubtract)) {
       if (isGlobe) {
         _globeController.zoomBy(1 / 1.25);
       } else {
@@ -316,6 +325,13 @@ class RadioHomeState extends State<RadioHome> {
       return true;
     }
     if (logical == LogicalKeyboardKey.arrowLeft) {
+      if (isTopics) {
+        if (widget.model.playback.isOnDemand) {
+          unawaited(widget.model.seekRelative(-15.0));
+          return true;
+        }
+        return false;
+      }
       if (isGlobe) {
         _globeController.nudge(0, -14);
       } else {
@@ -324,6 +340,13 @@ class RadioHomeState extends State<RadioHome> {
       return true;
     }
     if (logical == LogicalKeyboardKey.arrowRight) {
+      if (isTopics) {
+        if (widget.model.playback.isOnDemand) {
+          unawaited(widget.model.seekRelative(15.0));
+          return true;
+        }
+        return false;
+      }
       if (isGlobe) {
         _globeController.nudge(0, 14);
       } else {
@@ -331,7 +354,7 @@ class RadioHomeState extends State<RadioHome> {
       }
       return true;
     }
-    if (logical == LogicalKeyboardKey.arrowUp) {
+    if (!isTopics && logical == LogicalKeyboardKey.arrowUp) {
       if (isGlobe) {
         _globeController.nudge(12, 0);
       } else {
@@ -339,7 +362,7 @@ class RadioHomeState extends State<RadioHome> {
       }
       return true;
     }
-    if (logical == LogicalKeyboardKey.arrowDown) {
+    if (!isTopics && logical == LogicalKeyboardKey.arrowDown) {
       if (isGlobe) {
         _globeController.nudge(-12, 0);
       } else {
@@ -462,7 +485,8 @@ class RadioHomeState extends State<RadioHome> {
       ('X', tr('Scan mode (12s preview)')),
       ('T', tr('Sleep timer')),
       ('1–9', tr('Play favorite slot')),
-      ('Ctrl+1–8', tr('Switch map tab')),
+      ('Ctrl+1–9', tr('Switch map tab')),
+      ('Ctrl+9', tr('Topic Search')),
       ('/  ·  Ctrl+F', tr('Search stations')),
       ('B', tr('Toggle borders')),
       ('0  ·  Home', tr('Reset view')),
@@ -530,7 +554,12 @@ class RadioHomeState extends State<RadioHome> {
 
   void _flyToStation(RadioStation station, {double globeMinZoom = 1.9}) {
     if (!station.hasValidGeo) return;
-    final view = widget.model.activeView;
+    var view = widget.model.activeView;
+    if (view.isTopics) {
+      widget.model.setActiveView('atlas');
+      widget.onSetting('last_view', 'atlas');
+      view = widget.model.activeView;
+    }
     if (view.isGlobe) {
       _globeController.flyTo(
         station.lat!,
@@ -564,7 +593,9 @@ class RadioHomeState extends State<RadioHome> {
 
   void _playAndFly(RadioStation station) {
     unawaited(widget.model.playStation(station));
-    _flyToStation(station, globeMinZoom: 1.9);
+    if (!widget.model.activeView.isTopics) {
+      _flyToStation(station, globeMinZoom: 1.9);
+    }
   }
 
   void _flyOnly(RadioStation station) {
@@ -576,6 +607,20 @@ class RadioHomeState extends State<RadioHome> {
     if (!isSafeStreamUrl(url)) return;
     try {
       await Process.start('xdg-open', [url], mode: ProcessStartMode.detached);
+    } on Object {
+      // Ignore if xdg-open is unavailable in headless/minimal environments.
+    }
+  }
+
+  Future<void> _openHttpsUrl(String url) async {
+    final trimmed = url.trim();
+    if (!isSafeHttpsUrl(trimmed)) return;
+    try {
+      await Process.start(
+        'xdg-open',
+        [trimmed],
+        mode: ProcessStartMode.detached,
+      );
     } on Object {
       // Ignore if xdg-open is unavailable in headless/minimal environments.
     }
@@ -1074,6 +1119,7 @@ class RadioHomeState extends State<RadioHome> {
     final skin = _activeSkin(theme.brightness);
     final activeView = widget.model.activeView;
     final isGlobe = activeView.isGlobe;
+    final isTopics = activeView.isTopics;
     final geoCount = widget.model.filteredStations
         .where((s) => s.hasValidGeo)
         .length;
@@ -1105,89 +1151,101 @@ class RadioHomeState extends State<RadioHome> {
                   narrowStage: narrowStage,
                 ),
                 SizedBox(height: shortWindow ? 5 : 7),
-                // Atlas 3D + World + 6 Continent tabs
+                // Atlas 3D + World + 6 Continent tabs + Topics
                 SizedBox(
+                  width: double.infinity,
                   height: 34,
-                  child: ListView.separated(
+                  child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
-                    itemCount: radioViewTabs.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 6),
-                    itemBuilder: (ctx, i) {
-                      final view = radioViewTabs[i];
-                      final selected = activeView.id == view.id;
-                      final icon = view.isGlobe
-                          ? Icons.public_rounded
-                          : (view.id == 'world'
-                                ? Icons.map_rounded
-                                : Icons.place_outlined);
-                      return Tooltip(
-                        message:
-                            '${tr(view.labelKey)} (Ctrl+${view.shortcutIndex})',
-                        child: ChoiceChip(
-                          key: ValueKey('view-${view.id}'),
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < radioViewTabs.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 6),
+                          Builder(
+                            builder: (ctx) {
+                              final view = radioViewTabs[i];
+                              final selected = activeView.id == view.id;
+                              final icon = view.isGlobe
+                                  ? Icons.public_rounded
+                                  : (view.isTopics
+                                        ? Icons.podcasts_rounded
+                                        : (view.id == 'world'
+                                              ? Icons.map_rounded
+                                              : Icons.place_outlined));
+                              return Tooltip(
+                                message:
+                                    '${tr(view.labelKey)} (Ctrl+${view.shortcutIndex})',
+                                child: ChoiceChip(
+                                  key: ValueKey('view-${view.id}'),
+                                  selected: selected,
+                                  showCheckmark: false,
+                                  avatar: Icon(
+                                    icon,
+                                    size: 15,
+                                    color: selected
+                                        ? scheme.onPrimary
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                                  label: Text(
+                                    tr(view.labelKey),
+                                    style: TextStyle(
+                                      color: selected
+                                          ? scheme.onPrimary
+                                          : scheme.onSurface,
+                                      fontWeight: selected
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                    ),
+                                  ),
+                                  backgroundColor: scheme.surfaceContainerLow,
+                                  selectedColor: scheme.primary,
+                                  side: BorderSide(
+                                    color: selected
+                                        ? scheme.primary
+                                        : scheme.outlineVariant,
+                                  ),
+                                  visualDensity: VisualDensity.compact,
+                                  onSelected: (_) => _selectView(view.id),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                if (!isTopics) ...[
+                  SizedBox(height: shortWindow ? 5 : 6),
+                  SizedBox(
+                    height: 34,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: RadioCategory.values.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 6),
+                      itemBuilder: (ctx, i) {
+                        final cat = RadioCategory.values[i];
+                        final selected = widget.model.filter.category == cat;
+                        return FilterChip(
+                          key: ValueKey('cat-${cat.id}'),
                           selected: selected,
-                          showCheckmark: false,
                           avatar: Icon(
-                            icon,
-                            size: 15,
-                            color: selected
-                                ? scheme.onPrimary
-                                : scheme.onSurfaceVariant,
-                          ),
-                          label: Text(
-                            tr(view.labelKey),
-                            style: TextStyle(
-                              color: selected
-                                  ? scheme.onPrimary
-                                  : scheme.onSurface,
-                              fontWeight: selected
-                                  ? FontWeight.w600
-                                  : FontWeight.w500,
-                            ),
-                          ),
-                          backgroundColor: scheme.surfaceContainerLow,
-                          selectedColor: scheme.primary,
-                          side: BorderSide(
+                            _categoryIcon(cat),
+                            size: 16,
                             color: selected
                                 ? scheme.primary
-                                : scheme.outlineVariant,
+                                : scheme.onSurfaceVariant,
                           ),
+                          label: Text(tr(cat.labelKey)),
+                          backgroundColor: scheme.surfaceContainerLow,
+                          selectedColor: scheme.primary.withValues(alpha: 0.16),
                           visualDensity: VisualDensity.compact,
-                          onSelected: (_) => _selectView(view.id),
-                        ),
-                      );
-                    },
+                          onSelected: (_) => widget.model.setCategory(cat),
+                        );
+                      },
+                    ),
                   ),
-                ),
-                SizedBox(height: shortWindow ? 5 : 6),
-                SizedBox(
-                  height: 34,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: RadioCategory.values.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 6),
-                    itemBuilder: (ctx, i) {
-                      final cat = RadioCategory.values[i];
-                      final selected = widget.model.filter.category == cat;
-                      return FilterChip(
-                        key: ValueKey('cat-${cat.id}'),
-                        selected: selected,
-                        avatar: Icon(
-                          _categoryIcon(cat),
-                          size: 16,
-                          color: selected
-                              ? scheme.primary
-                              : scheme.onSurfaceVariant,
-                        ),
-                        label: Text(tr(cat.labelKey)),
-                        backgroundColor: scheme.surfaceContainerLow,
-                        selectedColor: scheme.primary.withValues(alpha: 0.16),
-                        visualDensity: VisualDensity.compact,
-                        onSelected: (_) => widget.model.setCategory(cat),
-                      );
-                    },
-                  ),
-                ),
+                ],
                 SizedBox(height: shortWindow ? 6 : 10),
                 Expanded(
                   child: LayoutBuilder(
@@ -1494,7 +1552,18 @@ class RadioHomeState extends State<RadioHome> {
                         ),
                       );
 
+                      final Widget mainStage = isTopics
+                          ? TopicSearchView(
+                              model: widget.model,
+                              onPlayContribution: (c) => unawaited(
+                                widget.model.playContribution(c),
+                              ),
+                              onOpenUrl: (u) => unawaited(_openHttpsUrl(u)),
+                            )
+                          : globeStage;
+
                       final favPanel = FavoritesPanel(
+                        key: _favPanelKey,
                         model: widget.model,
                         width: favW,
                         onPlayAndFly: _playAndFly,
@@ -1512,6 +1581,8 @@ class RadioHomeState extends State<RadioHome> {
                         onExportM3u: _exportFavoritesM3u,
                         onExportJson: _exportFavoritesJson,
                         onSyncEarthRadioMap: _syncEarthRadioMap,
+                        onPlayContribution: (c) =>
+                            unawaited(widget.model.playContribution(c)),
                         onClose: () {
                           setState(() => _favoritesOpen = false);
                           widget.onSetting('favorites_open', false);
@@ -1539,7 +1610,7 @@ class RadioHomeState extends State<RadioHome> {
                       if (narrowStage) {
                         return Stack(
                           children: [
-                            globeStage,
+                            mainStage,
                             if (_favoritesOpen)
                               Positioned(
                                 left: 0,
@@ -1575,7 +1646,7 @@ class RadioHomeState extends State<RadioHome> {
                               ),
                             ),
                           ],
-                          Expanded(child: globeStage),
+                          Expanded(child: mainStage),
                           if (_drawerOpen) ...[
                             _PanelResizeHandle(
                               onDrag: (dx) => setState(() {

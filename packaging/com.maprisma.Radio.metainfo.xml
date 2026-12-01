@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.6.0" date="2026-12-01">
+      <description>
+        <p>Modular Topic Search &amp; On-Demand Listening: search radio reports, features, and episodes across ARD Audiothek, Deutschlandfunk (Dlf / Dlf Kultur / Dlf Nova), ORF, SRF, BBC, NPR, Radio France, CBC, and international podcasts in the new Topics tab (Ctrl+9); filter by language, broadcaster, and relevance/newest; save episodes to the persistent Queue tab with automatic sequential playback on EOF; and scrub on-demand audio cleanly with a dedicated seek bar, ±15s skip controls, and ON DEMAND badge.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-01">
       <description>
         <p>Major feature release: native Linux MPRIS2 D-Bus media integration (hardware media keys, lock screen, playerctl), Sleep Timer with gentle 10-second fade-out, Songs I Heard discovery log with MusicBrainz/YouTube Music/Spotify lookup and CSV export, live Day/Night solar terminator on the 3D Earth globe, Custom Stream URL dialog, M3U/PLS/JSON playlist import/export, one-click Favorites sync with Earth Radio Map, Station Sorting (Popular, Bitrate, A-Z, Nearest), HD/GPS quality filters, Car-Radio Scan Mode (12s auto-preview), live mini equalizer in the Now Playing bar, and Favorites Mood Collections/Groups.</p>

@@ -7,8 +7,45 @@ import 'package:maprisma_radio/earth_globe.dart';
 import 'package:maprisma_radio/osm_map.dart';
 import 'package:maprisma_radio/services.dart';
 import 'package:maprisma_radio/settings_store.dart';
+import 'package:maprisma_radio/topic_search_view.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:path/path.dart' as p;
+
+class _StubTopicProvider implements TopicSearchProvider {
+  _StubTopicProvider({
+    required this.providerId,
+    required this.label,
+    required this.supportedLanguages,
+    required this.supportedBroadcasters,
+    required this.items,
+    this.error,
+  });
+
+  @override
+  final String providerId;
+  @override
+  final String label;
+  @override
+  final Set<String> supportedLanguages;
+  @override
+  final Set<String> supportedBroadcasters;
+  final List<AudioContribution> items;
+  final TopicSearchException? error;
+
+  @override
+  Future<List<AudioContribution>> search(TopicSearchQuery query) async {
+    if (error != null) throw error!;
+    final q = query.normalizedQuery;
+    return [
+      for (final item in items)
+        if (q.isEmpty ||
+            normalizeSearchText(
+              '${item.title} ${item.showTitle} ${item.summary} ${item.broadcaster}',
+            ).contains(q))
+          item,
+    ];
+  }
+}
 
 void main() {
   late Directory tmp;
@@ -525,6 +562,267 @@ void main() {
         fakePlayer.playedStations.last.streamUrl,
         'https://stream.example.com/jazz.mp3',
       );
+    },
+  );
+
+  testWidgets(
+    'Topics tab searches contributions, applies language/broadcaster/sort filters, and handles error banners',
+    (tester) async {
+      const ardClip = AudioContribution(
+        id: 'ard-klima-1',
+        title: 'Klima Wandel in Deutschland',
+        broadcaster: 'WDR 5',
+        showTitle: 'Quarks',
+        summary: 'Hintergrundbericht zur Klimakrise.',
+        publishedAt: '2026-11-25T10:00:00Z',
+        durationSec: 1200,
+        language: 'de',
+        audioUrl: 'https://cdn.example.com/ard-klima.mp3',
+        webUrl: 'https://www.ardsounds.de/episode/1',
+        providerId: 'ard_audiothek',
+      );
+      const bbcClip = AudioContribution(
+        id: 'bbc-klima-2',
+        title: 'Klima & Global Science Report',
+        broadcaster: 'BBC',
+        showTitle: 'Global News',
+        summary: 'International climate policy analysis.',
+        publishedAt: '2026-12-01T08:00:00Z',
+        durationSec: 1800,
+        language: 'en',
+        audioUrl: 'https://cdn.example.com/bbc-klima.mp3',
+        webUrl: 'http://insecure.example.com/blocked',
+        providerId: 'public_radio_rss',
+      );
+
+      final topicPaths = RadioPaths(
+        configDir: p.join(tmp.path, 'tconfig'),
+        cacheDir: p.join(tmp.path, 'tcache'),
+        runtimeDir: p.join(tmp.path, 'trun'),
+      );
+      services = RadioServices(
+        paths: topicPaths,
+        settings: SettingsStore(topicPaths.settingsFile),
+        favorites: FavoritesStore(topicPaths.favoritesFile),
+        lastStation: LastStationStore(topicPaths.lastStationFile),
+        playbackPublisher: PlaybackStatePublisher(topicPaths.playbackStateFile),
+        client: RadioBrowserClient(cacheFilePath: topicPaths.stationsCacheFile),
+        player: fakePlayer,
+        topicSearch: TopicSearchAggregator(
+          cacheFilePath: topicPaths.topicCacheFile,
+          providers: [
+            _StubTopicProvider(
+              providerId: 'ard_audiothek',
+              label: 'ARD Audiothek',
+              supportedLanguages: const {'de'},
+              supportedBroadcasters: const {'ARD', 'Dlf'},
+              items: const [ardClip],
+            ),
+            _StubTopicProvider(
+              providerId: 'public_radio_rss',
+              label: 'Public Radio RSS',
+              supportedLanguages: const {'de', 'en', 'fr'},
+              supportedBroadcasters: const {'BBC', 'Dlf'},
+              items: const [bbcClip],
+            ),
+            _StubTopicProvider(
+              providerId: 'geo_fail',
+              label: 'Geo Source',
+              supportedLanguages: const {'de', 'en'},
+              supportedBroadcasters: const {'ARD', 'BBC'},
+              items: const [],
+              error: const TopicSearchException(
+                TopicErrorKind.geoBlocked,
+                'Geo-blocked (HTTP 451)',
+                statusCode: 451,
+              ),
+            ),
+          ],
+        ),
+        readLook: () async => const {},
+        autoLoadCatalog: false,
+      );
+
+      await pumpRadioApp(tester, size: const Size(1280, 800));
+
+      // Switch to Topics tab
+      final topicsTab = find.byKey(const ValueKey('view-topics'));
+      await tester.ensureVisible(topicsTab);
+      await tester.tap(topicsTab);
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.byType(TopicSearchView), findsOneWidget);
+      expect(find.byType(EarthGlobe), findsNothing);
+      expect(find.byKey(const ValueKey('cat-jazz')), findsNothing);
+
+      // Tap quick suggestion 'Klima'
+      await tester.tap(find.byKey(const ValueKey('topic-suggestion-Klima')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Klima Wandel in Deutschland'), findsOneWidget);
+      expect(find.text('Klima & Global Science Report'), findsOneWidget);
+      // HTTPS webUrl gets Open website button; HTTP webUrl does not
+      expect(find.byKey(const ValueKey('topic-web-ard-klima-1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('topic-web-bbc-klima-2')), findsNothing);
+
+      // Geo-block error banner shown and dismissible
+      expect(find.byKey(const ValueKey('topic-error-banner')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('topic-dismiss-errors')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byKey(const ValueKey('topic-error-banner')), findsNothing);
+
+      // Language filter DE -> only German result shown
+      await tester.tap(find.byKey(const ValueKey('topic-lang-de')));
+      await tester.pumpAndSettle();
+      expect(find.text('Klima Wandel in Deutschland'), findsOneWidget);
+      expect(find.text('Klima & Global Science Report'), findsNothing);
+
+      // Reset language to All, filter Broadcaster BBC -> only BBC result shown
+      await tester.tap(find.byKey(const ValueKey('topic-lang-all')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('topic-bc-BBC')));
+      await tester.pumpAndSettle();
+      expect(find.text('Klima & Global Science Report'), findsOneWidget);
+      expect(find.text('Klima Wandel in Deutschland'), findsNothing);
+
+      // Sort by Newest works cleanly
+      await tester.tap(find.byKey(const ValueKey('topic-bc-all')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('topic-sort-newest')));
+      await tester.pumpAndSettle();
+      expect(find.text('Klima & Global Science Report'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Queue tab manages saved topic episodes, auto-advances on EOF, and NowPlayingBar shows On-Demand Seek Bar',
+    (tester) async {
+      const ep1 = AudioContribution(
+        id: 'ep-1',
+        title: 'KI und Gesellschaft',
+        broadcaster: 'Dlf',
+        showTitle: 'Der Tag',
+        summary: 'Erster Beitrag.',
+        publishedAt: '2026-12-01T10:00:00Z',
+        durationSec: 300,
+        language: 'de',
+        audioUrl: 'https://cdn.example.com/ep1.mp3',
+        providerId: 'public_radio_rss',
+      );
+      const ep2 = AudioContribution(
+        id: 'ep-2',
+        title: 'KI in der Medizin',
+        broadcaster: 'ORF',
+        showTitle: 'Ö1 Journale',
+        summary: 'Zweiter Beitrag.',
+        publishedAt: '2026-11-30T10:00:00Z',
+        durationSec: 420,
+        language: 'de',
+        audioUrl: 'https://cdn.example.com/ep2.mp3',
+        providerId: 'public_radio_rss',
+      );
+
+      final topicPaths = RadioPaths(
+        configDir: p.join(tmp.path, 'qconfig'),
+        cacheDir: p.join(tmp.path, 'qcache'),
+        runtimeDir: p.join(tmp.path, 'qrun'),
+      );
+      services = RadioServices(
+        paths: topicPaths,
+        settings: SettingsStore(topicPaths.settingsFile),
+        favorites: FavoritesStore(topicPaths.favoritesFile),
+        lastStation: LastStationStore(topicPaths.lastStationFile),
+        playbackPublisher: PlaybackStatePublisher(topicPaths.playbackStateFile),
+        client: RadioBrowserClient(cacheFilePath: topicPaths.stationsCacheFile),
+        player: fakePlayer,
+        topicSearch: TopicSearchAggregator(
+          cacheFilePath: topicPaths.topicCacheFile,
+          providers: [
+            _StubTopicProvider(
+              providerId: 'public_radio_rss',
+              label: 'Public Radio RSS',
+              supportedLanguages: const {'de'},
+              supportedBroadcasters: const {'Dlf', 'ORF'},
+              items: const [ep1, ep2],
+            ),
+          ],
+        ),
+        readLook: () async => const {},
+        autoLoadCatalog: false,
+      );
+
+      await pumpRadioApp(tester, size: const Size(1280, 800));
+
+      // Live radio: On-Demand seek bar & badge are hidden
+      expect(find.byKey(const ValueKey('on-demand-seek-bar')), findsNothing);
+      expect(find.byKey(const ValueKey('on-demand-badge')), findsNothing);
+
+      // Switch to Topics tab and search 'KI'
+      final topicsTab = find.byKey(const ValueKey('view-topics'));
+      await tester.ensureVisible(topicsTab);
+      await tester.tap(topicsTab);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(find.byKey(const ValueKey('topic-suggestion-KI')));
+      await tester.pumpAndSettle();
+
+      // Add both episodes to Queue
+      await tester.tap(find.byKey(const ValueKey('topic-queue-ep-1')));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(find.byKey(const ValueKey('topic-queue-ep-2')));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Switch left rail to Queue tab
+      await tester.tap(find.byKey(const ValueKey('rail-tab-queue')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('2 in queue'), findsOneWidget);
+      expect(find.byKey(const ValueKey('queue-item-ep-1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('queue-item-ep-2')), findsOneWidget);
+
+      // Play first episode from Queue -> On-Demand Seek Bar & badge appear
+      await tester.tap(find.byKey(const ValueKey('queue-item-ep-1')));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(fakePlayer.playedContributions.map((c) => c.id), ['ep-1']);
+      expect(find.byKey(const ValueKey('on-demand-badge')), findsOneWidget);
+      expect(find.byKey(const ValueKey('on-demand-seek-bar')), findsOneWidget);
+      expect(find.text('ON DEMAND'), findsOneWidget);
+      expect(find.text('0:00'), findsOneWidget);
+      expect(find.text('5:00'), findsOneWidget);
+
+      // +15s and -15s seek controls work
+      await tester.tap(find.byKey(const ValueKey('seek-forward-15')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(fakePlayer.seekPositions.last, 15.0);
+      expect(find.text('0:15'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('seek-back-15')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(fakePlayer.seekPositions.last, 0.0);
+      expect(find.text('0:00'), findsOneWidget);
+
+      // EOF on ep-1 auto-advances to ep-2 in Queue!
+      fakePlayer.emitOnDemandEofForTest();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(fakePlayer.playedContributions.map((c) => c.id), ['ep-1', 'ep-2']);
+      expect(find.text('7:00'), findsOneWidget);
+
+      // Compact 440x400 window with Topics + On-Demand Seek Bar has zero overflow
+      tester.view.physicalSize = const Size(440, 400);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.takeException(), isNull);
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Clear queue
+      await tester.tap(find.byKey(const ValueKey('clear-queue-button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('0 in queue'), findsOneWidget);
+
+      // Switching back to a live radio station hides On-Demand Seek Bar automatically
+      await tester.tap(find.byKey(const ValueKey('next-station-button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byKey(const ValueKey('on-demand-seek-bar')), findsNothing);
+      expect(find.byKey(const ValueKey('on-demand-badge')), findsNothing);
     },
   );
 }

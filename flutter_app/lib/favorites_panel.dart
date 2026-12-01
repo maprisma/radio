@@ -23,6 +23,7 @@ class FavoritesPanel extends StatefulWidget {
     this.onExportM3u,
     this.onExportJson,
     this.onSyncEarthRadioMap,
+    this.onPlayContribution,
     required this.onClose,
     required this.onRemoved,
     this.width = 288,
@@ -41,6 +42,7 @@ class FavoritesPanel extends StatefulWidget {
   final VoidCallback? onExportM3u;
   final VoidCallback? onExportJson;
   final VoidCallback? onSyncEarthRadioMap;
+  final void Function(AudioContribution contribution)? onPlayContribution;
   final VoidCallback onClose;
   final void Function(int index, RadioStation station) onRemoved;
   final double width;
@@ -49,7 +51,7 @@ class FavoritesPanel extends StatefulWidget {
   State<FavoritesPanel> createState() => _FavoritesPanelState();
 }
 
-enum _RailTab { favorites, recent, songs }
+enum _RailTab { favorites, recent, songs, queue }
 
 class _FavoritesPanelState extends State<FavoritesPanel> {
   late final TextEditingController _searchController = TextEditingController(
@@ -101,19 +103,24 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
     final activeGroup = widget.model.favoritesGroup;
     final history = widget.model.history;
     final songs = widget.model.songLog;
+    final queue = widget.model.topicQueue;
     final searching = widget.model.favoritesQuery.trim().isNotEmpty;
     final filtered = searching || activeGroup.isNotEmpty;
     final activeUuid = widget.model.playback.station?.uuid;
+    final activeContributionId = widget.model.playback.isOnDemand
+        ? widget.model.playback.contribution?.id
+        : null;
     final isPlaying = widget.model.playback.isActive;
 
-    Widget segTab(_RailTab tab, String label) {
+    Widget segTab(_RailTab tab, String label, {Key? key}) {
       final selected = _tab == tab;
       return Expanded(
         child: InkWell(
+          key: key,
           borderRadius: BorderRadius.circular(radii.control - 1),
           onTap: () => setState(() => _tab = tab),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 5),
             decoration: BoxDecoration(
               color: selected ? scheme.primary : Colors.transparent,
               borderRadius: BorderRadius.circular(radii.control - 1),
@@ -124,6 +131,7 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.labelSmall?.copyWith(
+                fontSize: 11,
                 fontWeight: FontWeight.w600,
                 color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
               ),
@@ -143,7 +151,7 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          // Header with Favorites | Recent | Songs segmented switch
+          // Header with Favorites | Recent | Songs | Queue segmented switch
           Padding(
             padding: const EdgeInsets.fromLTRB(10, 10, 6, 4),
             child: Row(
@@ -157,9 +165,26 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                     ),
                     child: Row(
                       children: [
-                        segTab(_RailTab.favorites, tr('Favorites')),
-                        segTab(_RailTab.recent, tr('Recent')),
-                        segTab(_RailTab.songs, tr('Songs')),
+                        segTab(
+                          _RailTab.favorites,
+                          tr('Favorites'),
+                          key: const ValueKey('rail-tab-favorites'),
+                        ),
+                        segTab(
+                          _RailTab.recent,
+                          tr('Recent'),
+                          key: const ValueKey('rail-tab-recent'),
+                        ),
+                        segTab(
+                          _RailTab.songs,
+                          tr('Songs'),
+                          key: const ValueKey('rail-tab-songs'),
+                        ),
+                        segTab(
+                          _RailTab.queue,
+                          tr('Queue'),
+                          key: const ValueKey('rail-tab-queue'),
+                        ),
                       ],
                     ),
                   ),
@@ -186,6 +211,7 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                       _RailTab.favorites => trf('{0} favorites', [total]),
                       _RailTab.recent => trf('{0} recent', [history.length]),
                       _RailTab.songs => trf('{0} songs', [songs.length]),
+                      _RailTab.queue => trf('{0} in queue', [queue.length]),
                     },
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: scheme.onSurfaceVariant,
@@ -282,6 +308,15 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                     onPressed: widget.model.clearSongs,
                     icon: const Icon(Icons.delete_sweep_outlined),
                   ),
+                if (_tab == _RailTab.queue && queue.isNotEmpty)
+                  IconButton(
+                    key: const ValueKey('clear-queue-button'),
+                    tooltip: tr('Clear queue'),
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 16,
+                    onPressed: widget.model.clearTopicQueue,
+                    icon: const Icon(Icons.delete_sweep_outlined),
+                  ),
               ],
             ),
           ),
@@ -354,9 +389,46 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
 
           Divider(height: 1, color: scheme.outlineVariant),
 
-          // Favorites / Recent / Songs list
+          // Favorites / Recent / Songs / Queue list
           Expanded(
-            child: _tab == _RailTab.songs
+            child: _tab == _RailTab.queue
+                ? (queue.isEmpty
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Text(
+                              tr(
+                                'Saved topic episodes will appear here and play automatically in order.',
+                              ),
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        )
+                      : ListView.builder(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          itemCount: queue.length,
+                          itemBuilder: (ctx, i) {
+                            final item = queue[i];
+                            return _QueueTile(
+                              item: item,
+                              isPlaying:
+                                  isPlaying && activeContributionId == item.id,
+                              onTap: () {
+                                if (widget.onPlayContribution != null) {
+                                  widget.onPlayContribution!(item);
+                                } else {
+                                  widget.model.playContribution(item);
+                                }
+                              },
+                              onRemove: () =>
+                                  widget.model.removeFromTopicQueue(item.id),
+                            );
+                          },
+                        ))
+                : _tab == _RailTab.songs
                 ? (songs.isEmpty
                       ? Center(
                           child: Padding(
@@ -1243,6 +1315,104 @@ class _SongTile extends StatelessWidget {
                       ),
                     ],
                   ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+
+class _QueueTile extends StatelessWidget {
+  const _QueueTile({
+    required this.item,
+    required this.isPlaying,
+    required this.onTap,
+    required this.onRemove,
+  });
+
+  final AudioContribution item;
+  final bool isPlaying;
+  final VoidCallback onTap;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final radii = cornerSizes(context);
+    final subParts = <String>[
+      if (item.broadcaster.isNotEmpty) item.broadcaster,
+      if (item.showTitle.isNotEmpty) item.showTitle,
+      if (item.durationSec > 0) item.formattedDuration,
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      child: Material(
+        color: isPlaying
+            ? scheme.primary.withValues(alpha: 0.14)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(radii.control),
+        child: InkWell(
+          key: ValueKey('queue-item-${item.id}'),
+          borderRadius: BorderRadius.circular(radii.control),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 7, 4, 7),
+            child: Row(
+              children: [
+                Icon(
+                  isPlaying
+                      ? Icons.graphic_eq_rounded
+                      : Icons.play_circle_outline_rounded,
+                  size: 20,
+                  color: isPlaying ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        item.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontWeight: isPlaying
+                              ? FontWeight.w700
+                              : FontWeight.w600,
+                          color: isPlaying
+                              ? accentText(context)
+                              : scheme.onSurface,
+                        ),
+                      ),
+                      if (subParts.isNotEmpty)
+                        Text(
+                          subParts.join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  key: ValueKey('queue-remove-${item.id}'),
+                  tooltip: tr('Remove'),
+                  visualDensity: VisualDensity.compact,
+                  iconSize: 16,
+                  onPressed: onRemove,
+                  icon: Icon(
+                    Icons.close_rounded,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
               ],
             ),
           ),
