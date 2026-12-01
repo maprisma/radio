@@ -919,7 +919,7 @@ class MpvRadioPlayer implements RadioPlayer {
       _snapshot.copyWith(
         status: PlaybackStatus.stopped,
         streamTitle: _snapshot.isOnDemand
-            ? (_snapshot.contribution?.title ?? '')
+            ? cleanStreamTitle(_snapshot.contribution?.title ?? '')
             : '',
         positionSec: 0.0,
         clearError: true,
@@ -1143,7 +1143,7 @@ class FakeRadioPlayer implements RadioPlayer {
       _snapshot.copyWith(
         status: PlaybackStatus.stopped,
         streamTitle: _snapshot.isOnDemand
-            ? (_snapshot.contribution?.title ?? '')
+            ? cleanStreamTitle(_snapshot.contribution?.title ?? '')
             : '',
         positionSec: 0.0,
         clearError: true,

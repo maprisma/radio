@@ -140,8 +140,7 @@ class FavoritesStore {
   bool setGroup(String uuid, String? group) {
     final idx = indexOf(uuid);
     if (idx < 0) return false;
-    final trimmed = group?.trim() ?? '';
-    final clipped = trimmed.length > 48 ? trimmed.substring(0, 48) : trimmed;
+    final clipped = cleanLabelText(group ?? '', maxLength: 48);
     _items[idx] = _items[idx].copyWith(
       group: clipped.isEmpty ? null : clipped,
       clearGroup: clipped.isEmpty,

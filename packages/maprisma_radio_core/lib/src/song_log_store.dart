@@ -111,12 +111,11 @@ class SongLogStore {
   }
 
   bool record(RadioStation station, String title) {
-    final trimmed = title.trim();
-    if (trimmed.isEmpty ||
-        trimmed.toLowerCase() == station.displayName.toLowerCase()) {
+    final clipped = cleanLabelText(title, maxLength: 180);
+    if (clipped.isEmpty ||
+        clipped.toLowerCase() == station.displayName.toLowerCase()) {
       return false;
     }
-    final clipped = cleanLabelText(trimmed, maxLength: 180);
     if (_items.isNotEmpty &&
         _items.first.title == clipped &&
         _items.first.stationUuid == station.uuid) {

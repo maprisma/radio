@@ -122,8 +122,7 @@ class HistoryStore {
       prevTitle = _items[existingIdx].lastTitle;
       _items.removeAt(existingIdx);
     }
-    final trimmed = lastTitle.trim();
-    final clipped = cleanLabelText(trimmed, maxLength: 180);
+    final clipped = cleanLabelText(lastTitle, maxLength: 180);
     _items.insert(
       0,
       HistoryEntry(
@@ -139,9 +138,8 @@ class HistoryStore {
   }
 
   bool updateTrack(String uuid, String title) {
-    final trimmed = title.trim();
-    if (trimmed.isEmpty) return false;
-    final clipped = cleanLabelText(trimmed, maxLength: 180);
+    final clipped = cleanLabelText(title, maxLength: 180);
+    if (clipped.isEmpty) return false;
     final idx = _items.indexWhere((e) => e.station.uuid == uuid);
     if (idx < 0 || _items[idx].lastTitle == clipped) return false;
     _items[idx] = _items[idx].copyWith(lastTitle: clipped);

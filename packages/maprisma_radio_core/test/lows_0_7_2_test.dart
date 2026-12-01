@@ -242,6 +242,27 @@ void main() {
       expect(json['title'], '${'t' * 238}…');
     });
 
+    test('control-only titles count as empty (agy round 2 Lows)', () {
+      final history = HistoryStore('${root.path}/history.json');
+      history.record(station, lastTitle: 'Song');
+      expect(history.updateTrack('u1', '\u0000\u0007\u009b'), isFalse);
+      history.record(station, lastTitle: '\u001b\u0000');
+      expect(history.items.single.lastTitle, 'Song');
+      final songs = SongLogStore('${root.path}/songs.json');
+      expect(songs.record(station, '\u0000\u0007'), isFalse);
+      expect(songs.record(station, 'FIP\u0000'), isFalse);
+      expect(songs.items, isEmpty);
+    });
+
+    test('favorite group names keep surrogate pairs and drop controls', () {
+      final favorites = FavoritesStore('${root.path}/favorites.json');
+      favorites.add(station);
+      favorites.setGroup('u1', '${'g' * 47}\u{1F4FB}rest');
+      expect(favorites.items.single.group, 'g' * 47);
+      favorites.setGroup('u1', '\u0000\u0007');
+      expect(favorites.items.single.group, isNull);
+    });
+
     test('episode titles reach the player cleaned', () {
       expect(cleanStreamTitle('Ep\u001b[2J\nisode ${'e' * 400}').length, lessThanOrEqualTo(256));
     });

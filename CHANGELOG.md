@@ -9,7 +9,7 @@ Low findings from the second review round:
 - **History and Songs:** a malformed entry in `history.json` or the song log (wrong field types, non-finite numbers) is skipped instead of emptying the whole list.
 - **Station names:** names, nicknames and groups from Radio Browser, the cache, imports, playlists and episodes lose control characters and line breaks and are capped at 256 characters (window, menus, MPRIS, bar icon).
 - **Bar icon:** `settings.json` (and the pid, playback and last-station files) are read without following links or waiting on FIFOs, with a size cap (64 KiB for settings); tray menu labels are one clean line.
-- **Titles:** episode titles shown as the playing title are cleaned and capped like stream titles; titles stored in the history, song log and `playback.json` are cut without splitting emoji; a station name containing `{1}` no longer pulls the song title into itself in the bar icon's status line.
+- **Titles:** episode titles shown as the playing title are cleaned and capped like stream titles; titles stored in the history, song log and `playback.json` (and favorite group names) are cut without splitting emoji, and a title made only of control characters counts as empty; a station name containing `{1}` no longer pulls the song title into itself in the bar icon's status line.
 
 ## 0.7.1 — 2026-12-01
 
