@@ -26,29 +26,32 @@ class SongLogEntry {
     'heardAtMs': heardAtMs,
   };
 
+  /// Parses one stored entry; null for anything malformed (never throws).
   static SongLogEntry? fromJson(Map<String, dynamic> map) {
-    final title = (map['title'] as String? ?? '').trim();
-    if (title.isEmpty) return null;
-    final clipped = title.length > 180 ? title.substring(0, 180) : title;
-    final stName =
-        (map['stationName'] as String? ?? map['station_name'] as String? ?? '')
-            .trim();
-    final stUuid =
-        (map['stationUuid'] as String? ?? map['station_uuid'] as String? ?? '')
-            .trim();
-    final rawTs = map['heardAtMs'] ?? map['heard_at'];
-    var ts = 0;
-    if (rawTs is num && rawTs.isFinite) {
-      ts = rawTs.clamp(0, 253402300799999).toInt(); // up to year 9999 (DateTime-safe)
-      if (ts > 0 && ts < 10000000000) ts *= 1000;
+    try {
+      final title = cleanLabelText(_str(map['title']) ?? '', maxLength: 180);
+      if (title.isEmpty) return null;
+      final stName = cleanLabelText(
+        _str(map['stationName']) ?? _str(map['station_name']) ?? '',
+      );
+      final stUuid =
+          (_str(map['stationUuid']) ?? _str(map['station_uuid']) ?? '').trim();
+      final rawTs = map['heardAtMs'] ?? map['heard_at'];
+      var ts = storedTimestampMs(rawTs);
+      // a timestamp in seconds becomes milliseconds
+      if (ts > 0 && ts < 10000000000) ts = storedTimestampMs(ts * 1000);
+      return SongLogEntry(
+        title: title,
+        stationName: stName,
+        stationUuid: stUuid,
+        heardAtMs: ts,
+      );
+    } on Object {
+      return null;
     }
-    return SongLogEntry(
-      title: clipped,
-      stationName: stName,
-      stationUuid: stUuid,
-      heardAtMs: ts,
-    );
   }
+
+  static String? _str(Object? v) => v is String ? v : null;
 }
 
 /// Persisted "Songs I Heard" log (newest first, capped at [maxItems]).
@@ -72,14 +75,16 @@ class SongLogStore {
       final list = decoded is Map ? decoded['songs'] : decoded;
       if (list is List) {
         for (final item in list) {
-          if (item is Map) {
-            final entry = SongLogEntry.fromJson(
-              Map<String, dynamic>.from(item),
-            );
-            if (entry != null) {
-              _items.add(entry);
-              if (_items.length >= maxItems) break;
-            }
+          if (item is! Map) continue;
+          final SongLogEntry? entry;
+          try {
+            entry = SongLogEntry.fromJson(Map<String, dynamic>.from(item));
+          } on Object {
+            continue; // one bad entry never discards the others
+          }
+          if (entry != null) {
+            _items.add(entry);
+            if (_items.length >= maxItems) break;
           }
         }
       }

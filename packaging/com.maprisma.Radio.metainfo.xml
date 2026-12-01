@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.7.2" date="2026-12-01">
+      <description>
+        <p>Sturdier local data: a bad entry in the history or song log no longer empties the list, large favorites exports import again, station names are cleaned of control characters and capped, and the bar icon reads its settings with a size limit.</p>
+      </description>
+    </release>
     <release version="0.7.1" date="2026-12-01">
       <description>
         <p>Security fixes: public-only connections with DNS pinning for every web request, a stream host check before playback, stricter URL rules, bounded mpv metadata and capped directory/search data; the CBC Topic Search feed works again.</p>

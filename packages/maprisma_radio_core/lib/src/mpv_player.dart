@@ -128,13 +128,7 @@ double? clampMediaSeconds(Object? value) {
 
 /// Stream metadata as shown and passed on (MPRIS, tooltips, clipboard): control characters
 /// become spaces, runs of spaces collapse, at most 256 characters.
-String cleanStreamTitle(String raw) {
-  final clean = raw
-      .replaceAll(RegExp(r'[\u0000-\u001f\u007f-\u009f]'), ' ')
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
-  return clean.length > 256 ? clean.substring(0, 256) : clean;
-}
+String cleanStreamTitle(String raw) => cleanLabelText(raw, maxLength: 256);
 
 /// Splits UTF-8 bytes into lines, dropping every line longer than [maxBytes] (never buffers more).
 class BoundedLineSplitter extends StreamTransformerBase<List<int>, String> {
@@ -177,7 +171,7 @@ class MpvRadioPlayer implements RadioPlayer {
     Future<bool> Function(String url)? streamHostCheck,
   }) : _snapshot = PlaybackSnapshot(volume: initialVolume.clamp(0.0, 100.0)),
        _streamHostCheck = streamHostCheck ?? hostIsPublic {
-    unawaited(_cleanupOrphanSockets(File(socketPath).parent.path));
+    unawaited(cleanupOrphanSockets(File(socketPath).parent.path));
   }
 
   final String socketPath;
@@ -223,10 +217,17 @@ class MpvRadioPlayer implements RadioPlayer {
   }
 
   /// Cleans up orphan mpv sockets/processes left behind after a SIGKILL crash.
-  static Future<void> _cleanupOrphanSockets(String dirPath) async {
+  ///
+  /// Only inside this account's own 0700 folder (never a link): a shared or foreign
+  /// folder may hold another user's sockets, which are neither contacted nor deleted.
+  static Future<void> cleanupOrphanSockets(String dirPath) async {
     try {
+      if (FileSystemEntity.typeSync(dirPath, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        return;
+      }
+      requirePrivateFolder(dirPath);
       final dir = Directory(dirPath);
-      if (!dir.existsSync()) return;
       final re = RegExp(r'^mpv-(\d+)\.sock$');
       for (final entity in dir.listSync(followLinks: false)) {
         final name = p.basename(entity.path);
@@ -350,7 +351,7 @@ class MpvRadioPlayer implements RadioPlayer {
         '--demuxer-max-bytes=4MiB',
         '--demuxer-readahead-secs=5',
         '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1',
-        '--user-agent=MaprismaRadio/0.7.1',
+        '--user-agent=MaprismaRadio/0.7.2',
         '--volume=${_snapshot.volume.round()}',
         if (_snapshot.muted) '--mute=yes',
         '--input-ipc-server=$socketPath',

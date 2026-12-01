@@ -7,6 +7,35 @@ import 'safe_net.dart';
 /// A JSON string field or null (never a cast error on hostile data).
 String? _jStr(Object? v) => v is String ? v : null;
 
+/// Latest stored timestamp (year 9999, still a valid [DateTime]).
+const int maxStoredTimestampMs = 253402300799999;
+
+/// A stored epoch-milliseconds value from JSON: finite numbers clamped to
+/// [0, [maxStoredTimestampMs]], 0 for anything else (never throws).
+int storedTimestampMs(Object? v) =>
+    v is num && v.isFinite ? v.clamp(0, maxStoredTimestampMs).toInt() : 0;
+
+/// Longest station name, nickname or group that is kept (UTF-16 code units).
+const int maxStationLabelLength = 256;
+
+final RegExp _controlChars = RegExp(r'[\u0000-\u001f\u007f-\u009f]');
+final RegExp _whitespaceRun = RegExp(r'\s+');
+
+/// Text from a directory, an import or a stream for a one-line label (window, menus,
+/// MPRIS, bar icon): C0/C1 control characters and line breaks become spaces, whitespace
+/// runs collapse, and the result is at most [maxLength] UTF-16 code units, never ending in
+/// half a surrogate pair.
+String cleanLabelText(String raw, {int maxLength = maxStationLabelLength}) {
+  var clean = raw.replaceAll(_controlChars, ' ').replaceAll(_whitespaceRun, ' ').trim();
+  if (clean.length > maxLength) {
+    var end = maxLength;
+    final last = clean.codeUnitAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end--; // keep surrogate pairs whole
+    clean = clean.substring(0, end).trimRight();
+  }
+  return clean;
+}
+
 /// A JSON number as a bounded int; 0 for anything else (huge numbers decode to Infinity).
 int _jInt(Object? v) =>
     v is num && v.isFinite ? v.clamp(-0x7fffffff, 0x7fffffff).toInt() : 0;
@@ -194,8 +223,10 @@ class RadioStation {
     estimatedGeo: estimatedGeo,
     continent: continent,
     categoryMask: categoryMask,
-    customName: clearCustomName ? null : (customName ?? this.customName),
-    group: clearGroup ? null : (group ?? this.group),
+    customName: clearCustomName
+        ? null
+        : (customName == null ? this.customName : cleanLabelText(customName)),
+    group: clearGroup ? null : (group == null ? this.group : cleanLabelText(group)),
   );
 
   /// Parse a station from the Radio Browser API JSON payload.
@@ -299,7 +330,7 @@ class RadioStation {
   static RadioStation? _fromJson(Map<String, dynamic> json) {
     final uuid = (_jStr(json['uuid']) ?? _jStr(json['stationuuid']) ?? '')
         .trim();
-    final name = (_jStr(json['name']) ?? '').trim();
+    final name = _cleanName(_jStr(json['name']) ?? '');
     final streamUrl =
         (_jStr(json['streamUrl']) ??
                 _jStr(json['url_resolved']) ??
@@ -329,10 +360,10 @@ class RadioStation {
         estimatedGeo = true;
       }
     }
-    final customName =
-        (_jStr(json['customName']) ?? _jStr(json['custom_name']))
-            ?.trim();
-    final group = (_jStr(json['group']))?.trim();
+    final rawCustom = _jStr(json['customName']) ?? _jStr(json['custom_name']);
+    final customName = rawCustom == null ? null : _cleanName(rawCustom);
+    final rawGroup = _jStr(json['group']);
+    final group = rawGroup == null ? null : _cleanName(rawGroup);
     return RadioStation(
       uuid: uuid,
       name: name,
@@ -384,8 +415,7 @@ class RadioStation {
     if (group != null && group!.trim().isNotEmpty) 'group': group!.trim(),
   };
 
-  static String _cleanName(String raw) =>
-      raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+  static String _cleanName(String raw) => cleanLabelText(raw);
 
   static String _cleanCountry(String raw) {
     final trimmed = raw.trim();

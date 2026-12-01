@@ -41,7 +41,7 @@ const int maxProviderItems = 120;
 const int maxDurationSeconds = 7 * 86400;
 
 // No URL in this agent: some broadcaster CDNs (CBC/Akamai) stall requests whose agent holds a URL.
-const String topicUserAgent = 'MaprismaRadio/0.7.1 (Maprisma app)';
+const String topicUserAgent = 'MaprismaRadio/0.7.2 (Maprisma app)';
 const int maxTopicResponseBytes = 2 * 1024 * 1024; // 2 MiB hard cap
 
 /// Validates that [url] is a safe, non-local `https://` URL.
@@ -103,7 +103,7 @@ class AudioContribution {
   /// station clicks to Radio Browser.
   RadioStation toStation() => RadioStation(
     uuid: 'topic-$id',
-    name: title,
+    name: cleanLabelText(title),
     streamUrl: audioUrl,
     homepage: isSafeHttpsUrl(webUrl) ? webUrl : '',
     favicon: isSafeStreamUrl(coverUrl) ? coverUrl : '',

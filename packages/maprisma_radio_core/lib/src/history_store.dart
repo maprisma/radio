@@ -33,16 +33,26 @@ class HistoryEntry {
     'playedAtMs': playedAtMs,
   };
 
+  /// Parses one stored entry; null for anything malformed (never throws).
   static HistoryEntry? fromJson(Map<String, dynamic> map) {
-    final rawStation = map['station'];
-    final st = rawStation is Map
-        ? RadioStation.fromJson(Map<String, dynamic>.from(rawStation))
-        : RadioStation.fromJson(map);
-    if (st == null) return null;
-    final title = (map['lastTitle'] as String? ?? '').trim();
-    final clipped = title.length > 180 ? title.substring(0, 180) : title;
-    final playedAt = (map['playedAtMs'] as num?)?.toInt() ?? 0;
-    return HistoryEntry(station: st, lastTitle: clipped, playedAtMs: playedAt);
+    try {
+      final rawStation = map['station'];
+      final st = rawStation is Map
+          ? RadioStation.fromJson(Map<String, dynamic>.from(rawStation))
+          : RadioStation.fromJson(map);
+      if (st == null) return null;
+      final rawTitle = map['lastTitle'];
+      final title = rawTitle is String
+          ? cleanLabelText(rawTitle, maxLength: 180)
+          : '';
+      return HistoryEntry(
+        station: st,
+        lastTitle: title,
+        playedAtMs: storedTimestampMs(map['playedAtMs']),
+      );
+    } on Object {
+      return null;
+    }
   }
 }
 
@@ -68,14 +78,16 @@ class HistoryStore {
       if (list is List) {
         final seen = <String>{};
         for (final rawEntry in list) {
-          if (rawEntry is Map) {
-            final entry = HistoryEntry.fromJson(
-              Map<String, dynamic>.from(rawEntry),
-            );
-            if (entry != null && seen.add(entry.station.uuid)) {
-              _items.add(entry);
-              if (_items.length >= maxItems) break;
-            }
+          if (rawEntry is! Map) continue;
+          final HistoryEntry? entry;
+          try {
+            entry = HistoryEntry.fromJson(Map<String, dynamic>.from(rawEntry));
+          } on Object {
+            continue; // one bad entry never discards the others
+          }
+          if (entry != null && seen.add(entry.station.uuid)) {
+            _items.add(entry);
+            if (_items.length >= maxItems) break;
           }
         }
       }

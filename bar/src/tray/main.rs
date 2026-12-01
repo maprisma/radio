@@ -62,8 +62,9 @@ fn menu(shown: bool, playback: &PlaybackState) -> Item {
     };
     let mut children = Vec::new();
     if let Some(station) = playback.station.as_deref().filter(|s| !s.is_empty()) {
-        // DBusMenu treats '_' as a mnemonic marker; double it so station names render literally.
-        let safe = station.replace('_', "__");
+        // One clean line (no control characters, capped); DBusMenu treats '_' as a mnemonic
+        // marker, so it is doubled and station names render literally.
+        let safe = state::clean_label(station).replace('_', "__");
         match playback.status {
             PlaybackStatus::Playing => children.push(item(9, format!("♫ {safe}"), false, None)),
             PlaybackStatus::Paused => children.push(item(9, format!("⏸ {safe}"), false, None)),
@@ -483,6 +484,15 @@ mod tests {
         assert_eq!(m.find(10).unwrap().action, Some(Action::Play));
         assert_eq!(m.find(11).unwrap().action, Some(Action::Pause));
         assert_eq!(m.find(12).unwrap().action, Some(Action::Stop));
+
+        let hostile = PlaybackState {
+            station: Some(format!("Bad\u{0}_FM\n\u{85}{}", "x".repeat(400))),
+            ..playing.clone()
+        };
+        let label = menu(false, &hostile).find(9).unwrap().label.clone();
+        assert!(label.starts_with("♫ Bad __FM x"));
+        assert!(!label.chars().any(char::is_control));
+        assert!(label.chars().count() <= 2 + state::MAX_LABEL_CHARS + 1);
 
         let paused = PlaybackState {
             status: PlaybackStatus::Paused,

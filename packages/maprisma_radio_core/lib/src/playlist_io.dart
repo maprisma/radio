@@ -4,10 +4,15 @@ import 'dart:io';
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
+import 'favorites_store.dart' show maxFavorites;
 import 'song_log_store.dart';
 import 'station.dart';
 
 const int maxPlaylistEntries = 500;
+
+/// Read cap for imported playlist/favorites files: the favorites file's own cap, so a
+/// full favorites export ([maxFavorites] stations) can be imported again.
+const int maxPlaylistFileBytes = 4 * 1024 * 1024;
 
 String _stableCustomUuid(String streamUrl) {
   // Deterministic FNV-1a 64-bit hash so re-importing the same custom URL deduplicates cleanly.
@@ -32,11 +37,11 @@ RadioStation? createCustomStation({
 }) {
   final url = streamUrl.trim();
   if (!isSafeStreamUrl(url)) return null;
-  final cleanName = name.replaceAll(RegExp(r'\s+'), ' ').trim();
-  final cleanGroup = group?.replaceAll(RegExp(r'\s+'), ' ').trim();
+  final cleanName = cleanLabelText(name);
+  final cleanGroup = group == null ? null : cleanLabelText(group);
   return RadioStation(
     uuid: _stableCustomUuid(url),
-    name: cleanName.isEmpty ? url : cleanName,
+    name: cleanName.isEmpty ? cleanLabelText(url) : cleanName,
     streamUrl: url,
     homepage: isSafeStreamUrl(homepage) ? homepage.trim() : '',
     country: country.trim(),
@@ -127,12 +132,17 @@ List<RadioStation> parseJsonFavorites(String text) {
     final out = <RadioStation>[];
     final seen = <String>{};
     for (final item in list) {
-      if (item is Map) {
-        final st = RadioStation.fromJson(Map<String, dynamic>.from(item));
-        if (st != null && seen.add(st.uuid)) {
-          out.add(st);
-          if (out.length >= maxPlaylistEntries) break;
-        }
+      if (item is! Map) continue;
+      final RadioStation? st;
+      try {
+        st = RadioStation.fromJson(Map<String, dynamic>.from(item));
+      } on Object {
+        continue; // one bad entry never discards the others
+      }
+      if (st != null && seen.add(st.uuid)) {
+        out.add(st);
+        // a JSON favorites export holds up to maxFavorites stations: import all of them
+        if (out.length >= maxFavorites) break;
       }
     }
     return out;
@@ -156,7 +166,7 @@ List<RadioStation> parsePlaylistText(String text, {String filename = ''}) {
 
 List<RadioStation> importPlaylistFile(String filePath) {
   try {
-    final raw = readRegularNoFollow(filePath);
+    final raw = readRegularNoFollow(filePath, maxBytes: maxPlaylistFileBytes);
     if (raw.trim().isEmpty) return const [];
     return parsePlaylistText(raw, filename: p.basename(filePath));
   } on Object {

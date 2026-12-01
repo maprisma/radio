@@ -1,10 +1,41 @@
 //! Window visibility and playback state from `$XDG_RUNTIME_DIR/maprisma-radio/`.
 use crate::i18n::{tr, trf};
-use crate::paths::Paths;
+use crate::paths::{Paths, read_regular_file};
 use std::path::Path;
 
 const MAX_PLAYBACK_BYTES: u64 = 4096;
 const MAX_LAST_STATION_BYTES: u64 = 8192;
+const MAX_PID_FILE_BYTES: u64 = 64;
+/// Longest station name or song title shown in a menu or tooltip (characters).
+pub const MAX_LABEL_CHARS: usize = 256;
+
+/// One-line label text from the app's files: control characters (C0/C1, line breaks)
+/// become spaces, whitespace runs collapse, at most [`MAX_LABEL_CHARS`] characters.
+pub fn clean_label(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(MAX_LABEL_CHARS * 4));
+    let mut count = 0;
+    let mut pending_space = false;
+    for ch in text.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space {
+            if count + 1 >= MAX_LABEL_CHARS {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        if count >= MAX_LABEL_CHARS {
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Process {
@@ -50,22 +81,10 @@ pub fn window_alive(proc: &Path, p: Process) -> bool {
 
 pub fn shown(paths: &Paths, proc: &Path) -> bool {
     let Some(file) = paths.pid_file() else { return false };
-    let Ok(meta) = std::fs::symlink_metadata(&file) else { return false };
-    if !meta.is_file() || meta.len() > 64 {
-        return false;
-    }
-    match std::fs::read_to_string(&file).ok().as_deref().and_then(parse_pid_file) {
+    match read_regular_file(&file, MAX_PID_FILE_BYTES).as_deref().and_then(parse_pid_file) {
         Some(process) => window_alive(proc, process),
         None => false,
     }
-}
-
-fn read_regular_file(path: &Path, max_bytes: u64) -> Option<String> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > max_bytes {
-        return None;
-    }
-    std::fs::read_to_string(path).ok()
 }
 
 pub fn parse_playback_file(text: &str) -> Option<(Process, PlaybackState)> {
@@ -79,18 +98,8 @@ pub fn parse_playback_file(text: &str) -> Option<(Process, PlaybackState)> {
         "stopped" => PlaybackStatus::Stopped,
         _ => return None,
     };
-    let station = obj
-        .get("station")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let title = obj
-        .get("title")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let station = obj.get("station").and_then(|v| v.as_str()).map(clean_label).filter(|s| !s.is_empty());
+    let title = obj.get("title").and_then(|v| v.as_str()).map(clean_label).filter(|s| !s.is_empty());
     let has_station = obj.get("has_station").and_then(|v| v.as_bool()).unwrap_or(station.is_some());
     Some((Process { pid, start }, PlaybackState { status, station, title, has_station }))
 }
@@ -98,12 +107,12 @@ pub fn parse_playback_file(text: &str) -> Option<(Process, PlaybackState)> {
 pub fn parse_last_station(text: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     let obj = value.as_object()?;
-    let name = obj.get("name")?.as_str()?.trim();
+    let name = clean_label(obj.get("name")?.as_str()?);
     let stream_url = obj.get("streamUrl")?.as_str()?.trim();
     if name.is_empty() || stream_url.is_empty() {
         return None;
     }
-    Some(name.to_string())
+    Some(name)
 }
 
 pub fn playback(paths: &Paths, proc: &Path) -> PlaybackState {
@@ -206,6 +215,22 @@ pub fn tooltip_markup_safe(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_are_one_clean_line() {
+        assert_eq!(clean_label("  Evil\u{0}FM\r\n\u{7}\u{1b}[31m\u{85}x  "), "Evil FM [31m x");
+        let long = format!("{}{}", "é".repeat(300), "tail");
+        assert_eq!(clean_label(&long).chars().count(), MAX_LABEL_CHARS);
+        assert_eq!(clean_label(&format!("{} {}", "a".repeat(255), "b")), "a".repeat(255));
+        assert_eq!(clean_label("\n\t"), "");
+        let text = r#"{"pid": 1, "start": 2, "status": "playing", "station": "A\u0000B\nC", "title": "\u0007"}"#;
+        let (_, state) = parse_playback_file(text).unwrap();
+        assert_eq!(state.station.as_deref(), Some("A B C"));
+        assert_eq!(state.title, None);
+        let last = r#"{"name": "Line\u2028one\u009b", "streamUrl": "https://x/s"}"#;
+        assert_eq!(parse_last_station(last).as_deref(), Some("Line one"));
+        assert_eq!(parse_last_station(r#"{"name": "\u0000", "streamUrl": "https://x/s"}"#), None);
+    }
 
     #[test]
     fn tooltip_text_is_escaped() {

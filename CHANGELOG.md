@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.2 — 2026-12-01
+
+Low findings from the second review round:
+
+- **Orphan mpv sockets:** the start-up clean-up of sockets left by a crashed instance only runs in this account's own 0700 folder (never a link); sockets in a shared or foreign folder are neither contacted nor deleted.
+- **Playlist import:** files up to 4 MiB are read (was 512 KiB), so a full favorites export (2,000 stations) imports again completely; a bad entry in an imported JSON list drops only that entry.
+- **History and Songs:** a malformed entry in `history.json` or the song log (wrong field types, non-finite numbers) is skipped instead of emptying the whole list.
+- **Station names:** names, nicknames and groups from Radio Browser, the cache, imports, playlists and episodes lose control characters and line breaks and are capped at 256 characters (window, menus, MPRIS, bar icon).
+- **Bar icon:** `settings.json` (and the pid, playback and last-station files) are read without following links or waiting on FIFOs, with a size cap (64 KiB for settings); tray menu labels are one clean line.
+
 ## 0.7.1 — 2026-12-01
 
 Security fixes ported from the Earth Radio Map marketplace review:
