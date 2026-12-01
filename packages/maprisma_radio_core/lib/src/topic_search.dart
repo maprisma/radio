@@ -8,7 +8,7 @@ import 'package:maprisma_core_kit/files.dart';
 import 'categories.dart';
 import 'station.dart';
 
-const String topicUserAgent = 'MaprismaRadio/0.6.0 (https://maprisma.com)';
+const String topicUserAgent = 'MaprismaRadio/0.7.0 (https://maprisma.com)';
 const int maxTopicResponseBytes = 2 * 1024 * 1024; // 2 MiB hard cap
 
 /// Validates that [url] is a safe, non-local `https://` URL.

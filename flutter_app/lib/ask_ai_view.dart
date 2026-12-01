@@ -1,0 +1,1029 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:maprisma_radio_core/maprisma_radio_core.dart';
+
+import 'radio_model.dart';
+import 'theme.dart';
+
+/// Interactive Ask AI workspace for Maprisma Radio: Topics scout, Station finder,
+/// Now playing context, and Listening briefing with bounded plain-text answers
+/// and validated, URL-free Topic Search & Station Filter action chips.
+class AskAiView extends StatefulWidget {
+  const AskAiView({
+    super.key,
+    required this.model,
+    required this.settings,
+    required this.onSetting,
+    required this.onOpenSettings,
+    required this.onRunTopicAction,
+    required this.onRunStationAction,
+    required this.onCopyToast,
+    this.initialCategory,
+    this.initialPrompt,
+    this.promptTrigger = 0,
+  });
+
+  final RadioModel model;
+  final Map<String, dynamic> settings;
+  final void Function(String key, Object? value) onSetting;
+  final VoidCallback onOpenSettings;
+  final void Function(RadioAiTopicAction action) onRunTopicAction;
+  final void Function(RadioAiStationAction action) onRunStationAction;
+  final void Function(String message) onCopyToast;
+  final RadioAiCategory? initialCategory;
+  final String? initialPrompt;
+  final int promptTrigger;
+
+  @override
+  State<AskAiView> createState() => _AskAiViewState();
+}
+
+class _AskAiViewState extends State<AskAiView> {
+  late final TextEditingController _promptController = TextEditingController(
+    text: widget.model.aiDraft,
+  );
+  final _focusNode = FocusNode(debugLabel: 'radio-ask-ai-prompt');
+
+  RadioAiCategory get _category => widget.model.aiCategory;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialPrompt;
+    if (widget.initialCategory != null) {
+      widget.model.setAiCategory(widget.initialCategory!);
+    }
+    if (initial != null && initial.isNotEmpty) {
+      _setPromptText(initial);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant AskAiView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.promptTrigger != oldWidget.promptTrigger &&
+        widget.promptTrigger > 0) {
+      if (widget.initialCategory != null) {
+        widget.model.setAiCategory(widget.initialCategory!);
+      }
+      final next = widget.initialPrompt;
+      final desired = (next != null && next.isNotEmpty)
+          ? next
+          : widget.model.aiDraft;
+      if (_promptController.text != desired) {
+        _setPromptText(desired);
+      }
+      _focusNode.requestFocus();
+    }
+  }
+
+  void _setPromptText(String text) {
+    _promptController.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    widget.model.setAiDraft(text);
+  }
+
+  @override
+  void dispose() {
+    _promptController.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  IconData _categoryIcon(RadioAiCategory cat) => switch (cat) {
+    RadioAiCategory.topics => Icons.travel_explore_rounded,
+    RadioAiCategory.stations => Icons.public_rounded,
+    RadioAiCategory.nowPlaying => Icons.radio_rounded,
+    RadioAiCategory.briefing => Icons.newspaper_rounded,
+  };
+
+  String _categoryDescription(RadioAiCategory cat) => switch (cat) {
+    RadioAiCategory.topics => tr(
+      'Discover radio reports, features, and podcast topics across ARD, Dlf, BBC, NPR, Radio France, ORF, SRF, and CBC.',
+    ),
+    RadioAiCategory.stations => tr(
+      'Find live radio stations by mood, genre, region, or HD quality and jump straight to the globe.',
+    ),
+    RadioAiCategory.nowPlaying => tr(
+      'Learn about the active station, song, artist, or on-demand episode and explore related broadcasts.',
+    ),
+    RadioAiCategory.briefing => tr(
+      'Build a tailored listening briefing from your recent stations, songs, favorites, and on-demand queue.',
+    ),
+  };
+
+  String _promptHint(RadioAiCategory cat) => switch (cat) {
+    RadioAiCategory.topics => tr(
+      'Ask for report themes, documentaries, or deep-dive topics…',
+    ),
+    RadioAiCategory.stations => tr(
+      'Describe a mood, genre, city, or region to tune into…',
+    ),
+    RadioAiCategory.nowPlaying => tr(
+      'Ask about the current song, station, or on-demand episode…',
+    ),
+    RadioAiCategory.briefing => tr(
+      'Ask for a morning briefing, science round-up, or weekend listening plan…',
+    ),
+  };
+
+  List<String> _examples(RadioAiCategory cat) => switch (cat) {
+    RadioAiCategory.topics => [
+      tr('Current European climate & energy radio documentaries'),
+      tr('In-depth AI and technology reports on Dlf and ARD'),
+      tr('Science and space podcasts in English and German'),
+      tr('Cultural history and cinema features on Radio France or ORF'),
+    ],
+    RadioAiCategory.stations => [
+      tr('Calm late-night jazz and lo-fi stations in HD'),
+      tr('Independent rock and alternative stations in Europe'),
+      tr('Classical concert stations from Vienna, Switzerland, or London'),
+      tr('International English news and public talk stations'),
+    ],
+    RadioAiCategory.nowPlaying => [
+      tr('Tell me about what is currently playing'),
+      tr('What genre and background does this station or show have?'),
+      tr('Recommend similar stations or related radio reports'),
+      tr('Give me listening notes for this episode or track'),
+    ],
+    RadioAiCategory.briefing => [
+      tr('Build a 30-minute listening briefing based on my recent taste'),
+      tr('Suggest a focused work soundtrack plus two short news features'),
+      tr('Create a weekend discovery mix from my favorites and queue'),
+      tr('What fresh topics match the stations I listened to recently?'),
+    ],
+  };
+
+  void _fillExample(String text) {
+    setState(() {
+      _setPromptText(text);
+    });
+    _focusNode.requestFocus();
+  }
+
+  Future<void> _submit() async {
+    final text = _promptController.text.trim();
+    if (text.isEmpty || widget.model.aiBusy) return;
+    await widget.model.askAi(
+      _category,
+      text,
+      language: currentLanguage,
+      settings: widget.settings,
+    );
+  }
+
+  String _activeContextSummary(PlaybackSnapshot snap) {
+    if (snap.isOnDemand && snap.contribution != null) {
+      final c = snap.contribution!;
+      final parts = <String>[
+        c.title,
+        if (c.broadcaster.isNotEmpty) c.broadcaster,
+        if (c.showTitle.isNotEmpty) c.showTitle,
+      ];
+      return parts.join(' · ');
+    }
+    final st = snap.station;
+    if (st == null) return '';
+    final parts = <String>[
+      st.displayName,
+      if (snap.streamTitle.isNotEmpty) snap.streamTitle,
+      if (snap.streamTitle.isEmpty && st.locationLabel.isNotEmpty)
+        st.locationLabel,
+    ];
+    return parts.join(' · ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final radii = cornerSizes(context);
+    final model = widget.model;
+    final busy = model.aiBusy;
+    final enabled = model.effectiveAiEnabled(widget.settings);
+    final activeHelper = model.activeAiHelper(widget.settings);
+    final canAsk = enabled && activeHelper != null && !busy;
+    final showTokenHint = model.showAiTokenHint(widget.settings);
+    final contextSummary = _activeContextSummary(model.playback);
+    final examples = _examples(_category);
+
+    return Container(
+      key: const ValueKey('ask-ai-view'),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(radii.radius),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (busy)
+            const LinearProgressIndicator(
+              key: ValueKey('ask-ai-loading'),
+              minHeight: 3,
+            ),
+          Expanded(
+            child: ListView(
+              key: const ValueKey('ask-ai-scroll'),
+              padding: const EdgeInsets.all(14),
+              children: [
+                // Header + Helper Status pill
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: WrapAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.auto_awesome_rounded,
+                          size: 19,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          tr('Ask AI'),
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    _HelperSelectorBar(
+                      helpers: model.readyAiHelpers,
+                      activeHelper: activeHelper,
+                      sharedHelperId: model.sharedAiHelper,
+                      selectedHelperId: normalizeAiHelperSetting(
+                        widget.settings['ai_helper'],
+                      ),
+                      loading: model.aiHelpersLoading,
+                      busy: busy,
+                      onSelectHelper: (v) => widget.onSetting('ai_helper', v),
+                      onRefresh: () => unawaited(model.refreshAiHelpers()),
+                      onOpenSettings: widget.onOpenSettings,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+
+                // Token hint card (closable; only when non-local helper & setting on)
+                if (showTokenHint && activeHelper != null) ...[
+                  _TokenHintCard(
+                    helperName: activeHelper.name,
+                    onClose: model.dismissTokenHint,
+                    onDontShowAgain: () {
+                      model.dismissTokenHint();
+                      widget.onSetting('ai_token_hint', false);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                ],
+
+                // 4 Category ChoiceChips
+                Wrap(
+                  key: const ValueKey('ask-ai-categories'),
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final cat in RadioAiCategory.values)
+                      ChoiceChip(
+                        key: ValueKey('ask-category-${cat.id}'),
+                        selected: _category == cat,
+                        showCheckmark: false,
+                        avatar: Icon(
+                          _categoryIcon(cat),
+                          size: 15,
+                          color: _category == cat
+                              ? scheme.onPrimary
+                              : scheme.onSurfaceVariant,
+                        ),
+                        label: Text(
+                          tr(cat.labelKey),
+                          style: TextStyle(
+                            color: _category == cat
+                                ? scheme.onPrimary
+                                : scheme.onSurface,
+                            fontWeight: _category == cat
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                          ),
+                        ),
+                        backgroundColor: scheme.surfaceContainer,
+                        selectedColor: scheme.primary,
+                        side: BorderSide(
+                          color: _category == cat
+                              ? scheme.primary
+                              : scheme.outlineVariant,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) {
+                          widget.model.setAiCategory(cat);
+                          _focusNode.requestFocus();
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+
+                // Active playback context card
+                if (contextSummary.isNotEmpty) ...[
+                  Container(
+                    key: const ValueKey('ask-ai-context'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(radii.control),
+                      border: Border.all(
+                        color: scheme.primary.withValues(alpha: 0.30),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          model.playback.isOnDemand
+                              ? Icons.podcasts_rounded
+                              : Icons.radio_rounded,
+                          size: 16,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            trf('Active context: {0}', [contextSummary]),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+
+                // Category help + clickable example chips (fill only; Ask/Enter sends)
+                Container(
+                  key: ValueKey('ask-ai-examples-${_category.id}'),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainer,
+                    borderRadius: BorderRadius.circular(radii.control),
+                    border: Border.all(color: scheme.outlineVariant),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${_categoryDescription(_category)} ${tr('Clicking an example fills the box — only Ask or Enter sends.')}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (var i = 0; i < examples.length; i++)
+                            ActionChip(
+                              key: ValueKey('ask-example-${_category.id}-$i'),
+                              visualDensity: VisualDensity.compact,
+                              avatar: Icon(
+                                _categoryIcon(_category),
+                                size: 14,
+                                color: scheme.primary,
+                              ),
+                              label: Text(
+                                examples[i],
+                                style: theme.textTheme.bodySmall,
+                              ),
+                              onPressed: busy
+                                  ? null
+                                  : () => _fillExample(examples[i]),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+
+                // Prompt composer
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainer,
+                    borderRadius: BorderRadius.circular(radii.control),
+                    border: Border.all(
+                      color: busy
+                          ? scheme.primary.withValues(alpha: 0.6)
+                          : scheme.outlineVariant,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      TextField(
+                        key: const ValueKey('ask-ai-input'),
+                        controller: _promptController,
+                        focusNode: _focusNode,
+                        enabled: !busy && enabled && activeHelper != null,
+                        minLines: 1,
+                        maxLines: 3,
+                        textInputAction: TextInputAction.send,
+                        onChanged: (v) {
+                          widget.model.setAiDraft(v);
+                          setState(() {});
+                        },
+                        onSubmitted: (_) => unawaited(_submit()),
+                        decoration: InputDecoration(
+                          hintText: _promptHint(_category),
+                          prefixIcon: const Icon(
+                            Icons.auto_awesome_outlined,
+                            size: 18,
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 10,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.end,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (_promptController.text.isNotEmpty ||
+                              model.aiAnswer != null ||
+                              model.aiError != null)
+                            TextButton(
+                              key: const ValueKey('ask-ai-clear-composer'),
+                              onPressed: busy
+                                  ? null
+                                  : () {
+                                      _setPromptText('');
+                                      model.clearAiAnswer();
+                                      setState(() {});
+                                    },
+                              child: Text(tr('Clear')),
+                            ),
+                          if (busy)
+                            OutlinedButton(
+                              key: const ValueKey('ask-ai-cancel'),
+                              onPressed: model.cancelAskAi,
+                              child: Text(tr('Cancel')),
+                            ),
+                          FilledButton.icon(
+                            key: const ValueKey('ask-ai-submit'),
+                            onPressed: canAsk ? () => unawaited(_submit()) : null,
+                            icon: busy
+                                ? SizedBox.square(
+                                    dimension: 15,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: scheme.onPrimary,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.auto_awesome_rounded,
+                                    size: 17,
+                                  ),
+                            label: Text(
+                              busy ? tr('Asking AI…') : tr('Ask'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Error card
+                if (model.aiError != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    key: const ValueKey('ask-ai-error'),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: scheme.errorContainer.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(radii.control),
+                      border: Border.all(
+                        color: scheme.error.withValues(alpha: 0.55),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.error_outline_rounded,
+                          size: 18,
+                          color: scheme.error,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            model.aiError!,
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                // Plain-text Answer card + clickable validated Action Chips
+                if (model.aiAnswer case final answer?) ...[
+                  const SizedBox(height: 10),
+                  _AnswerCard(
+                    question: model.aiQuestion,
+                    answer: answer,
+                    onCopy: () {
+                      unawaited(Clipboard.setData(ClipboardData(text: answer.text)));
+                      widget.onCopyToast(tr('Answer copied to clipboard'));
+                    },
+                    onClear: model.clearAiAnswer,
+                    onRunTopicAction: widget.onRunTopicAction,
+                    onRunStationAction: widget.onRunStationAction,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HelperSelectorBar extends StatelessWidget {
+  const _HelperSelectorBar({
+    required this.helpers,
+    required this.activeHelper,
+    required this.sharedHelperId,
+    required this.selectedHelperId,
+    required this.loading,
+    required this.busy,
+    required this.onSelectHelper,
+    required this.onRefresh,
+    required this.onOpenSettings,
+  });
+
+  final List<RadioAiHelper> helpers;
+  final RadioAiHelper? activeHelper;
+  final String sharedHelperId;
+  final String selectedHelperId;
+  final bool loading;
+  final bool busy;
+  final void Function(String value) onSelectHelper;
+  final VoidCallback onRefresh;
+  final VoidCallback onOpenSettings;
+
+  static String _helperDisplayLabel(RadioAiHelper h) =>
+      h.local ? trf('{0} · Local', [h.name]) : h.name;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final radii = cornerSizes(context);
+    final marks = markColors(context);
+
+    final ready = activeHelper != null;
+    final normalizedSelected =
+        (selectedHelperId.isEmpty ||
+            selectedHelperId == 'auto' ||
+            selectedHelperId == 'shared')
+        ? ''
+        : selectedHelperId;
+
+    final autoResolved = resolveRadioAiHelper(
+      sharedHelper: sharedHelperId,
+      helpers: helpers,
+    );
+    final autoLabel = autoResolved != null
+        ? trf('Automatic ({0})', [_helperDisplayLabel(autoResolved)])
+        : tr('Automatic');
+
+    final choices = <(String, String, bool)>[
+      ('', autoLabel, autoResolved?.local ?? false),
+      for (final h in helpers) (h.id, _helperDisplayLabel(h), h.local),
+    ];
+    if (normalizedSelected.isNotEmpty &&
+        !choices.any((c) => c.$1 == normalizedSelected)) {
+      choices.add((normalizedSelected, normalizedSelected, false));
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxDropdownW = (constraints.maxWidth - 155).clamp(96.0, 250.0);
+        return Container(
+          key: const ValueKey('ask-ai-helper-status'),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainer,
+            borderRadius: BorderRadius.circular(radii.control),
+            border: Border.all(color: scheme.outlineVariant),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: ready ? marks.running : scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 6),
+              if (loading && helpers.isEmpty)
+                Flexible(
+                  child: Text(
+                    tr('Checking AI helpers…'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                )
+              else if (helpers.isEmpty)
+                Flexible(
+                  child: Text(
+                    tr('No AI helper ready'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                )
+              else
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxDropdownW),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        key: const ValueKey('ask-ai-helper-selector'),
+                        value: normalizedSelected,
+                        isDense: true,
+                        isExpanded: true,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurface,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        items: [
+                          for (final (id, label, isLocal) in choices)
+                            DropdownMenuItem<String>(
+                              value: id,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    isLocal
+                                        ? Icons.computer_rounded
+                                        : Icons.auto_awesome_outlined,
+                                    size: 14,
+                                    color: isLocal
+                                        ? marks.running
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                        onChanged: busy
+                            ? null
+                            : (v) {
+                                if (v != null) onSelectHelper(v);
+                              },
+                      ),
+                    ),
+                  ),
+                ),
+              const SizedBox(width: 4),
+              IconButton(
+                key: const ValueKey('ask-ai-refresh-helpers'),
+                tooltip: tr('Refresh AI helpers'),
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                onPressed: loading || busy ? null : onRefresh,
+                icon: loading
+                    ? const SizedBox.square(
+                        dimension: 13,
+                        child: CircularProgressIndicator(strokeWidth: 1.8),
+                      )
+                    : Icon(
+                        Icons.refresh_rounded,
+                        size: 16,
+                        color: scheme.onSurfaceVariant,
+                      ),
+              ),
+              TextButton(
+                key: const ValueKey('ask-ai-open-settings'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: onOpenSettings,
+                child: Text(
+                  tr('Settings'),
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: accentText(context),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _TokenHintCard extends StatelessWidget {
+  const _TokenHintCard({
+    required this.helperName,
+    required this.onClose,
+    required this.onDontShowAgain,
+  });
+
+  final String helperName;
+  final VoidCallback onClose;
+  final VoidCallback onDontShowAgain;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final radii = cornerSizes(context);
+
+    return Container(
+      key: const ValueKey('ask-ai-token-hint'),
+      padding: const EdgeInsets.fromLTRB(12, 8, 6, 6),
+      decoration: BoxDecoration(
+        color: scheme.primary.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(radii.control),
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.30)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(
+              Icons.info_outline_rounded,
+              size: 17,
+              color: accentText(context),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  trf('Uses the tokens of {0}', [helperName]),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  tr(
+                    'Each question uses this agent\'s plan limits or API tokens. A local LLM (Ollama, llama-server, LM Studio) runs on this PC for free in Settings › AI.',
+                  ),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                TextButton(
+                  key: const ValueKey('ask-ai-token-hint-never'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: onDontShowAgain,
+                  child: Text(tr('Don\'t show again')),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('ask-ai-token-hint-close'),
+            tooltip: tr('Close'),
+            visualDensity: VisualDensity.compact,
+            iconSize: 17,
+            onPressed: onClose,
+            icon: const Icon(Icons.close_rounded),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AnswerCard extends StatelessWidget {
+  const _AnswerCard({
+    required this.question,
+    required this.answer,
+    required this.onCopy,
+    required this.onClear,
+    required this.onRunTopicAction,
+    required this.onRunStationAction,
+  });
+
+  final String? question;
+  final RadioAiAnswer answer;
+  final VoidCallback onCopy;
+  final VoidCallback onClear;
+  final void Function(RadioAiTopicAction action) onRunTopicAction;
+  final void Function(RadioAiStationAction action) onRunStationAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final radii = cornerSizes(context);
+
+    return Container(
+      key: const ValueKey('ask-ai-answer'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(radii.control),
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.auto_awesome_rounded,
+                size: 16,
+                color: scheme.primary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  question ?? tr('Ask AI'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: accentText(context),
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              IconButton(
+                key: const ValueKey('ask-ai-copy'),
+                tooltip: tr('Copy answer'),
+                visualDensity: VisualDensity.compact,
+                iconSize: 17,
+                onPressed: onCopy,
+                icon: const Icon(Icons.content_copy_rounded),
+              ),
+              IconButton(
+                key: const ValueKey('ask-ai-answer-clear'),
+                tooltip: tr('Clear'),
+                visualDensity: VisualDensity.compact,
+                iconSize: 17,
+                onPressed: onClear,
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
+          if (answer.text.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            SelectableText(
+              answer.text,
+              key: const ValueKey('ask-ai-answer-text'),
+              style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+            ),
+          ],
+          if (answer.topicSearches.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              tr('Search topics'),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              key: const ValueKey('ask-ai-topic-actions'),
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (var i = 0; i < answer.topicSearches.length; i++)
+                  Tooltip(
+                    message: [
+                      answer.topicSearches[i].query,
+                      if (answer.topicSearches[i].broadcaster.isNotEmpty)
+                        answer.topicSearches[i].broadcaster,
+                      if (answer.topicSearches[i].language.isNotEmpty)
+                        answer.topicSearches[i].language.toUpperCase(),
+                    ].join(' · '),
+                    child: ActionChip(
+                      key: ValueKey('ask-topic-action-$i'),
+                      visualDensity: VisualDensity.compact,
+                      avatar: Icon(
+                        Icons.travel_explore_rounded,
+                        size: 15,
+                        color: scheme.primary,
+                      ),
+                      label: Text(answer.topicSearches[i].label),
+                      onPressed: () =>
+                          onRunTopicAction(answer.topicSearches[i]),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (answer.stationFilters.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              tr('Explore stations'),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              key: const ValueKey('ask-ai-station-actions'),
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (var i = 0; i < answer.stationFilters.length; i++)
+                  Tooltip(
+                    message: [
+                      if (answer.stationFilters[i].query.isNotEmpty)
+                        answer.stationFilters[i].query,
+                      if (answer.stationFilters[i].category !=
+                          RadioCategory.all)
+                        tr(answer.stationFilters[i].category.labelKey),
+                      if (answer.stationFilters[i].hdOnly) 'HD',
+                    ].join(' · '),
+                    child: ActionChip(
+                      key: ValueKey('ask-station-action-$i'),
+                      visualDensity: VisualDensity.compact,
+                      avatar: Icon(
+                        Icons.public_rounded,
+                        size: 15,
+                        color: scheme.primary,
+                      ),
+                      label: Text(answer.stationFilters[i].label),
+                      onPressed: () =>
+                          onRunStationAction(answer.stationFilters[i]),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (answer.helperName.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              trf('Answered by {0}', [answer.helperName]),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

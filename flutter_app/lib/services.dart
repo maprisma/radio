@@ -20,6 +20,7 @@ class RadioServices {
     MapTileCache? tileCache,
     TopicSearchAggregator? topicSearch,
     TopicQueueStore? topicQueue,
+    RadioAskRunner? askAi,
     this.autoLoadCatalog = true,
   }) : history = history ?? HistoryStore(paths.historyFile),
        songLog = songLog ?? SongLogStore(paths.songsFile),
@@ -27,6 +28,11 @@ class RadioServices {
            topicSearch ??
            TopicSearchAggregator(cacheFilePath: paths.topicCacheFile),
        topicQueue = topicQueue ?? TopicQueueStore(paths.topicQueueFile),
+       askAi =
+           askAi ??
+           (autoLoadCatalog
+               ? SystemRadioAskRunner()
+               : FakeRadioAskRunner(helpers: const [])),
        tileCache =
            tileCache ??
            MapTileCache(
@@ -46,6 +52,7 @@ class RadioServices {
   final MapTileCache tileCache;
   final TopicSearchAggregator topicSearch;
   final TopicQueueStore topicQueue;
+  final RadioAskRunner askAi;
   final Future<Map<String, dynamic>> Function() readLook;
   final bool autoLoadCatalog;
 

@@ -119,6 +119,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
           await AppWindow.hide();
           return;
         }
+        await model.cancelAndCleanupAskAi();
         await AppWindow.busy(false);
         widget.services.playbackPublisher.clear();
         await model.player.dispose();
@@ -162,6 +163,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
 
   Future<void> _quitCleanly() async {
     await _windowSize.flush();
+    await model.cancelAndCleanupAskAi();
     await model.stopPlayback();
     await AppWindow.busy(false);
     widget.services.playbackPublisher.clear();
@@ -265,6 +267,9 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
         configureLanguage(settings['language'] as String?);
       }
     });
+    if (key == 'ai_token_hint' && value != false) {
+      model.resetTokenHintDismissed();
+    }
     if (key == 'appearance') _titlebar();
   }
 

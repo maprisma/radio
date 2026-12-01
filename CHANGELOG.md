@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 — 2026-12-01
+
+- **Ask AI (`Ctrl+0`):** New built-in Ask AI tab with four modes—**Topics scout**, **Station finder**, **Now playing**, and **Listening briefing**—plus clickable example prompts (fill-only until you click **Ask** or press Enter), active station/song/on-demand context card, closable cloud token usage hint, copyable plain-text answers, and zero-URL structured action chips that jump directly into real Topic Search or Globe station filtering.
+- **Selectable AI agents & free local LLMs:** Switch between **Automatic** (following `~/.config/maprisma-ai/settings.json`), signed-in CLI agents (**Claude Code**, **Codex**, **pi**, **Hermes**, and `maprisma_core_kit` catalog helpers run with strictly tool-disabled argv and bounded output/timeouts), and local loopback LLMs (**Ollama** `:11434`, **llama-server** `:8080`, **LM Studio** `:1234`, and **pi** local models) right from the Ask AI header dropdown or **Settings › AI**.
+- **Quick entry points & Settings › AI:** Added compact **✨ Ask AI** shortcuts in the **Now Playing** bar (when active) and **Topics** tab, three-state **Ask AI** (`Automatic` / `Always on` / `Off`), **AI helper** selector, helper discovery status with refresh, **Show token usage hint** toggle, and full 8-language translations (`en`, `de`, `fr`, `es`, `it`, `pt`, `nl`, `pl`).
+
 ## 0.6.0 — 2026-12-01
 
 - **Modular Topic Search (`Topics` tab, `Ctrl+9`):** Search on-demand radio reports, documentaries, and episodes across national and international public broadcasters via three modular HTTPS-only providers: **ARD Audiothek** (GraphQL), curated official **Public Radio RSS** feeds (**Deutschlandfunk**, **Dlf Kultur**, **Dlf Nova**, **ORF Ö1**, **SRF**, **BBC World Service**, **NPR**, **Radio France**, **CBC**), and **iTunes Podcasts**—with parallel execution, per-provider timeouts, non-fatal geo-block/timeout diagnostics, disk caching, and deduplication.

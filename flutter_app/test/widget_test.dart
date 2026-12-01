@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_radio/app.dart';
+import 'package:maprisma_radio/ask_ai_view.dart';
 import 'package:maprisma_radio/earth_globe.dart';
 import 'package:maprisma_radio/osm_map.dart';
 import 'package:maprisma_radio/services.dart';
@@ -823,6 +824,236 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       expect(find.byKey(const ValueKey('on-demand-seek-bar')), findsNothing);
       expect(find.byKey(const ValueKey('on-demand-badge')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Ask AI: category switch, example fill-only, inline local LLM selector, mock answer, and action chip jump to Topics & Stations',
+    (tester) async {
+      final paths = RadioPaths(
+        configDir: p.join(tmp.path, 'config-ai'),
+        cacheDir: p.join(tmp.path, 'cache-ai'),
+        runtimeDir: p.join(tmp.path, 'run-ai'),
+      );
+      final fakeAi = FakeRadioAskRunner(
+        helpers: const [
+          RadioAiHelper(
+            id: 'claude',
+            name: 'Claude Code',
+            installed: true,
+            ready: true,
+            local: false,
+            verified: true,
+          ),
+          RadioAiHelper(
+            id: 'ollama:llama3.2',
+            name: 'Ollama · llama3.2',
+            installed: true,
+            ready: true,
+            local: true,
+            verified: true,
+          ),
+        ],
+      );
+      const klimaEp = AudioContribution(
+        id: 'dlf-klima-1',
+        title: 'Klimawandel in Europa',
+        broadcaster: 'Dlf',
+        showTitle: 'Hintergrund',
+        summary: 'Ein Bericht über Energie und Klima.',
+        durationSec: 420,
+        language: 'de',
+        audioUrl: 'https://download.deutschlandfunk.de/klima.mp3',
+        providerId: 'public_radio_rss',
+      );
+      services = RadioServices(
+        paths: paths,
+        settings: SettingsStore(paths.settingsFile),
+        favorites: FavoritesStore(paths.favoritesFile),
+        lastStation: LastStationStore(paths.lastStationFile),
+        playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
+        client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
+        player: fakePlayer,
+        topicSearch: TopicSearchAggregator(
+          cacheFilePath: paths.topicCacheFile,
+          providers: [
+            _StubTopicProvider(
+              providerId: 'public_radio_rss',
+              label: 'Public Radio RSS',
+              supportedLanguages: const {'de'},
+              supportedBroadcasters: const {'Dlf'},
+              items: const [klimaEp],
+            ),
+          ],
+        ),
+        askAi: fakeAi,
+        readLook: () async => const {},
+        autoLoadCatalog: false,
+      );
+
+      await pumpRadioApp(tester, size: const Size(1400, 860));
+
+      // Ask AI tab is visible when ready helpers exist
+      final askTab = find.byKey(const ValueKey('view-ask_ai'));
+      expect(askTab, findsOneWidget);
+      await tester.ensureVisible(askTab);
+      await tester.tap(askTab);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AskAiView), findsOneWidget);
+      // Token hint is visible when cloud helper (Claude Code) is active
+      expect(find.byKey(const ValueKey('ask-ai-token-hint')), findsOneWidget);
+
+      // All 4 category chips exist; switch to Station finder and back to Topics scout
+      expect(find.byKey(const ValueKey('ask-category-topics')), findsOneWidget);
+      expect(find.byKey(const ValueKey('ask-category-stations')), findsOneWidget);
+      expect(find.byKey(const ValueKey('ask-category-now_playing')), findsOneWidget);
+      expect(find.byKey(const ValueKey('ask-category-briefing')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('ask-category-stations')));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(find.byKey(const ValueKey('ask-category-topics')));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Clicking an example fills the composer WITHOUT sending
+      await tester.tap(find.byKey(const ValueKey('ask-example-topics-0')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(fakeAi.calls, isEmpty);
+      final tf = tester.widget<TextField>(find.byKey(const ValueKey('ask-ai-input')));
+      final drafted = tf.controller!.text;
+      expect(drafted, isNotEmpty);
+
+      // Opening Settings and returning preserves draft & renders cleanly at 440x400 with zero overflow
+      await tester.tap(find.byKey(const ValueKey('ask-ai-open-settings')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Back to globe'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byKey(const ValueKey('ask-ai-input'))).controller!.text,
+        drafted,
+      );
+      tester.view.physicalSize = const Size(440, 400);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.takeException(), isNull);
+      tester.view.physicalSize = const Size(1400, 860);
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Select local LLM (Ollama · llama3.2) directly on AskAiView -> persists ai_helper & hides token hint
+      await tester.tap(find.byKey(const ValueKey('ask-ai-helper-selector')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ollama · llama3.2 · Local').last);
+      await tester.pumpAndSettle();
+
+      expect(services.settings.read()['ai_helper'], 'ollama:llama3.2');
+      expect(find.byKey(const ValueKey('ask-ai-token-hint')), findsNothing);
+
+      // Submit via Ask button -> uses selected local LLM and renders plain text + action chips
+      await tester.tap(find.byKey(const ValueKey('ask-ai-submit')));
+      await tester.pumpAndSettle();
+
+      expect(fakeAi.calls, hasLength(1));
+      expect(fakeAi.calls.single.helperId, 'ollama:llama3.2');
+      expect(find.byKey(const ValueKey('ask-ai-answer')), findsOneWidget);
+      expect(find.byKey(const ValueKey('ask-topic-action-0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('ask-station-action-0')), findsOneWidget);
+
+      // Clicking topic action chip jumps straight to Topics tab with Dlf + DE search results!
+      final askScroll = find.byKey(const ValueKey('ask-ai-scroll'));
+      await tester.drag(askScroll, const Offset(0, -300));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('ask-topic-action-0')));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(TopicSearchView), findsOneWidget);
+      expect(find.text('Klimawandel in Europa'), findsOneWidget);
+      expect(find.byKey(const ValueKey('topic-ask-ai')), findsOneWidget);
+
+      // Return to Ask AI via TopicSearchView's "Ask AI for themes" button & click station action chip
+      await tester.tap(find.byKey(const ValueKey('topic-ask-ai')));
+      await tester.pumpAndSettle();
+      expect(find.byType(AskAiView), findsOneWidget);
+
+      await tester.drag(askScroll, const Offset(0, -300));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('ask-station-action-0')));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.byType(EarthGlobe), findsOneWidget);
+      expect(find.text('Radio Swiss Jazz'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Ask AI hides automatically when zero helpers are ready',
+    (tester) async {
+      await pumpRadioApp(tester, size: const Size(1280, 800));
+      expect(find.byKey(const ValueKey('view-ask_ai')), findsNothing);
+      expect(find.byKey(const ValueKey('now-playing-ask-ai')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Ask AI NowPlaying entry point and Settings › AI controls work end-to-end',
+    (tester) async {
+      final paths = RadioPaths(
+        configDir: p.join(tmp.path, 'config-ai-settings'),
+        cacheDir: p.join(tmp.path, 'cache-ai-settings'),
+        runtimeDir: p.join(tmp.path, 'run-ai-settings'),
+      );
+      services = RadioServices(
+        paths: paths,
+        settings: SettingsStore(paths.settingsFile),
+        favorites: FavoritesStore(paths.favoritesFile),
+        lastStation: LastStationStore(paths.lastStationFile),
+        playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
+        client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
+        player: fakePlayer,
+        askAi: FakeRadioAskRunner(),
+        readLook: () async => const {},
+        autoLoadCatalog: false,
+      );
+      await pumpRadioApp(tester, size: const Size(1280, 800));
+      expect(find.byKey(const ValueKey('view-ask_ai')), findsOneWidget);
+
+      // Start playback -> compact ✨ button appears in NowPlayingBar and opens Ask AI with context
+      await tester.tap(find.byKey(const ValueKey('play-stop-button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byKey(const ValueKey('now-playing-ask-ai')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('now-playing-ask-ai')));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byType(AskAiView), findsOneWidget);
+      expect(find.byKey(const ValueKey('ask-ai-context')), findsOneWidget);
+
+      // Open Settings › AI and verify controls
+      await tester.tap(find.byKey(const ValueKey('open-settings')));
+      await tester.pump(const Duration(milliseconds: 80));
+
+      final settingsScroll = find.byType(Scrollable).first;
+      await tester.drag(settingsScroll, const Offset(0, -600));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byKey(const ValueKey('settings-ai-enabled')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-ai-helper')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-ai-token-hint')), findsOneWidget);
+
+      // Toggle token usage hint off
+      await tester.tap(find.byKey(const ValueKey('settings-ai-token-hint')));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(services.settings.read()['ai_token_hint'], isFalse);
+
+      // Switch Ask AI to Off -> persists ai_enabled: false and hides Ask AI tab
+      final aiEnabledDropdown = find.descendant(
+        of: find.byKey(const ValueKey('settings-ai-enabled')),
+        matching: find.byType(DropdownButton<String>),
+      );
+      await tester.tap(aiEnabledDropdown);
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.tap(find.text('Off').last);
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(services.settings.read()['ai_enabled'], isFalse);
+
+      await tester.tap(find.text('Back to globe'));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byKey(const ValueKey('view-ask_ai')), findsNothing);
     },
   );
 }

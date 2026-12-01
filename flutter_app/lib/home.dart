@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
+import 'ask_ai_view.dart';
 import 'earth_globe.dart';
 import 'favorites_panel.dart';
 import 'now_playing_bar.dart';
@@ -51,6 +52,7 @@ class RadioHomeState extends State<RadioHome> {
   bool _drawerOpen = false;
   bool _narrowInitialized = false;
   bool _isNarrowStage = false;
+  int _askAiPromptTrigger = 0;
 
   // Draggable side panel widths on wide windows.
   double _favoritesWidth = 288.0;
@@ -74,9 +76,11 @@ class RadioHomeState extends State<RadioHome> {
     final savedView = widget.settings['last_view'] as String?;
     if (savedView != null && savedView != widget.model.activeViewId) {
       final view = viewTabFromId(savedView);
-      widget.model.setActiveView(view.id);
-      if (!view.isGlobe && !view.isTopics) {
-        _osmController.jumpTo(view.centerLat, view.centerLon, view.osmZoom);
+      if (!view.isAskAi || widget.settings['ai_enabled'] != false) {
+        widget.model.setActiveView(view.id);
+        if (!view.isGlobe && !view.isNonMap) {
+          _osmController.jumpTo(view.centerLat, view.centerLon, view.osmZoom);
+        }
       }
     }
     widget.model.onAutoStepStation = (st) {
@@ -154,11 +158,14 @@ class RadioHomeState extends State<RadioHome> {
 
   void _selectView(String viewId, {bool animate = true}) {
     final view = viewTabFromId(viewId);
+    if (view.isAskAi && !widget.model.effectiveAiEnabled(widget.settings)) {
+      return;
+    }
     final wasNonOsm =
-        widget.model.activeView.isGlobe || widget.model.activeView.isTopics;
+        widget.model.activeView.isGlobe || widget.model.activeView.isNonMap;
     widget.model.setActiveView(view.id);
     widget.onSetting('last_view', view.id);
-    if (!view.isGlobe && !view.isTopics) {
+    if (!view.isGlobe && !view.isNonMap) {
       final skin = _activeSkin(Theme.of(context).brightness);
       if (animate && !wasNonOsm) {
         _osmController.flyTo(
@@ -178,6 +185,43 @@ class RadioHomeState extends State<RadioHome> {
     }
   }
 
+  void _openAskAi({RadioAiCategory? category, String? prompt}) {
+    if (!widget.model.effectiveAiEnabled(widget.settings)) return;
+    if (category != null) {
+      widget.model.setAiCategory(category);
+    }
+    if (prompt != null && prompt.isNotEmpty) {
+      widget.model.setAiDraft(prompt);
+    }
+    setState(() => _askAiPromptTrigger++);
+    _selectView('ask_ai');
+  }
+
+  void _askAiAboutNowPlaying() {
+    _openAskAi(
+      category: RadioAiCategory.nowPlaying,
+      prompt: tr('Tell me about what is currently playing'),
+    );
+  }
+
+  void _runAiTopicAction(RadioAiTopicAction action) {
+    widget.model.applyAiTopicAction(action);
+    widget.onSetting('last_view', 'topics');
+  }
+
+  void _runAiStationAction(RadioAiStationAction action) {
+    _searchController.value = TextEditingValue(
+      text: action.query,
+      selection: TextSelection.collapsed(offset: action.query.length),
+    );
+    widget.model.applyAiStationAction(action);
+    widget.onSetting('last_view', 'atlas');
+    setState(() {
+      _drawerOpen = true;
+      if (_isNarrowStage) _favoritesOpen = false;
+    });
+  }
+
   bool _onKey(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
     if (_showSettings) return false;
@@ -185,11 +229,19 @@ class RadioHomeState extends State<RadioHome> {
     final keys = HardwareKeyboard.instance;
     final logical = event.logicalKey;
 
-    // Ctrl+F focuses search bar; Ctrl+1..9 switch Atlas 3D, World, Continent, and Topics tabs.
+    // Ctrl+F focuses search bar; Ctrl+1..9 switch Atlas 3D, World, Continent, and Topics tabs;
+    // Ctrl+0 opens Ask AI when enabled.
     if (keys.isControlPressed && !keys.isAltPressed && !keys.isMetaPressed) {
       if (logical == LogicalKeyboardKey.keyF) {
         _searchFocus.requestFocus();
         return true;
+      }
+      if (logical == LogicalKeyboardKey.digit0) {
+        if (widget.model.effectiveAiEnabled(widget.settings)) {
+          _selectView('ask_ai');
+          return true;
+        }
+        return false;
       }
       const tabDigits = [
         LogicalKeyboardKey.digit1,
@@ -226,9 +278,9 @@ class RadioHomeState extends State<RadioHome> {
     }
     if (_isTextInputFocused()) return false;
 
-    final activeView = widget.model.activeView;
+    final activeView = widget.model.effectiveActiveView(widget.settings);
     final isGlobe = activeView.isGlobe;
-    final isTopics = activeView.isTopics;
+    final isNonMap = activeView.isNonMap;
     final skin = _activeSkin(Theme.of(context).brightness);
     final maxOsmZ = skin.maxZoom.toDouble();
 
@@ -272,12 +324,12 @@ class RadioHomeState extends State<RadioHome> {
     if (logical == LogicalKeyboardKey.keyB &&
         !keys.isShiftPressed &&
         !isGlobe &&
-        !isTopics) {
+        !isNonMap) {
       final showBorders = widget.settings['show_borders'] != false;
       widget.onSetting('show_borders', !showBorders);
       return true;
     }
-    if (!isTopics &&
+    if (!isNonMap &&
         (logical == LogicalKeyboardKey.digit0 ||
             logical == LogicalKeyboardKey.numpad0 ||
             logical == LogicalKeyboardKey.home)) {
@@ -301,7 +353,7 @@ class RadioHomeState extends State<RadioHome> {
         return true;
       }
     }
-    if (!isTopics &&
+    if (!isNonMap &&
         (event.character == '+' ||
             logical == LogicalKeyboardKey.equal ||
             logical == LogicalKeyboardKey.add ||
@@ -313,7 +365,7 @@ class RadioHomeState extends State<RadioHome> {
       }
       return true;
     }
-    if (!isTopics &&
+    if (!isNonMap &&
         (event.character == '-' ||
             logical == LogicalKeyboardKey.minus ||
             logical == LogicalKeyboardKey.numpadSubtract)) {
@@ -325,7 +377,7 @@ class RadioHomeState extends State<RadioHome> {
       return true;
     }
     if (logical == LogicalKeyboardKey.arrowLeft) {
-      if (isTopics) {
+      if (isNonMap) {
         if (widget.model.playback.isOnDemand) {
           unawaited(widget.model.seekRelative(-15.0));
           return true;
@@ -340,7 +392,7 @@ class RadioHomeState extends State<RadioHome> {
       return true;
     }
     if (logical == LogicalKeyboardKey.arrowRight) {
-      if (isTopics) {
+      if (isNonMap) {
         if (widget.model.playback.isOnDemand) {
           unawaited(widget.model.seekRelative(15.0));
           return true;
@@ -354,7 +406,7 @@ class RadioHomeState extends State<RadioHome> {
       }
       return true;
     }
-    if (!isTopics && logical == LogicalKeyboardKey.arrowUp) {
+    if (!isNonMap && logical == LogicalKeyboardKey.arrowUp) {
       if (isGlobe) {
         _globeController.nudge(12, 0);
       } else {
@@ -362,7 +414,7 @@ class RadioHomeState extends State<RadioHome> {
       }
       return true;
     }
-    if (!isTopics && logical == LogicalKeyboardKey.arrowDown) {
+    if (!isNonMap && logical == LogicalKeyboardKey.arrowDown) {
       if (isGlobe) {
         _globeController.nudge(-12, 0);
       } else {
@@ -487,6 +539,7 @@ class RadioHomeState extends State<RadioHome> {
       ('1–9', tr('Play favorite slot')),
       ('Ctrl+1–9', tr('Switch map tab')),
       ('Ctrl+9', tr('Topic Search')),
+      ('Ctrl+0', tr('Ask AI')),
       ('/  ·  Ctrl+F', tr('Search stations')),
       ('B', tr('Toggle borders')),
       ('0  ·  Home', tr('Reset view')),
@@ -554,11 +607,11 @@ class RadioHomeState extends State<RadioHome> {
 
   void _flyToStation(RadioStation station, {double globeMinZoom = 1.9}) {
     if (!station.hasValidGeo) return;
-    var view = widget.model.activeView;
-    if (view.isTopics) {
+    var view = widget.model.effectiveActiveView(widget.settings);
+    if (view.isNonMap) {
       widget.model.setActiveView('atlas');
       widget.onSetting('last_view', 'atlas');
-      view = widget.model.activeView;
+      view = widget.model.effectiveActiveView(widget.settings);
     }
     if (view.isGlobe) {
       _globeController.flyTo(
@@ -593,7 +646,7 @@ class RadioHomeState extends State<RadioHome> {
 
   void _playAndFly(RadioStation station) {
     unawaited(widget.model.playStation(station));
-    if (!widget.model.activeView.isTopics) {
+    if (!widget.model.effectiveActiveView(widget.settings).isNonMap) {
       _flyToStation(station, globeMinZoom: 1.9);
     }
   }
@@ -1117,9 +1170,18 @@ class RadioHomeState extends State<RadioHome> {
     final dayNight = widget.settings['day_night'] != false;
     final showBorders = widget.settings['show_borders'] != false;
     final skin = _activeSkin(theme.brightness);
-    final activeView = widget.model.activeView;
+    final aiOn = widget.model.effectiveAiEnabled(widget.settings);
+    final rawView = widget.model.activeView;
+    final activeView = rawView.isAskAi && !aiOn
+        ? viewTabFromId('atlas')
+        : rawView;
     final isGlobe = activeView.isGlobe;
     final isTopics = activeView.isTopics;
+    final isAskAi = activeView.isAskAi;
+    final visibleTabs = [
+      for (final v in radioViewTabs)
+        if (!v.isAskAi || aiOn) v,
+    ];
     final geoCount = widget.model.filteredStations
         .where((s) => s.hasValidGeo)
         .length;
@@ -1151,7 +1213,7 @@ class RadioHomeState extends State<RadioHome> {
                   narrowStage: narrowStage,
                 ),
                 SizedBox(height: shortWindow ? 5 : 7),
-                // Atlas 3D + World + 6 Continent tabs + Topics
+                // Atlas 3D + World + 6 Continent tabs + Topics + Ask AI
                 SizedBox(
                   width: double.infinity,
                   height: 34,
@@ -1159,19 +1221,21 @@ class RadioHomeState extends State<RadioHome> {
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
-                        for (var i = 0; i < radioViewTabs.length; i++) ...[
+                        for (var i = 0; i < visibleTabs.length; i++) ...[
                           if (i > 0) const SizedBox(width: 6),
                           Builder(
                             builder: (ctx) {
-                              final view = radioViewTabs[i];
+                              final view = visibleTabs[i];
                               final selected = activeView.id == view.id;
                               final icon = view.isGlobe
                                   ? Icons.public_rounded
                                   : (view.isTopics
                                         ? Icons.podcasts_rounded
-                                        : (view.id == 'world'
-                                              ? Icons.map_rounded
-                                              : Icons.place_outlined));
+                                        : (view.isAskAi
+                                              ? Icons.auto_awesome_rounded
+                                              : (view.id == 'world'
+                                                    ? Icons.map_rounded
+                                                    : Icons.place_outlined)));
                               return Tooltip(
                                 message:
                                     '${tr(view.labelKey)} (Ctrl+${view.shortcutIndex})',
@@ -1215,7 +1279,7 @@ class RadioHomeState extends State<RadioHome> {
                     ),
                   ),
                 ),
-                if (!isTopics) ...[
+                if (!activeView.isNonMap) ...[
                   SizedBox(height: shortWindow ? 5 : 6),
                   SizedBox(
                     height: 34,
@@ -1559,8 +1623,31 @@ class RadioHomeState extends State<RadioHome> {
                                 widget.model.playContribution(c),
                               ),
                               onOpenUrl: (u) => unawaited(_openHttpsUrl(u)),
+                              onAskAi: aiOn
+                                  ? () => _openAskAi(
+                                      category: RadioAiCategory.topics,
+                                      prompt:
+                                          widget.model.topicQuery
+                                              .trim()
+                                              .isNotEmpty
+                                          ? widget.model.topicQuery.trim()
+                                          : null,
+                                    )
+                                  : null,
                             )
-                          : globeStage;
+                          : (isAskAi
+                                ? AskAiView(
+                                    model: widget.model,
+                                    settings: widget.settings,
+                                    onSetting: widget.onSetting,
+                                    onOpenSettings: () =>
+                                        setState(() => _showSettings = true),
+                                    onRunTopicAction: _runAiTopicAction,
+                                    onRunStationAction: _runAiStationAction,
+                                    onCopyToast: _showToast,
+                                    promptTrigger: _askAiPromptTrigger,
+                                  )
+                                : globeStage);
 
                       final favPanel = FavoritesPanel(
                         key: _favPanelKey,
@@ -1678,6 +1765,9 @@ class RadioHomeState extends State<RadioHome> {
                   onToggleFavorite: _toggleFavoriteWithUndo,
                   onToggleScan: _toggleScanMode,
                   onSetSleepTimer: _setSleepTimer,
+                  onAskAi: aiOn && widget.model.playback.station != null
+                      ? _askAiAboutNowPlaying
+                      : null,
                 ),
               ],
             ),

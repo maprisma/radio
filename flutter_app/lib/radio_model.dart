@@ -81,6 +81,7 @@ class RadioModel extends ChangeNotifier {
     if (services.autoLoadCatalog) {
       unawaited(initializeCatalog());
     }
+    unawaited(refreshAiHelpers());
   }
 
   final RadioServices services;
@@ -112,6 +113,20 @@ class RadioModel extends ChangeNotifier {
   bool _topicFromCache = false;
   bool _topicSearched = false;
   int _topicSearchSeq = 0;
+
+  // --- Ask AI state ---
+  List<RadioAiHelper> _aiHelpers = const [];
+  bool _aiHelpersLoaded = false;
+  bool _aiHelpersLoading = false;
+  String _sharedAiHelper = '';
+  RadioAiCategory _aiCategory = RadioAiCategory.topics;
+  String _aiDraft = '';
+  bool _aiBusy = false;
+  RadioAiAnswer? _aiAnswer;
+  String? _aiQuestion;
+  String? _aiError;
+  bool _tokenHintDismissed = false;
+  int _aiAskSeq = 0;
 
   List<RadioStation> _allStations = const [];
   List<RadioStation> _remoteExtra = const [];
@@ -179,6 +194,211 @@ class RadioModel extends ChangeNotifier {
   bool get topicSearched => _topicSearched;
   List<AudioContribution> get topicQueue => _topicQueue.items;
   bool isInTopicQueue(String id) => _topicQueue.contains(id);
+
+  // --- Ask AI getters ---
+  List<RadioAiHelper> get aiHelpers => _aiHelpers;
+  List<RadioAiHelper> get readyAiHelpers => readyRadioHelpers(_aiHelpers);
+  bool get aiHelpersLoaded => _aiHelpersLoaded;
+  bool get aiHelpersLoading => _aiHelpersLoading;
+  String get sharedAiHelper => _sharedAiHelper;
+  RadioAiCategory get aiCategory => _aiCategory;
+  String get aiDraft => _aiDraft;
+  bool get aiBusy => _aiBusy;
+  RadioAiAnswer? get aiAnswer => _aiAnswer;
+  String? get aiQuestion => _aiQuestion;
+  String? get aiError => _aiError;
+  bool get tokenHintDismissed => _tokenHintDismissed;
+
+  void setAiCategory(RadioAiCategory category) {
+    if (_aiCategory == category) return;
+    _aiCategory = category;
+    notifyListeners();
+  }
+
+  void setAiDraft(String draft) {
+    if (_aiDraft == draft) return;
+    _aiDraft = draft;
+  }
+
+  bool effectiveAiEnabled(Map<String, dynamic> settings) =>
+      aiEffective(settings['ai_enabled'], readyAiHelpers);
+
+  ContinentView effectiveActiveView(Map<String, dynamic> settings) {
+    final view = activeView;
+    if (view.isAskAi && !effectiveAiEnabled(settings)) {
+      return viewTabFromId('atlas');
+    }
+    return view;
+  }
+
+  RadioAiHelper? activeAiHelper(Map<String, dynamic> settings) =>
+      resolveRadioAiHelper(
+        appHelper: settings['ai_helper'],
+        sharedHelper: _sharedAiHelper,
+        helpers: _aiHelpers,
+      );
+
+  bool showAiTokenHint(Map<String, dynamic> settings) {
+    if (_tokenHintDismissed || settings['ai_token_hint'] == false) return false;
+    if (!effectiveAiEnabled(settings)) return false;
+    final helper = activeAiHelper(settings);
+    return helper != null && !helper.local;
+  }
+
+  void dismissTokenHint() {
+    if (_tokenHintDismissed) return;
+    _tokenHintDismissed = true;
+    notifyListeners();
+  }
+
+  void resetTokenHintDismissed() {
+    if (!_tokenHintDismissed) return;
+    _tokenHintDismissed = false;
+    notifyListeners();
+  }
+
+  Future<void> refreshAiHelpers() async {
+    if (_disposed || _aiHelpersLoading) return;
+    _aiHelpersLoading = true;
+    notifyListeners();
+    try {
+      final shared = services.askAi.readSharedHelperChoice();
+      final discovered = await services.askAi.discoverHelpers();
+      if (_disposed) return;
+      _sharedAiHelper = shared;
+      _aiHelpers = discovered;
+      _aiHelpersLoaded = true;
+    } on Object {
+      if (!_disposed) {
+        _aiHelpersLoaded = true;
+      }
+    } finally {
+      if (!_disposed) {
+        _aiHelpersLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> askAi(
+    RadioAiCategory category,
+    String prompt, {
+    String? language,
+    Map<String, dynamic>? settings,
+  }) async {
+    if (_disposed || _aiBusy) return;
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty) return;
+
+    final cfg = settings ?? services.settings.read();
+    if (!effectiveAiEnabled(cfg)) {
+      _aiError = tr('Ask AI is off. Turn it on in Settings › AI.');
+      notifyListeners();
+      return;
+    }
+
+    if (!_aiHelpersLoaded) {
+      await refreshAiHelpers();
+      if (_disposed) return;
+    }
+
+    final helper = activeAiHelper(cfg);
+    if (helper == null) {
+      _aiError = tr(
+        'No AI helper is ready. Sign in to an AI agent or start a local LLM, then refresh in Settings › AI.',
+      );
+      notifyListeners();
+      return;
+    }
+
+    final seq = ++_aiAskSeq;
+    _aiBusy = true;
+    _aiAnswer = null;
+    _aiError = null;
+    _aiQuestion = trimmed;
+    notifyListeners();
+
+    try {
+      final answer = await services.askAi.ask(
+        helperId: helper.id,
+        helperName: helper.name,
+        category: category,
+        userPrompt: trimmed,
+        languageCode: language ?? currentLanguage,
+        playback: _playback,
+        favorites: _favorites.items,
+        recentHistory: _history.items,
+        recentSongs: _songLog.items,
+        topicQueue: _topicQueue.items,
+      );
+      if (_disposed || seq != _aiAskSeq) return;
+      _aiAnswer = answer;
+      _aiError = null;
+    } on RadioAiError catch (e) {
+      if (_disposed || seq != _aiAskSeq) return;
+      _aiError = e.message;
+    } on Object catch (e) {
+      if (_disposed || seq != _aiAskSeq) return;
+      _aiError = '$e';
+    } finally {
+      if (!_disposed && seq == _aiAskSeq) {
+        _aiBusy = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  void cancelAskAi() {
+    _aiAskSeq++;
+    services.askAi.cancel();
+    _aiBusy = false;
+    _aiError = null;
+    notifyListeners();
+  }
+
+  Future<void> cancelAndCleanupAskAi() async {
+    _aiAskSeq++;
+    _aiBusy = false;
+    await services.askAi.cancelAndWait();
+    if (!_disposed) notifyListeners();
+  }
+
+  void clearAiAnswer() {
+    if (_aiAnswer == null && _aiError == null && _aiQuestion == null) return;
+    _aiAnswer = null;
+    _aiQuestion = null;
+    _aiError = null;
+    notifyListeners();
+  }
+
+  void applyAiTopicAction(RadioAiTopicAction action) {
+    _topicSearchDebounce?.cancel();
+    _topicLanguage = normalizeRadioAiTopicLanguage(action.language);
+    _topicBroadcaster = normalizeRadioAiBroadcaster(action.broadcaster);
+    _activeViewId = 'topics';
+    _selectedCluster = null;
+    _syncContinentFilter();
+    _applyFilter();
+    setTopicQuery(action.query, immediate: true);
+  }
+
+  void applyAiStationAction(RadioAiStationAction action) {
+    _remoteSearchDebounce?.cancel();
+    _activeViewId = 'atlas';
+    _selectedCluster = null;
+    _remoteExtra = const [];
+    _filter = StationFilterState(
+      category: action.category,
+      query: action.query,
+      hdOnly: action.hdOnly,
+    );
+    _applyFilter();
+    notifyListeners();
+    final trimmed = action.query.trim();
+    if (trimmed.length >= 2 && services.autoLoadCatalog) {
+      unawaited(_runRemoteSearch(trimmed));
+    }
+  }
 
   /// Stations currently displayed in the right-hand drawer.
   List<RadioStation> get drawerStations =>
@@ -836,6 +1056,7 @@ class RadioModel extends ChangeNotifier {
     _volumeSaveDebounce?.cancel();
     _sleepTimer?.cancel();
     _scanTimer?.cancel();
+    services.askAi.cancel();
     services.playbackPublisher.clear();
     services.tileCache.dispose();
     unawaited(_playerSub?.cancel());

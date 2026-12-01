@@ -12,10 +12,15 @@ Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final services = RadioServices.start();
 
-  // Cleanly stop mpv and remove playback.json if terminated via SIGTERM/SIGINT.
+  // Cleanly stop mpv, cancel any running Ask AI helper, and remove playback.json on SIGTERM/SIGINT.
   void handleSignal(ProcessSignal _) {
     services.playbackPublisher.clear();
-    unawaited(services.player.dispose().whenComplete(() => exit(0)));
+    unawaited(
+      Future.wait([
+        services.askAi.cancelAndWait(),
+        services.player.dispose(),
+      ]).whenComplete(() => exit(0)),
+    );
   }
 
   ProcessSignal.sigterm.watch().listen(handleSignal);

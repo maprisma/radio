@@ -3,6 +3,8 @@ export 'package:maprisma_core_kit/files.dart';
 export 'package:maprisma_core_kit/i18n.dart';
 export 'package:maprisma_core_kit/screenshot.dart';
 
+export 'src/ai_settings.dart';
+export 'src/ask_ai.dart';
 export 'src/categories.dart';
 export 'src/continents.dart';
 export 'src/favorites_store.dart';

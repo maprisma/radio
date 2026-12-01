@@ -43,11 +43,13 @@ class TopicSearchView extends StatefulWidget {
     required this.model,
     required this.onPlayContribution,
     required this.onOpenUrl,
+    this.onAskAi,
   });
 
   final RadioModel model;
   final void Function(AudioContribution contribution) onPlayContribution;
   final void Function(String url) onOpenUrl;
+  final VoidCallback? onAskAi;
 
   @override
   State<TopicSearchView> createState() => _TopicSearchViewState();
@@ -214,15 +216,41 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                             ),
                           );
 
+                          final askAiButton = widget.onAskAi == null
+                              ? null
+                              : OutlinedButton.icon(
+                                  key: const ValueKey('topic-ask-ai'),
+                                  onPressed: widget.onAskAi,
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 8,
+                                    ),
+                                  ),
+                                  icon: Icon(
+                                    Icons.auto_awesome_rounded,
+                                    size: 16,
+                                    color: scheme.primary,
+                                  ),
+                                  label: Text(tr('Ask AI for themes')),
+                                );
+
                           if (narrow) {
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 searchField,
                                 const SizedBox(height: 6),
-                                Align(
-                                  alignment: Alignment.centerRight,
-                                  child: sortControl,
+                                Wrap(
+                                  alignment: WrapAlignment.end,
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    ?askAiButton,
+                                    sortControl,
+                                  ],
                                 ),
                               ],
                             );
@@ -230,6 +258,10 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                           return Row(
                             children: [
                               Expanded(child: searchField),
+                              if (askAiButton != null) ...[
+                                const SizedBox(width: 8),
+                                askAiButton,
+                              ],
                               const SizedBox(width: 8),
                               sortControl,
                             ],

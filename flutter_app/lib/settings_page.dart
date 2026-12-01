@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:maprisma_ui/settings.dart';
@@ -33,6 +35,47 @@ class RadioSettingsPage extends StatelessWidget {
     final autoRotate = settings['auto_rotate'] != false;
     final dayNight = settings['day_night'] != false;
     final f12 = settings['screenshot_key'] != false;
+
+    final rawAiEnabled = settings['ai_enabled'];
+    final aiMode = rawAiEnabled == true
+        ? 'on'
+        : (rawAiEnabled == false ? 'off' : 'auto');
+    final aiHelperValue = normalizeAiHelperSetting(settings['ai_helper']);
+    final aiTokenHint = settings['ai_token_hint'] != false;
+    final readyHelpers = model.readyAiHelpers;
+    final autoResolved = resolveRadioAiHelper(
+      sharedHelper: model.sharedAiHelper,
+      helpers: readyHelpers,
+    );
+    final aiHelperChoices = <(String, String)>[
+      (
+        '',
+        autoResolved != null
+            ? trf('Automatic ({0})', [
+                autoResolved.local
+                    ? trf('{0} · Local', [autoResolved.name])
+                    : autoResolved.name,
+              ])
+            : tr('Automatic'),
+      ),
+      for (final h in readyHelpers)
+        (h.id, h.local ? trf('{0} · Local', [h.name]) : h.name),
+    ];
+    if (aiHelperValue.isNotEmpty &&
+        !aiHelperChoices.any((c) => c.$1 == aiHelperValue)) {
+      aiHelperChoices.add((aiHelperValue, aiHelperValue));
+    }
+    final readyNames = [
+      for (final h in readyHelpers)
+        h.local ? trf('{0} · Local', [h.name]) : h.name,
+    ];
+    final aiStatusDescription = model.aiHelpersLoading
+        ? tr('Checking AI helpers…')
+        : (readyNames.isEmpty
+              ? tr(
+                  'No AI agent or local LLM ready. Sign in to an AI CLI agent or start Ollama, llama-server, or LM Studio.',
+                )
+              : trf('Ready: {0}', [readyNames.join(', ')]));
 
     final sourceText = switch (model.catalogSource) {
       CatalogSource.live => tr('Live directory'),
@@ -174,6 +217,66 @@ class RadioSettingsPage extends StatelessWidget {
                         label: Text(tr('Import from Earth Radio Map')),
                       ),
                     ),
+                ],
+              ),
+              SettingsSection(
+                title: tr('AI'),
+                children: [
+                  SettingsChoice<String>(
+                    key: const ValueKey('settings-ai-enabled'),
+                    title: tr('Ask AI'),
+                    description: tr(
+                      'Topics scout, station finder, now playing context, and listening briefings via an AI agent or local LLM',
+                    ),
+                    value: aiMode,
+                    choices: [
+                      ('auto', tr('Automatic')),
+                      ('on', tr('Always on')),
+                      ('off', tr('Off')),
+                    ],
+                    onChanged: (v) => onSetting(
+                      'ai_enabled',
+                      v == 'on' ? true : (v == 'off' ? false : null),
+                    ),
+                  ),
+                  SettingsChoice<String>(
+                    key: const ValueKey('settings-ai-helper'),
+                    title: tr('AI helper'),
+                    description: tr(
+                      'Choose an AI agent or local LLM (Ollama, llama-server, LM Studio, or pi local models)',
+                    ),
+                    value: aiHelperValue,
+                    choices: aiHelperChoices,
+                    onChanged: (v) => onSetting('ai_helper', v),
+                  ),
+                  SettingsRow(
+                    key: const ValueKey('settings-ai-status'),
+                    title: tr('Available AI helpers'),
+                    description: aiStatusDescription,
+                    trailing: OutlinedButton.icon(
+                      key: const ValueKey('settings-ai-refresh'),
+                      onPressed: model.aiHelpersLoading
+                          ? null
+                          : () => unawaited(model.refreshAiHelpers()),
+                      icon: model.aiHelpersLoading
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh_rounded, size: 17),
+                      label: Text(tr('Refresh')),
+                    ),
+                  ),
+                  SettingsToggle(
+                    key: const ValueKey('settings-ai-token-hint'),
+                    title: tr('Show token usage hint'),
+                    description: tr(
+                      'Display a closable note on the Ask AI screen when using a cloud AI agent',
+                    ),
+                    value: aiTokenHint,
+                    onChanged: (v) => onSetting('ai_token_hint', v),
+                  ),
                 ],
               ),
               Padding(

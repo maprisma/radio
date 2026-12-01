@@ -111,6 +111,7 @@ class NowPlayingBar extends StatelessWidget {
     this.onToggleFavorite,
     this.onToggleScan,
     this.onSetSleepTimer,
+    this.onAskAi,
   });
 
   final RadioModel model;
@@ -122,6 +123,7 @@ class NowPlayingBar extends StatelessWidget {
   final void Function(RadioStation station)? onToggleFavorite;
   final VoidCallback? onToggleScan;
   final void Function(int minutes)? onSetSleepTimer;
+  final VoidCallback? onAskAi;
 
   @override
   Widget build(BuildContext context) {
@@ -402,6 +404,18 @@ class NowPlayingBar extends StatelessWidget {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (onAskAi != null && station != null)
+              IconButton(
+                key: const ValueKey('now-playing-ask-ai'),
+                tooltip: tr('Ask AI about this'),
+                visualDensity: VisualDensity.compact,
+                onPressed: onAskAi,
+                icon: Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 18,
+                  color: scheme.primary,
+                ),
+              ),
             if (isOnDemand && contribution != null)
               IconButton(
                 key: const ValueKey('now-playing-queue'),
