@@ -36,16 +36,21 @@ class FavoritesStore {
   List<RadioStation> load() {
     _items.clear();
     try {
-      final raw = readRegularNoFollow(filePath);
+      final raw = readRegularNoFollow(filePath, maxBytes: 4 * 1024 * 1024);
       if (raw.trim().isEmpty) return items;
       final decoded = jsonDecode(raw);
       final list = decoded is Map ? decoded['favorites'] : decoded;
       if (list is List) {
         final seen = <String>{};
         for (final entry in list) {
+          if (_items.length >= maxFavorites) break;
           if (entry is Map) {
-            final station =
-                RadioStation.fromJson(Map<String, dynamic>.from(entry));
+            final RadioStation? station;
+            try {
+              station = RadioStation.fromJson(Map<String, dynamic>.from(entry));
+            } on Object {
+              continue; // one bad entry never discards the others
+            }
             if (station != null && seen.add(station.uuid)) {
               _items.add(station);
             }
@@ -73,7 +78,7 @@ class FavoritesStore {
 
   /// Adds [station] to favorites if not present. Returns true if added.
   bool add(RadioStation station) {
-    if (contains(station.uuid)) return false;
+    if (contains(station.uuid) || _items.length >= maxFavorites) return false;
     _items.add(station);
     save();
     return true;
@@ -90,7 +95,7 @@ class FavoritesStore {
 
   /// Restores [station] at [index] (clamped), used for Undo after removal.
   void restoreAt(int index, RadioStation station) {
-    if (contains(station.uuid)) return;
+    if (contains(station.uuid) || _items.length >= maxFavorites) return;
     final clamped = index.clamp(0, _items.length);
     _items.insert(clamped, station);
     save();

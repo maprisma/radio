@@ -283,7 +283,8 @@ impl Tray {
             state::icon(state::look(&s.playback)).into(),
             vec![],
             tr("Maprisma Radio"),
-            state::status_line(s.shown, &s.playback),
+            // station names and ICY titles come from the network: never markup in the tooltip
+            state::tooltip_markup_safe(&state::status_line(s.shown, &s.playback)),
         )
     }
     #[zbus(property)]

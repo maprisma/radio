@@ -185,15 +185,20 @@ class MapTileCache {
     } on Object {
       return null;
     }
+    return _readTileFile(path);
+  }
+
+  /// One bounded read of our own regular tile file: never through a link, never blocking on a
+  /// FIFO, at most [maxTileBytes], fresh enough and a valid tile image.
+  static Uint8List? _readTileFile(String path) {
     try {
-      final lstat = FileStat.statSync(path);
-      if (lstat.type != FileSystemEntityType.file) return null;
-      if (FileSystemEntity.isLinkSync(path)) return null;
-      if (lstat.size <= 0 || lstat.size > maxTileBytes) return null;
-      if (DateTime.now().difference(lstat.modified) > tileCacheTtl) {
+      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) {
         return null;
       }
-      final bytes = File(path).readAsBytesSync();
+      final modified = File(path).lastModifiedSync();
+      if (DateTime.now().difference(modified) > tileCacheTtl) return null;
+      final bytes = readRegularBytes(path, maxBytes: maxTileBytes, follow: false, requireOwner: true);
+      if (bytes == null || bytes.isEmpty) return null;
       return isValidTileImageBytes(bytes) ? bytes : null;
     } on Object {
       return null;
@@ -259,19 +264,7 @@ class MapTileCache {
     } on Object {
       return null;
     }
-    try {
-      if (await FileSystemEntity.isLink(path)) return null;
-      final lstat = await FileStat.stat(path);
-      if (lstat.type != FileSystemEntityType.file) return null;
-      if (lstat.size <= 0 || lstat.size > maxTileBytes) return null;
-      if (DateTime.now().difference(lstat.modified) > tileCacheTtl) {
-        return null;
-      }
-      final bytes = await File(path).readAsBytes();
-      return isValidTileImageBytes(bytes) ? bytes : null;
-    } on Object {
-      return null;
-    }
+    return _readTileFile(path);
   }
 
   Future<Uint8List?> _runTileFetch(
@@ -289,7 +282,12 @@ class MapTileCache {
     if (_disposed || gen != _generation) return null;
     final cached = await _readCachedAsync(skinId, layer, z, wx, y);
     if (cached != null) return cached;
-    if (!allowNetwork || _disposed || gen != _generation) return null;
+    if (_disposed || gen != _generation) return null;
+    if (!allowNetwork) {
+      // offline: back off like a failed download instead of re-reading the disk every frame
+      _failedUntil[key] = DateTime.now().add(const Duration(seconds: 30));
+      return null;
+    }
 
     final host = Uri.parse(url).host.toLowerCase();
     final completer = Completer<Uint8List?>();
@@ -297,6 +295,7 @@ class MapTileCache {
     (_hostQueues[host] ??= Queue<_TileJob>()).addLast(job);
     _pumpHost(host);
     final bytes = await completer.future;
+    if (_disposed || gen != _generation) return null; // superseded while downloading
     if (bytes == null) {
       if (gen == _generation) {
         _failedUntil[key] = DateTime.now().add(const Duration(seconds: 30));
@@ -377,9 +376,8 @@ class MapTileCache {
     try {
       final path = tilePath(skinId, layer, z, x, y);
       makePrivateFolder(p.dirname(path));
-      final tmp = File('$path.tmp.$pid');
-      tmp.writeAsBytesSync(bytes, flush: true);
-      tmp.renameSync(path);
+      // exclusive O_NOFOLLOW 0600 temp file with a unique name, then an atomic rename
+      atomicPrivateWriteBytes(path, bytes);
       _writeCount++;
       if (_writeCount % 200 == 0) {
         unawaited(_pruneCache());

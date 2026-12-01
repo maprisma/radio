@@ -756,7 +756,11 @@ class RadioHomeState extends State<RadioHome> {
   }
 
   String _musicExportPath(String fileName) {
-    final home = Platform.environment['HOME'] ?? '/tmp';
+    final home = Platform.environment['HOME'] ?? '';
+    // never a shared /tmp: without a home folder the export fails (callers catch it)
+    if (!home.startsWith('/') || home == '/') {
+      throw const FileSystemException('No home folder for the export');
+    }
     final musicDir = Directory('$home/Music');
     final base = musicDir.existsSync() ? musicDir.path : home;
     return '$base/$fileName';

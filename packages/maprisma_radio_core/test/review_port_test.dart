@@ -148,4 +148,75 @@ void main() {
       expect(added, maxFavorites);
     });
   });
+
+  group('round 1 review fixes', () {
+    test('hostile numbers and casts drop only the bad entry', () {
+      expect(RadioStation.fromRadioBrowserJson({'stationuuid': 5, 'name': 'X', 'url': 'https://e.org/s'}), isNull);
+      final st = RadioStation.fromRadioBrowserJson(jsonDecode(
+        '{"stationuuid":"96062a7b-0601-11e8-ae97-52543be04c81","name":"S","url":"https://e.org/s",'
+        '"bitrate":${'9' * 400},"votes":"x","homepage":"http://127.0.0.1/","favicon":"http://10.0.0.1/x.png"}',
+      ) as Map<String, dynamic>);
+      expect(st, isNotNull);
+      expect(st!.bitrate, 0); // Infinity is not a bitrate: ignored, the station is kept
+      expect(st.homepage, isEmpty);
+      expect(st.favicon, isEmpty);
+      final fav = RadioStation.fromJson({'uuid': 'u', 'name': 'N', 'streamUrl': 'https://e.org/s',
+        'homepage': 'http://192.168.1.1/', 'favicon': 'http://127.0.0.1:8080/', 'lat': double.infinity});
+      expect(fav!.homepage, isEmpty);
+      expect(fav.favicon, isEmpty);
+      final c = AudioContribution.fromJson(jsonDecode(
+        '{"id":"a","title":"T","audioUrl":"https://e.org/a.mp3","providerId":"p","durationSec":${'9' * 400}}',
+      ) as Map<String, dynamic>);
+      expect(c == null || c.durationSec <= maxDurationSeconds, isTrue);
+    });
+
+    test('RSS scanner survives characters that grow when lower-cased', () {
+      const feed = CuratedRssFeed(id: 'f', broadcaster: 'B', broadcasterGroup: 'B', showTitle: 'S',
+        language: 'en', url: 'https://e.org/feed.xml');
+      final xml = '<rss><channel><title>İİİİ</title><item><title>İstanbul İİ news</title>'
+          '<enclosure url="https://e.org/a.mp3" type="audio/mpeg"/><pubDate>Mon, 01 Dec 2026 10:00:00 GMT</pubDate>'
+          '</item></channel></rss>';
+      expect(asciiLower('AİZ').length, 3);
+      final items = PublicRadioRssProvider.parseRssXml(xml, feed: feed);
+      expect(items.single.title, contains('İstanbul'));
+    });
+
+    test('stream titles are cleaned and capped', () {
+      expect(cleanStreamTitle('a\u0000b\u0085c   d'), 'a b c d');
+      expect(cleanStreamTitle('x' * 5000).length, 256);
+    });
+
+    test('tile cache never reads through a link and writes private files', () {
+      final dir = Directory.systemTemp.createTempSync('mr-tiles');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final cache = MapTileCache(cacheDir: dir.path, allowNetwork: false);
+      final path = cache.tilePath('osm', 'base', 3, 4, 2);
+      Directory(File(path).parent.path).createSync(recursive: true);
+      final secret = File('${dir.path}/secret.png')..writeAsBytesSync(List<int>.filled(100, 1));
+      Link(path).createSync(secret.path);
+      expect(cache.readCachedSync('osm', 'base', 3, 4, 2), isNull);
+    });
+
+    test('runtime folder fallback is a fresh private folder', () {
+      final paths = RadioPaths(env: const {'HOME': '/home/x'});
+      final dir = paths.runtimeDir;
+      expect(dir, isNot(contains('maprisma-radio-$pid')));
+      expect(FileStat.statSync(dir).mode & 0x1ff, 0x1c0);
+      expect(paths.runtimeDir, dir);
+    });
+
+    test('favorites: one bad entry keeps the others, load is capped', () {
+      final dir = Directory.systemTemp.createTempSync('mr-fav2');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      File('${dir.path}/favorites.json').writeAsStringSync(jsonEncode({
+        'favorites': [
+          {'uuid': 7, 'name': 'bad'},
+          for (var i = 0; i < maxFavorites + 10; i++)
+            {'uuid': 'u$i', 'name': 'S$i', 'streamUrl': 'https://example.org/$i.mp3'},
+        ],
+      }));
+      final store = FavoritesStore('${dir.path}/favorites.json')..load();
+      expect(store.items.length, maxFavorites);
+    });
+  });
 }

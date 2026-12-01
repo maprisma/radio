@@ -126,6 +126,16 @@ double? clampMediaSeconds(Object? value) {
   return d.clamp(0.0, maxMediaSeconds).toDouble();
 }
 
+/// Stream metadata as shown and passed on (MPRIS, tooltips, clipboard): control characters
+/// become spaces, runs of spaces collapse, at most 256 characters.
+String cleanStreamTitle(String raw) {
+  final clean = raw
+      .replaceAll(RegExp(r'[\u0000-\u001f\u007f-\u009f]'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  return clean.length > 256 ? clean.substring(0, 256) : clean;
+}
+
 /// Splits UTF-8 bytes into lines, dropping every line longer than [maxBytes] (never buffers more).
 class BoundedLineSplitter extends StreamTransformerBase<List<int>, String> {
   const BoundedLineSplitter(this.maxBytes);
@@ -139,21 +149,20 @@ class BoundedLineSplitter extends StreamTransformerBase<List<int>, String> {
       var start = 0;
       for (var i = 0; i < chunk.length; i++) {
         if (chunk[i] != 0x0a) continue;
-        if (!skipping) {
+        if (!skipping && buf.length + (i - start) <= maxBytes) {
           buf.add(chunk.sublist(start, i));
-          if (buf.length <= maxBytes) {
-            yield utf8.decode(buf.takeBytes(), allowMalformed: true);
-          }
+          yield utf8.decode(buf.takeBytes(), allowMalformed: true);
         }
         buf.clear();
         skipping = false;
         start = i + 1;
       }
       if (!skipping && start < chunk.length) {
-        buf.add(chunk.sublist(start));
-        if (buf.length > maxBytes) {
+        if (buf.length + (chunk.length - start) > maxBytes) {
           buf.clear();
           skipping = true;
+        } else {
+          buf.add(chunk.sublist(start));
         }
       }
     }
@@ -223,6 +232,10 @@ class MpvRadioPlayer implements RadioPlayer {
         final name = p.basename(entity.path);
         final match = re.firstMatch(name);
         if (match == null) continue;
+        // only real sockets in our own folder, never links or other entries
+        if (FileSystemEntity.typeSync(entity.path, followLinks: false) != FileSystemEntityType.unixDomainSock) {
+          continue;
+        }
         final ownerPid = int.tryParse(match.group(1)!) ?? 0;
         if (ownerPid <= 0 || ownerPid == pid) continue;
         if (Directory('/proc/$ownerPid').existsSync()) continue;
@@ -299,8 +312,20 @@ class MpvRadioPlayer implements RadioPlayer {
     if (_disposed) return false;
 
     final sockFile = File(socketPath);
-    makePrivateFolder(sockFile.parent.path);
-    if (FileSystemEntity.typeSync(socketPath) !=
+    try {
+      makePrivateFolder(sockFile.parent.path);
+      // the IPC socket controls mpv: its folder must be this account's own 0700 folder
+      requirePrivateFolder(sockFile.parent.path);
+    } on Object {
+      _emit(
+        _snapshot.copyWith(
+          status: PlaybackStatus.error,
+          errorMessage: 'The runtime folder for mpv is not private',
+        ),
+      );
+      return false;
+    }
+    if (FileSystemEntity.typeSync(socketPath, followLinks: false) !=
         FileSystemEntityType.notFound) {
       try {
         sockFile.deleteSync();
@@ -544,7 +569,7 @@ class MpvRadioPlayer implements RadioPlayer {
       case 'metadata':
         if (_snapshot.isOnDemand) return;
         if (data is Map) {
-          final title = _extractIcyTitle(data) ?? '';
+          final title = cleanStreamTitle(_extractIcyTitle(data) ?? '');
           if (title.isNotEmpty) {
             _hasIcyMetadata = true;
             if (title != _snapshot.streamTitle) {
@@ -557,7 +582,7 @@ class MpvRadioPlayer implements RadioPlayer {
       case 'media-title':
         if (_snapshot.isOnDemand) return;
         if (data is String) {
-          final cleaned = data.trim();
+          final cleaned = cleanStreamTitle(data);
           final stationUrl = _snapshot.station?.streamUrl ?? '';
           if (!_hasIcyMetadata &&
               cleaned.isNotEmpty &&
@@ -737,7 +762,7 @@ class MpvRadioPlayer implements RadioPlayer {
           streamTitle: contribution.title,
           isOnDemand: true,
           positionSec: 0.0,
-          durationSec: contribution.durationSec.toDouble(),
+          durationSec: clampMediaSeconds(contribution.durationSec) ?? 0.0,
           contribution: contribution,
           clearLiveCodec: true,
           clearLiveBitrate: true,
@@ -753,7 +778,7 @@ class MpvRadioPlayer implements RadioPlayer {
     _wantPlaying = true;
     _hasIcyMetadata = false;
     _onDemandFileLoaded = false;
-    final safeStart = startAtSec > 0 ? startAtSec : 0.0;
+    final safeStart = clampMediaSeconds(startAtSec) ?? 0.0;
     _pendingSeekSec = safeStart;
     final gen = ++_generation;
 
@@ -802,6 +827,7 @@ class MpvRadioPlayer implements RadioPlayer {
     if (_disposed || _generation != gen || !_wantPlaying) return;
     if (!public) {
       _wantPlaying = false;
+      _sendCommand(['stop']); // never leave the previous station playing behind the error
       _emit(
         _snapshot.copyWith(
           status: PlaybackStatus.error,
@@ -947,7 +973,7 @@ class MpvRadioPlayer implements RadioPlayer {
       }
     }
 
-    if (FileSystemEntity.typeSync(socketPath) !=
+    if (FileSystemEntity.typeSync(socketPath, followLinks: false) !=
         FileSystemEntityType.notFound) {
       try {
         File(socketPath).deleteSync();

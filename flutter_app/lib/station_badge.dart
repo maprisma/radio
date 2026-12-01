@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
-/// Compact station avatar showing lazy favicon (capped decode size) or a crisp radio icon fallback.
+/// Compact station avatar: a crisp radio icon (no remote logos are loaded).
 class StationBadge extends StatelessWidget {
   const StationBadge({
     super.key,
@@ -39,17 +39,9 @@ class StationBadge extends StatelessWidget {
         border: Border.all(color: borderColor, width: active ? 1.5 : 1),
       ),
       clipBehavior: Clip.antiAlias,
-      child: station.favicon.isNotEmpty
-          ? Image.network(
-              station.favicon,
-              width: size,
-              height: size,
-              fit: BoxFit.cover,
-              cacheWidth: (size * 2).round(),
-              cacheHeight: (size * 2).round(),
-              errorBuilder: (_, _, _) => fallback(),
-            )
-          : fallback(),
+      // Station logos are not downloaded: their addresses come from a public directory anyone
+      // can edit (Image.network would follow redirects into the local network, unbounded).
+      child: fallback(),
     );
   }
 }

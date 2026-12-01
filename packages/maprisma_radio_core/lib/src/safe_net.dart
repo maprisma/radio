@@ -159,7 +159,9 @@ Future<ConnectionTask<Socket>> publicOnlyConnection(Uri uri, String? proxyHost, 
   if (proxyHost != null) {
     throw const BlockedHostException('proxies are not used');
   }
-  final secure = uri.scheme.toLowerCase() == 'https';
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme != 'http' && scheme != 'https') throw const BlockedHostException('only http(s)');
+  final secure = scheme == 'https';
   final port = uri.hasPort ? uri.port : (secure ? 443 : 80);
   if (port <= 0 || port > 65535) throw const BlockedHostException('invalid port');
   final addrs = await resolvePublic(uri.host);

@@ -9,6 +9,31 @@ import 'categories.dart';
 import 'station.dart';
 import 'safe_net.dart';
 
+/// A JSON string field or null: hostile replies never cause cast errors.
+String? _tStr(Object? v) => v is String ? v : null;
+
+/// A JSON duration in seconds, clamped to [0, maxDurationSeconds]; 0 when not a finite number.
+int _tSecs(Object? v) => v is num && v.isFinite ? v.clamp(0, maxDurationSeconds).toInt() : 0;
+
+/// A finite JSON integer (e.g. a timestamp), clamped to a DateTime-safe range; 0 otherwise.
+int _tInt(Object? v) => v is num && v.isFinite ? v.clamp(0, 253402300799999).toInt() : 0;
+
+/// Lower-cases only A–Z, so the result has exactly the same UTF-16 length (String.toLowerCase
+/// turns "İ" into two code units, which shifted every later tag offset in the RSS scanner).
+String asciiLower(String text) {
+  final units = text.codeUnits;
+  var changed = false;
+  final out = List<int>.of(units);
+  for (var i = 0; i < out.length; i++) {
+    final c = out[i];
+    if (c >= 0x41 && c <= 0x5a) {
+      out[i] = c + 0x20;
+      changed = true;
+    }
+  }
+  return changed ? String.fromCharCodes(out) : text;
+}
+
 /// Items taken from one provider answer (like the RSS parser's cap).
 const int maxProviderItems = 120;
 
@@ -107,28 +132,28 @@ class AudioContribution {
   };
 
   static AudioContribution? fromJson(Map<String, dynamic> json) {
-    final id = (json['id'] as String? ?? '').trim();
-    final title = (json['title'] as String? ?? '').trim();
-    final audioUrl = (json['audioUrl'] as String? ?? '').trim();
-    final providerId = (json['providerId'] as String? ?? '').trim();
+    final id = (_tStr(json['id']) ?? '').trim();
+    final title = (_tStr(json['title']) ?? '').trim();
+    final audioUrl = (_tStr(json['audioUrl']) ?? '').trim();
+    final providerId = (_tStr(json['providerId']) ?? '').trim();
     if (id.isEmpty ||
         title.isEmpty ||
         providerId.isEmpty ||
         !isSafeStreamUrl(audioUrl)) {
       return null;
     }
-    final cover = (json['coverUrl'] as String? ?? '').trim();
-    final web = (json['webUrl'] as String? ?? '').trim();
-    final rawDuration = (json['durationSec'] as num?)?.toInt() ?? 0;
+    final cover = (_tStr(json['coverUrl']) ?? '').trim();
+    final web = (_tStr(json['webUrl']) ?? '').trim();
+    final rawDuration = _tSecs(json['durationSec']);
     return AudioContribution(
       id: id,
       title: title,
-      broadcaster: (json['broadcaster'] as String? ?? '').trim(),
-      showTitle: (json['showTitle'] as String? ?? '').trim(),
-      summary: (json['summary'] as String? ?? '').trim(),
-      publishedAt: (json['publishedAt'] as String? ?? '').trim(),
+      broadcaster: (_tStr(json['broadcaster']) ?? '').trim(),
+      showTitle: (_tStr(json['showTitle']) ?? '').trim(),
+      summary: (_tStr(json['summary']) ?? '').trim(),
+      publishedAt: (_tStr(json['publishedAt']) ?? '').trim(),
       durationSec: rawDuration < 0 ? 0 : rawDuration,
-      language: (json['language'] as String? ?? '').trim().toLowerCase(),
+      language: (_tStr(json['language']) ?? '').trim().toLowerCase(),
       audioUrl: audioUrl,
       coverUrl: isSafeStreamUrl(cover) ? cover : '',
       webUrl: isSafeStreamUrl(web) ? web : '',
@@ -387,18 +412,19 @@ class DefaultTopicHttpClient implements TopicHttpClient {
       if (bodyRemaining <= Duration.zero) {
         throw TimeoutException('Topic search body timed out');
       }
-      await for (final chunk in res.timeout(bodyRemaining)) {
-        if (DateTime.now().isAfter(deadline)) {
-          throw TimeoutException('Topic search body timed out');
+      // one overall deadline for the whole body (a per-chunk timeout lets a drip run longer)
+      final stream = res;
+      await () async {
+        await for (final chunk in stream) {
+          builder.add(chunk);
+          if (builder.length > maxBytes) {
+            throw TopicSearchException(
+              TopicErrorKind.parse,
+              'Response exceeded ${maxBytes ~/ 1024} KiB cap',
+            );
+          }
         }
-        builder.add(chunk);
-        if (builder.length > maxBytes) {
-          throw TopicSearchException(
-            TopicErrorKind.parse,
-            'Response exceeded ${maxBytes ~/ 1024} KiB cap',
-          );
-        }
-      }
+      }().timeout(bodyRemaining);
       final text = utf8.decode(builder.takeBytes(), allowMalformed: true);
       return TopicHttpResponse(statusCode: res.statusCode, body: text);
     } finally {
@@ -555,8 +581,8 @@ class ArdAudiothekProvider implements TopicSearchProvider {
       if (audios is List) {
         for (final a in audios) {
           if (a is! Map) continue;
-          final primary = (a['url'] as String? ?? '').trim();
-          final dl = (a['downloadUrl'] as String? ?? '').trim();
+          final primary = (_tStr(a['url']) ?? '').trim();
+          final dl = (_tStr(a['downloadUrl']) ?? '').trim();
           if (isSafeStreamUrl(primary)) {
             audioUrl = primary;
             break;
@@ -584,22 +610,22 @@ class ArdAudiothekProvider implements TopicSearchProvider {
       final image = raw['image'];
       var coverUrl = '';
       if (image is Map) {
-        final tpl = (image['url1X1'] as String? ?? '').trim();
+        final tpl = (_tStr(image['url1X1']) ?? '').trim();
         if (tpl.isNotEmpty) {
           final resolved = tpl.replaceAll('{width}', '256');
           if (isSafeStreamUrl(resolved)) coverUrl = resolved;
         }
       }
 
-      final sharingUrl = (raw['sharingUrl'] as String? ?? '').trim();
+      final sharingUrl = (_tStr(raw['sharingUrl']) ?? '').trim();
       final webUrl = isSafeStreamUrl(sharingUrl) ? sharingUrl : '';
 
-      final duration = (raw['duration'] as num?)?.toInt() ?? 0;
+      final duration = _tSecs(raw['duration']);
       final publishedAt = _normalizeIsoDate(
-        (raw['publishDate'] as String? ?? '').trim(),
+        (_tStr(raw['publishDate']) ?? '').trim(),
       );
       final summary = _stripHtmlAndCollapse(
-        (raw['summary'] as String? ?? '').trim(),
+        (_tStr(raw['summary']) ?? '').trim(),
       );
 
       out.add(
@@ -940,7 +966,7 @@ class PublicRadioRssProvider implements TopicSearchProvider {
     required CuratedRssFeed feed,
     int maxItems = 60,
   }) {
-    final lower = xml.toLowerCase();
+    final lower = asciiLower(xml); // same length as xml: offsets stay valid
     if (lower.contains('<!doctype') || lower.contains('<!entity')) {
       throw const TopicSearchException(
         TopicErrorKind.parse,
@@ -1114,7 +1140,7 @@ class PublicRadioRssProvider implements TopicSearchProvider {
     final imgText = _extractTagText(block, blockLower, 'image');
     if (imgText.isNotEmpty) {
       final url = _decodeXmlEntities(
-        _stripCdata(_extractTagText(imgText, imgText.toLowerCase(), 'url')),
+        _stripCdata(_extractTagText(imgText, asciiLower(imgText), 'url')),
       ).trim();
       if (isSafeStreamUrl(url)) return url;
     }
@@ -1232,18 +1258,18 @@ class ItunesPodcastProvider implements TopicSearchProvider {
     final out = <AudioContribution>[];
     for (final raw in results.take(maxProviderItems)) {
       if (raw is! Map) continue;
-      final audioUrl = (raw['episodeUrl'] as String? ?? '').trim();
+      final audioUrl = (_tStr(raw['episodeUrl']) ?? '').trim();
       final title = _cleanWhitespace('${raw['trackName'] ?? ''}');
       if (title.isEmpty || !isSafeStreamUrl(audioUrl)) continue;
 
       final showTitle = _cleanWhitespace('${raw['collectionName'] ?? ''}');
       final rawDesc =
-          (raw['description'] as String?) ??
-          (raw['shortDescription'] as String?) ??
+          (_tStr(raw['description'])) ??
+          (_tStr(raw['shortDescription'])) ??
           '';
       final summary = _stripHtmlAndCollapse(rawDesc);
       final publishedAt = _normalizeIsoDate(
-        (raw['releaseDate'] as String? ?? '').trim(),
+        (_tStr(raw['releaseDate']) ?? '').trim(),
       );
       final rawMillis = raw['trackTimeMillis'];
       // huge or non-finite numbers (a 400-digit integer decodes to Infinity) never abort the parse
@@ -1252,15 +1278,15 @@ class ItunesPodcastProvider implements TopicSearchProvider {
           : (rawMillis is num && rawMillis > 0 ? maxDurationSeconds : 0);
 
       final rawCover =
-          (raw['artworkUrl160'] as String?) ??
-          (raw['artworkUrl600'] as String?) ??
-          (raw['artworkUrl60'] as String?) ??
+          (_tStr(raw['artworkUrl160'])) ??
+          (_tStr(raw['artworkUrl600'])) ??
+          (_tStr(raw['artworkUrl60'])) ??
           '';
       final coverUrl = isSafeStreamUrl(rawCover.trim()) ? rawCover.trim() : '';
 
       final rawWeb =
-          (raw['trackViewUrl'] as String?) ??
-          (raw['collectionViewUrl'] as String?) ??
+          (_tStr(raw['trackViewUrl'])) ??
+          (_tStr(raw['collectionViewUrl'])) ??
           '';
       final webUrl = isSafeStreamUrl(rawWeb.trim()) ? rawWeb.trim() : '';
 
@@ -1504,7 +1530,7 @@ class TopicSearchAggregator {
     final path = cacheFilePath;
     if (path == null || path.isEmpty) return;
     try {
-      final raw = readRegularNoFollow(path);
+      final raw = readRegularNoFollow(path, maxBytes: 4 * 1024 * 1024);
       if (raw.trim().isEmpty) return;
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return;
@@ -1513,7 +1539,7 @@ class TopicSearchAggregator {
       final nowMs = _clock().millisecondsSinceEpoch;
       queries.forEach((key, value) {
         if (key is! String || value is! Map) return;
-        final ts = (value['fetchedAtMs'] as num?)?.toInt() ?? 0;
+        final ts = _tInt(value['fetchedAtMs']);
         final age = nowMs - ts;
         if (ts <= 0 || age < 0 || age >= queryCacheTtl.inMilliseconds) return;
         final rawItems = value['items'];
@@ -1739,7 +1765,7 @@ String _parseRssDateToIso(String raw) {
 int _parseDurationString(String raw) {
   if (raw.isEmpty) return 0;
   final direct = int.tryParse(raw);
-  if (direct != null) return direct < 0 ? 0 : direct;
+  if (direct != null) return direct.clamp(0, maxDurationSeconds);
   final parts = raw.split(':').map((e) => int.tryParse(e.trim())).toList();
   if (parts.any((e) => e == null)) return 0;
   if (parts.length == 2) {

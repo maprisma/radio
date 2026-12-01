@@ -8,6 +8,10 @@ Security fixes ported from the Earth Radio Map marketplace review:
 - **Stream host check:** before mpv opens a station or episode, its host is resolved and refused when it points into the local network.
 - **Stricter URLs:** stream, homepage and cover URLs must be printable ASCII without credentials or backslashes, with a valid port; local names (`.lan`, `.internal`, `.home.arpa`) are refused.
 - **Bounded data:** mpv IPC lines are capped at 256 KiB (stream metadata cannot exhaust memory) and a bad line never stops playback updates; media times are clamped; Radio Browser answers, directory cache, ARD/iTunes results and favorites imports are capped; a huge iTunes duration no longer breaks Podcast search; click reports only for real station UUIDs.
+- **No remote station logos:** station favicons are no longer downloaded (their addresses come from a public directory; the image loader followed redirects into the local network without limits); homepage and logo addresses from imports are checked like stream URLs.
+- **Sturdier parsing:** hostile numbers or field types in Radio Browser, ARD, iTunes, cache and favorites data now drop only the bad entry; RSS feeds with characters such as "İ" no longer break the scanner; stream titles are cleaned and capped at 256 characters.
+- **Private files:** without `XDG_RUNTIME_DIR` the mpv socket folder is a fresh private `mkdtemp` folder (never a guessable `/tmp` name), and mpv refuses to start in a folder that is not this account's own 0700 folder; map tiles are read without following links and written as private files; the directory cache and favorites are read with limits matching their sizes (a large cache or favorites file was silently ignored before).
+- **Bar icon (KDE/SNI):** station names and song titles in the tray tooltip are escaped (no markup).
 - **CBC feed fixed:** Topic Search now uses a short user agent (CBC's CDN stalled requests whose agent contained a URL).
 
 ## 0.7.0 — 2026-12-01

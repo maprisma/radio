@@ -4,6 +4,24 @@ import 'categories.dart';
 import 'continents.dart';
 import 'safe_net.dart';
 
+/// A JSON string field or null (never a cast error on hostile data).
+String? _jStr(Object? v) => v is String ? v : null;
+
+/// A JSON number as a bounded int; 0 for anything else (huge numbers decode to Infinity).
+int _jInt(Object? v) =>
+    v is num && v.isFinite ? v.clamp(-0x7fffffff, 0x7fffffff).toInt() : 0;
+
+int? _jIntOrNull(Object? v) =>
+    v is num && v.isFinite ? v.clamp(-0x7fffffff, 0x7fffffff).toInt() : null;
+
+/// A finite JSON number as double, else null.
+double? _jDouble(Object? v) => v is num && v.isFinite ? v.toDouble() : null;
+
+String _safeUrlOrEmpty(String? v) {
+  final t = (v ?? '').trim();
+  return t.isNotEmpty && isSafeStreamUrl(t) ? t : '';
+}
+
 bool _isBlockedHost(String hostname) {
   // same rules as safe_net.dart: local names, odd numeric IPv4 forms and every non-public
   // IP literal (CGNAT, NAT64, 6to4/Teredo, ULA, link-local …) are refused
@@ -183,18 +201,26 @@ class RadioStation {
   /// Parse a station from the Radio Browser API JSON payload.
   /// Returns null if the station has no valid HTTP(S) stream URL or empty name.
   static RadioStation? fromRadioBrowserJson(Map<String, dynamic> json) {
-    final uuid = (json['stationuuid'] as String? ?? '').trim();
-    final name = _cleanName(json['name'] as String? ?? '');
+    try {
+      return _fromRadioBrowserJson(json);
+    } on Object {
+      return null; // one hostile entry never aborts a whole list
+    }
+  }
+
+  static RadioStation? _fromRadioBrowserJson(Map<String, dynamic> json) {
+    final uuid = (_jStr(json['stationuuid']) ?? '').trim();
+    final name = _cleanName(_jStr(json['name']) ?? '');
     if (uuid.isEmpty || name.isEmpty) return null;
 
-    final resolved = (json['url_resolved'] as String? ?? '').trim();
-    final rawUrl = (json['url'] as String? ?? '').trim();
+    final resolved = (_jStr(json['url_resolved']) ?? '').trim();
+    final rawUrl = (_jStr(json['url']) ?? '').trim();
     final streamUrl = isSafeStreamUrl(resolved)
         ? resolved
         : (isSafeStreamUrl(rawUrl) ? rawUrl : '');
     if (streamUrl.isEmpty) return null;
 
-    final tagText = json['tags'] is String ? json['tags'] as String : '';
+    final tagText = _jStr(json['tags']) ?? '';
     // only the first 4 KiB of tags are looked at (12 are kept): a huge tag list costs nothing
     final rawTags = (tagText.length > 4096 ? tagText.substring(0, 4096) : tagText)
         .split(',')
@@ -222,7 +248,7 @@ class RadioStation {
         rawLon <= 180 &&
         !(rawLat.abs() < 0.0001 && rawLon.abs() < 0.0001);
 
-    final countryCode = (json['countrycode'] as String? ?? '')
+    final countryCode = (_jStr(json['countrycode']) ?? '')
         .trim()
         .toUpperCase();
     double? finalLat = validGeo ? rawLat : null;
@@ -237,8 +263,8 @@ class RadioStation {
       }
     }
 
-    final favicon = (json['favicon'] as String? ?? '').trim();
-    final homepage = (json['homepage'] as String? ?? '').trim();
+    final favicon = (_jStr(json['favicon']) ?? '').trim();
+    final homepage = (_jStr(json['homepage']) ?? '').trim();
 
     return RadioStation(
       uuid: uuid,
@@ -247,14 +273,14 @@ class RadioStation {
       homepage: isSafeStreamUrl(homepage) ? homepage : '',
       favicon: isSafeStreamUrl(favicon) ? favicon : '',
       tags: rawTags,
-      country: _cleanCountry(json['country'] as String? ?? ''),
+      country: _cleanCountry(_jStr(json['country']) ?? ''),
       countryCode: countryCode,
-      state: (json['state'] as String? ?? '').trim(),
-      language: (json['language'] as String? ?? '').trim(),
-      codec: (json['codec'] as String? ?? '').trim().toUpperCase(),
-      bitrate: (json['bitrate'] as num?)?.toInt() ?? 0,
-      votes: (json['votes'] as num?)?.toInt() ?? 0,
-      clickCount: (json['clickcount'] as num?)?.toInt() ?? 0,
+      state: (_jStr(json['state']) ?? '').trim(),
+      language: (_jStr(json['language']) ?? '').trim(),
+      codec: (_jStr(json['codec']) ?? '').trim().toUpperCase(),
+      bitrate: _jInt(json['bitrate']),
+      votes: _jInt(json['votes']),
+      clickCount: _jInt(json['clickcount']),
       lat: finalLat,
       lon: finalLon,
       estimatedGeo: estimatedGeo,
@@ -263,13 +289,21 @@ class RadioStation {
 
   /// Parse a station from our compact cache / favorites JSON format (also accepts Earth Radio Map snake_case).
   static RadioStation? fromJson(Map<String, dynamic> json) {
-    final uuid = (json['uuid'] as String? ?? json['stationuuid'] as String? ?? '')
+    try {
+      return _fromJson(json);
+    } on Object {
+      return null;
+    }
+  }
+
+  static RadioStation? _fromJson(Map<String, dynamic> json) {
+    final uuid = (_jStr(json['uuid']) ?? _jStr(json['stationuuid']) ?? '')
         .trim();
-    final name = (json['name'] as String? ?? '').trim();
+    final name = (_jStr(json['name']) ?? '').trim();
     final streamUrl =
-        (json['streamUrl'] as String? ??
-                json['url_resolved'] as String? ??
-                json['url'] as String? ??
+        (_jStr(json['streamUrl']) ??
+                _jStr(json['url_resolved']) ??
+                _jStr(json['url']) ??
                 '')
             .trim();
     if (uuid.isEmpty || name.isEmpty || !isSafeStreamUrl(streamUrl)) {
@@ -280,11 +314,11 @@ class RadioStation {
         ? rawTags.take(32).whereType<String>().map((t) => t.length > 200 ? t.substring(0, 200) : t).toList()
         : const <String>[];
     final cc =
-        (json['countryCode'] as String? ?? json['country_code'] as String? ?? '')
+        (_jStr(json['countryCode']) ?? _jStr(json['country_code']) ?? '')
             .trim()
             .toUpperCase();
-    var lat = (json['lat'] as num?)?.toDouble();
-    var lon = (json['lon'] as num?)?.toDouble();
+    var lat = _jDouble(json['lat']);
+    var lon = _jDouble(json['lon']);
     var estimatedGeo =
         json['estimatedGeo'] == true || json['estimated_geo'] == true;
     if ((lat == null || lon == null) && cc.isNotEmpty) {
@@ -296,29 +330,29 @@ class RadioStation {
       }
     }
     final customName =
-        (json['customName'] as String? ?? json['custom_name'] as String?)
+        (_jStr(json['customName']) ?? _jStr(json['custom_name']))
             ?.trim();
-    final group = (json['group'] as String?)?.trim();
+    final group = (_jStr(json['group']))?.trim();
     return RadioStation(
       uuid: uuid,
       name: name,
       streamUrl: streamUrl,
-      homepage: json['homepage'] as String? ?? '',
-      favicon: json['favicon'] as String? ?? '',
+      homepage: _safeUrlOrEmpty(_jStr(json['homepage'])),
+      favicon: _safeUrlOrEmpty(_jStr(json['favicon'])),
       tags: tags,
-      country: json['country'] as String? ?? '',
+      country: _jStr(json['country']) ?? '',
       countryCode: cc,
-      state: json['state'] as String? ?? '',
-      language: json['language'] as String? ?? '',
-      codec: json['codec'] as String? ?? '',
-      bitrate: (json['bitrate'] as num?)?.toInt() ?? 0,
-      votes: (json['votes'] as num?)?.toInt() ?? 0,
+      state: _jStr(json['state']) ?? '',
+      language: _jStr(json['language']) ?? '',
+      codec: _jStr(json['codec']) ?? '',
+      bitrate: _jInt(json['bitrate']),
+      votes: _jInt(json['votes']),
       clickCount:
-          ((json['clickCount'] ?? json['click_count']) as num?)?.toInt() ?? 0,
+          _jInt(json['clickCount'] ?? json['click_count']),
       lat: lat,
       lon: lon,
       estimatedGeo: estimatedGeo,
-      categoryMask: (json['categoryMask'] as num?)?.toInt(),
+      categoryMask: _jIntOrNull(json['categoryMask']),
       customName: (customName != null && customName.isNotEmpty)
           ? customName
           : null,

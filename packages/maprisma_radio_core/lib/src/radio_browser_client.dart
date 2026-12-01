@@ -12,6 +12,8 @@ import 'safe_net.dart';
 /// Most stations read back from the directory cache.
 const int maxCachedStations = 6000;
 
+final RegExp _mirrorName = RegExp(r'^[a-z0-9-]{1,63}\.api\.radio-browser\.info$');
+
 final RegExp _stationUuid = RegExp(
   r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
 );
@@ -44,7 +46,7 @@ class RadioBrowserClient {
   /// Loads cached stations from disk if available. Returns `(stations, isFresh)`.
   (List<RadioStation> stations, bool isFresh) loadCache() {
     try {
-      final raw = readRegularNoFollow(cacheFilePath);
+      final raw = readRegularNoFollow(cacheFilePath, maxBytes: 16 * 1024 * 1024);
       if (raw.trim().isEmpty) return (const [], false);
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return (const [], false);
@@ -91,9 +93,10 @@ class RadioBrowserClient {
       for (final ip in ips.take(4)) {
         try {
           final rev = await ip.reverse().timeout(const Duration(seconds: 2));
-          if (rev.host.endsWith('.api.radio-browser.info') &&
-              !pool.contains(rev.host)) {
-            pool.add(rev.host);
+          // a PTR answer is only a name: accept plain Radio Browser server names only
+          final name = rev.host.toLowerCase();
+          if (_mirrorName.hasMatch(name) && !pool.contains(name)) {
+            pool.add(name);
           }
         } on Object {
           // Ignore reverse DNS failure.
@@ -117,7 +120,9 @@ class RadioBrowserClient {
     for (final host in mirrors) {
       final client = publicHttpClient(userAgent: userAgent);
       try {
-        final uri = Uri.parse('https://$host$pathAndQuery');
+        if (!_mirrorName.hasMatch(host)) continue;
+        final parsed = Uri.parse(pathAndQuery);
+        final uri = Uri(scheme: 'https', host: host, path: parsed.path, query: parsed.hasQuery ? parsed.query : null);
         final deadline = DateTime.now().add(timeout);
         var currentUri = uri;
         HttpClientResponse? res;
@@ -139,7 +144,7 @@ class RadioBrowserClient {
             }
             final next = currentUri.resolve(loc);
             if (next.scheme.toLowerCase() != 'https' ||
-                !next.host.toLowerCase().endsWith('.api.radio-browser.info')) {
+                !_mirrorName.hasMatch(next.host.toLowerCase())) {
               res = null;
               break;
             }
@@ -168,16 +173,17 @@ class RadioBrowserClient {
         if (bodyRemaining <= Duration.zero) {
           throw TimeoutException('Radio Browser body timed out');
         }
-        await for (final chunk in res.timeout(bodyRemaining)) {
-          if (DateTime.now().isAfter(deadline)) {
-            throw TimeoutException('Radio Browser body timed out');
+        // one overall deadline for the whole body (a per-chunk timeout lets a drip run longer)
+        final stream = res;
+        await () async {
+          await for (final chunk in stream) {
+            builder.add(chunk);
+            if (builder.length > maxApiBytes) {
+              tooLarge = true;
+              break;
+            }
           }
-          builder.add(chunk);
-          if (builder.length > maxApiBytes) {
-            tooLarge = true;
-            break;
-          }
-        }
+        }().timeout(bodyRemaining);
         if (tooLarge) {
           lastError = HttpException(
             'Response exceeded 12 MiB from $host',

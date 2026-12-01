@@ -39,7 +39,7 @@ class SongLogEntry {
     final rawTs = map['heardAtMs'] ?? map['heard_at'];
     var ts = 0;
     if (rawTs is num && rawTs.isFinite) {
-      ts = rawTs.toInt();
+      ts = rawTs.clamp(0, 253402300799999).toInt(); // up to year 9999 (DateTime-safe)
       if (ts > 0 && ts < 10000000000) ts *= 1000;
     }
     return SongLogEntry(

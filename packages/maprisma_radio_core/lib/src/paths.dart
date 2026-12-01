@@ -32,8 +32,12 @@ class RadioPaths {
     if (xdg != null && xdg.startsWith('/')) {
       return p.join(xdg, 'maprisma-radio');
     }
-    return p.join(Directory.systemTemp.path, 'maprisma-radio-$pid');
+    // no XDG_RUNTIME_DIR: an unpredictable private 0700 folder made by mkdtemp (never a
+    // guessable /tmp name another account could create first)
+    return _fallbackRuntime ??= createPrivateTempDirectory(prefix: 'maprisma-radio-').path;
   }
+
+  static String? _fallbackRuntime;
 
   String get settingsFile => p.join(configDir, 'settings.json');
   String get favoritesFile => p.join(configDir, 'favorites.json');

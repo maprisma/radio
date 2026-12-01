@@ -186,9 +186,35 @@ pub fn status_line(shown: bool, playback: &PlaybackState) -> String {
     }
 }
 
+/// Text for an SNI `ToolTip` description, which hosts such as KDE Plasma render as rich text:
+/// control characters dropped, `& < > " '` escaped, at most 300 characters.
+pub fn tooltip_markup_safe(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars().filter(|c| !c.is_control()).take(300) {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tooltip_text_is_escaped() {
+        assert_eq!(
+            tooltip_markup_safe("<img src=\"http://x/y\"> & \u{7}a'b"),
+            "&lt;img src=&quot;http://x/y&quot;&gt; &amp; a&#39;b"
+        );
+        assert_eq!(tooltip_markup_safe(&"x".repeat(1000)).len(), 300);
+    }
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
 
