@@ -1,0 +1,42 @@
+import 'dart:io';
+
+import 'package:maprisma_core_kit/files.dart';
+import 'package:path/path.dart' as p;
+
+/// Standard XDG directories for Maprisma Radio.
+class RadioPaths {
+  RadioPaths({
+    String? configDir,
+    String? cacheDir,
+    String? runtimeDir,
+    Map<String, String>? env,
+  })  : _env = env ?? Platform.environment,
+        _configOverride = configDir,
+        _cacheOverride = cacheDir,
+        _runtimeOverride = runtimeDir;
+
+  final Map<String, String> _env;
+  final String? _configOverride;
+  final String? _cacheOverride;
+  final String? _runtimeOverride;
+
+  String get configDir =>
+      _configOverride ?? p.join(xdgConfigHome(_env), 'maprisma-radio');
+
+  String get cacheDir =>
+      _cacheOverride ?? p.join(xdgCacheHome(_env), 'maprisma-radio');
+
+  String get runtimeDir {
+    if (_runtimeOverride != null) return _runtimeOverride;
+    final xdg = _env['XDG_RUNTIME_DIR'];
+    if (xdg != null && xdg.startsWith('/')) {
+      return p.join(xdg, 'maprisma-radio');
+    }
+    return p.join(Directory.systemTemp.path, 'maprisma-radio-$pid');
+  }
+
+  String get settingsFile => p.join(configDir, 'settings.json');
+  String get favoritesFile => p.join(configDir, 'favorites.json');
+  String get stationsCacheFile => p.join(cacheDir, 'stations_cache.json');
+  String get mpvSocketPath => p.join(runtimeDir, 'mpv-$pid.sock');
+}

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.maprisma.Radio</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Maprisma Radio</name>
+  <summary>Stream international radio stations on an interactive 3D Earth globe</summary>
+  <developer id="com.maprisma">
+    <name>Uwe Bruckhaus</name>
+  </developer>
+  <description>
+    <p>Explore and stream tens of thousands of international radio stations across an interactive 3D Earth globe. Filter by genre, search by station, country, or tag, and keep your favorite stations in a searchable, reorderable list.</p>
+  </description>
+  <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
+</component>

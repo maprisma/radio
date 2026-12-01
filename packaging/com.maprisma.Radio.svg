@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="ocean" cx="38%" cy="32%" r="70%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#1d4ed8"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </radialGradient>
+    <linearGradient id="wave" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#0b1220"/>
+  <circle cx="64" cy="64" r="42" fill="url(#ocean)"/>
+  <!-- Stylized meridians & equator -->
+  <ellipse cx="64" cy="64" rx="22" ry="42" fill="none" stroke="#93c5fd" stroke-opacity="0.35" stroke-width="2"/>
+  <path d="M22 64 H106 M28 44 Q64 52 100 44 M28 84 Q64 76 100 84" fill="none" stroke="#93c5fd" stroke-opacity="0.35" stroke-width="2"/>
+  <!-- Stylized glowing station dots & signal arcs -->
+  <circle cx="52" cy="50" r="4.5" fill="#34d399"/>
+  <circle cx="80" cy="60" r="3.8" fill="#34d399"/>
+  <circle cx="62" cy="78" r="3.2" fill="#34d399"/>
+  <path d="M44 42 A13 13 0 0 1 60 42" fill="none" stroke="url(#wave)" stroke-width="3" stroke-linecap="round"/>
+  <path d="M39 36 A20 20 0 0 1 65 36" fill="none" stroke="url(#wave)" stroke-opacity="0.7" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="64" cy="64" r="42" fill="none" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="2"/>
+</svg>

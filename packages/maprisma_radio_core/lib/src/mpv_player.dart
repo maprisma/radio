@@ -1,0 +1,613 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:maprisma_core_kit/files.dart';
+
+import 'station.dart';
+
+/// Playback lifecycle status of the live internet radio stream.
+enum PlaybackStatus {
+  stopped,
+  connecting,
+  buffering,
+  playing,
+  error,
+}
+
+/// Immutable snapshot of current radio playback state.
+class PlaybackSnapshot {
+  const PlaybackSnapshot({
+    this.status = PlaybackStatus.stopped,
+    this.station,
+    this.streamTitle = '',
+    this.volume = 80.0,
+    this.muted = false,
+    this.errorMessage,
+    this.liveCodec,
+    this.liveBitrate,
+  });
+
+  final PlaybackStatus status;
+  final RadioStation? station;
+  final String streamTitle;
+  final double volume;
+  final bool muted;
+  final String? errorMessage;
+  final String? liveCodec;
+  final int? liveBitrate;
+
+  bool get isActive =>
+      status == PlaybackStatus.connecting ||
+      status == PlaybackStatus.buffering ||
+      status == PlaybackStatus.playing;
+
+  PlaybackSnapshot copyWith({
+    PlaybackStatus? status,
+    RadioStation? station,
+    bool clearStation = false,
+    String? streamTitle,
+    double? volume,
+    bool? muted,
+    String? errorMessage,
+    bool clearError = false,
+    String? liveCodec,
+    bool clearLiveCodec = false,
+    int? liveBitrate,
+    bool clearLiveBitrate = false,
+  }) =>
+      PlaybackSnapshot(
+        status: status ?? this.status,
+        station: clearStation ? null : (station ?? this.station),
+        streamTitle: streamTitle ?? this.streamTitle,
+        volume: volume ?? this.volume,
+        muted: muted ?? this.muted,
+        errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+        liveCodec: clearLiveCodec ? null : (liveCodec ?? this.liveCodec),
+        liveBitrate: clearLiveBitrate ? null : (liveBitrate ?? this.liveBitrate),
+      );
+}
+
+/// Abstract player contract so UI & tests can swap in a fake player cleanly.
+abstract class RadioPlayer {
+  PlaybackSnapshot get snapshot;
+  Stream<PlaybackSnapshot> get states;
+
+  Future<void> play(RadioStation station);
+  Future<void> stop();
+  Future<void> setVolume(double volume);
+  Future<void> setMuted(bool muted);
+  Future<void> dispose();
+}
+
+/// Live internet radio player powered by system `mpv` over UNIX JSON IPC.
+///
+/// Never invokes a shell; stream URLs are strictly validated as HTTP(S) and passed
+/// over JSON IPC to an isolated `--no-video --no-config --ytdl=no` mpv instance.
+class MpvRadioPlayer implements RadioPlayer {
+  MpvRadioPlayer({
+    required this.socketPath,
+    this.mpvExecutable,
+    double initialVolume = 80.0,
+  }) : _snapshot = PlaybackSnapshot(volume: initialVolume.clamp(0.0, 100.0));
+
+  final String socketPath;
+  final String? mpvExecutable;
+
+  final _controller = StreamController<PlaybackSnapshot>.broadcast();
+  PlaybackSnapshot _snapshot;
+
+  Process? _process;
+  Socket? _socket;
+  StreamSubscription<String>? _socketSub;
+  Future<bool>? _starting;
+  Timer? _reconnectTimer;
+  Timer? _connectTimeoutTimer;
+  int _reconnectAttempts = 0;
+  int _requestId = 1;
+  bool _disposed = false;
+  bool _wantPlaying = false;
+  int _generation = 0;
+
+  @override
+  PlaybackSnapshot get snapshot => _snapshot;
+
+  @override
+  Stream<PlaybackSnapshot> get states => _controller.stream;
+
+  void _emit(PlaybackSnapshot next) {
+    if (_disposed) return;
+    _snapshot = next;
+    _controller.add(next);
+  }
+
+  /// Serialized mpv startup so rapid station switches never race or orphan processes.
+  Future<bool> _ensureStarted() {
+    if (_disposed) return Future.value(false);
+    if (_process != null && _socket != null) return Future.value(true);
+    return _starting ??= _startInternal().whenComplete(() => _starting = null);
+  }
+
+  Future<bool> _startInternal() async {
+    if (_disposed) return false;
+    final exe = mpvExecutable ?? whichCommand('mpv');
+    if (exe == null || exe.isEmpty) {
+      _emit(_snapshot.copyWith(
+        status: PlaybackStatus.error,
+        errorMessage: 'mpv is not installed',
+      ));
+      return false;
+    }
+
+    await _teardownProcess();
+    if (_disposed) return false;
+
+    final sockFile = File(socketPath);
+    makePrivateFolder(sockFile.parent.path);
+    if (FileSystemEntity.typeSync(socketPath) !=
+        FileSystemEntityType.notFound) {
+      try {
+        sockFile.deleteSync();
+      } on Object {
+        // Ignore stale socket cleanup errors.
+      }
+    }
+
+    final Process proc;
+    try {
+      proc = await Process.start(
+        exe,
+        [
+          '--idle=yes',
+          '--no-video',
+          '--no-config',
+          '--no-terminal',
+          '--ytdl=no',
+          '--load-scripts=no',
+          '--audio-display=no',
+          '--force-window=no',
+          '--cache=yes',
+          '--demuxer-max-bytes=4MiB',
+          '--demuxer-readahead-secs=5',
+          '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1',
+          '--user-agent=MaprismaRadio/0.1.0',
+          '--volume=${_snapshot.volume.round()}',
+          if (_snapshot.muted) '--mute=yes',
+          '--input-ipc-server=$socketPath',
+        ],
+      );
+    } on Object catch (e) {
+      _emit(_snapshot.copyWith(
+        status: PlaybackStatus.error,
+        errorMessage: 'Could not start mpv: $e',
+      ));
+      return false;
+    }
+
+    if (_disposed) {
+      proc.kill(ProcessSignal.sigterm);
+      return false;
+    }
+
+    _process = proc;
+    unawaited(proc.stdout.drain<void>());
+    unawaited(proc.stderr.drain<void>());
+    unawaited(proc.exitCode.then((_) {
+      if (!identical(_process, proc)) return;
+      _process = null;
+      final sock = _socket;
+      _socket = null;
+      sock?.destroy();
+      if (!_disposed && _wantPlaying) {
+        _scheduleReconnect();
+      }
+    }));
+
+    // Wait for mpv to create and bind the UNIX socket (typically < 120 ms).
+    // Note: File.existsSync() is false for UNIX domain sockets in dart:io, so connect directly.
+    Socket? connected;
+    final deadline = DateTime.now().add(const Duration(seconds: 4));
+    while (DateTime.now().isBefore(deadline) &&
+        !_disposed &&
+        identical(_process, proc)) {
+      try {
+        connected = await Socket.connect(
+          InternetAddress(socketPath, type: InternetAddressType.unix),
+          0,
+          timeout: const Duration(milliseconds: 500),
+        );
+        break;
+      } on Object {
+        // Socket not created or listening yet.
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+
+    if (connected == null || _disposed || !identical(_process, proc)) {
+      connected?.destroy();
+      await _teardownProcess();
+      if (!_disposed) {
+        _emit(_snapshot.copyWith(
+          status: PlaybackStatus.error,
+          errorMessage: 'Could not connect to mpv IPC socket',
+        ));
+      }
+      return false;
+    }
+
+    final sock = connected;
+    _socket = sock;
+    _socketSub = sock
+        .cast<List<int>>()
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen(
+      _onIpcLine,
+      onError: (_) {
+        if (!identical(_socket, sock)) return;
+        _socket = null;
+        sock.destroy();
+        if (_wantPlaying && !_disposed) _scheduleReconnect();
+      },
+      onDone: () {
+        if (!identical(_socket, sock)) return;
+        _socket = null;
+        if (_wantPlaying && !_disposed) _scheduleReconnect();
+      },
+    );
+
+    _sendCommand(['observe_property', 1, 'metadata']);
+    _sendCommand(['observe_property', 2, 'media-title']);
+    _sendCommand(['observe_property', 3, 'paused-for-cache']);
+    _sendCommand(['observe_property', 4, 'core-idle']);
+    _sendCommand(['observe_property', 5, 'audio-codec-name']);
+    _sendCommand(['observe_property', 6, 'audio-bitrate']);
+    return true;
+  }
+
+  void _sendCommand(List<Object?> command) {
+    final sock = _socket;
+    if (sock == null || _disposed) return;
+    final payload = jsonEncode({
+      'command': command,
+      'request_id': _requestId++,
+    });
+    try {
+      sock.write('$payload\n');
+    } on Object {
+      // Handled by socket onDone/onError.
+    }
+  }
+
+  void _onIpcLine(String line) {
+    if (_disposed || line.trim().isEmpty) return;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(line);
+    } on Object {
+      return;
+    }
+    if (decoded is! Map) return;
+    final event = decoded['event'] as String?;
+    if (event == null) return;
+
+    switch (event) {
+      case 'start-file':
+        if (_wantPlaying) {
+          _emit(_snapshot.copyWith(
+            status: PlaybackStatus.connecting,
+            clearError: true,
+          ));
+        }
+      case 'file-loaded':
+        _connectTimeoutTimer?.cancel();
+        _reconnectAttempts = 0;
+        if (_wantPlaying) {
+          _emit(_snapshot.copyWith(
+            status: PlaybackStatus.playing,
+            clearError: true,
+          ));
+        }
+      case 'end-file':
+        _connectTimeoutTimer?.cancel();
+        final reason = decoded['reason'] as String? ?? '';
+        if (!_wantPlaying || reason == 'stop' || reason == 'redirect') return;
+        if (reason == 'error' || reason == 'eof') {
+          _scheduleReconnect();
+        }
+      case 'property-change':
+        _handlePropertyChange(
+          decoded['name'] as String? ?? '',
+          decoded['data'],
+        );
+    }
+  }
+
+  static bool _looksLikeStreamFilename(String value) {
+    final lower = value.toLowerCase();
+    return lower.contains('://') ||
+        RegExp(r'\.(mp3|aac|aacp|ogg|opus|flac|m3u|m3u8|pls|stream)(\?.*)?$')
+            .hasMatch(lower) ||
+        lower == 'stream' ||
+        lower == 'live';
+  }
+
+  void _handlePropertyChange(String name, Object? data) {
+    if (!_wantPlaying) return;
+    switch (name) {
+      case 'metadata':
+        if (data is Map) {
+          final title = _extractIcyTitle(data) ?? '';
+          if (title != _snapshot.streamTitle) {
+            _emit(_snapshot.copyWith(streamTitle: title));
+          }
+        }
+      case 'media-title':
+        if (data is String) {
+          final cleaned = data.trim();
+          final stationUrl = _snapshot.station?.streamUrl ?? '';
+          if (cleaned.isNotEmpty &&
+              cleaned != stationUrl &&
+              !_looksLikeStreamFilename(cleaned) &&
+              _snapshot.streamTitle.isEmpty) {
+            _emit(_snapshot.copyWith(streamTitle: cleaned));
+          }
+        }
+      case 'paused-for-cache':
+        if (data == true && _snapshot.status == PlaybackStatus.playing) {
+          _emit(_snapshot.copyWith(status: PlaybackStatus.buffering));
+        } else if (data == false &&
+            _snapshot.status == PlaybackStatus.buffering) {
+          _emit(_snapshot.copyWith(status: PlaybackStatus.playing));
+        }
+      case 'core-idle':
+        if (data == false &&
+            (_snapshot.status == PlaybackStatus.connecting ||
+                _snapshot.status == PlaybackStatus.buffering)) {
+          _connectTimeoutTimer?.cancel();
+          _reconnectAttempts = 0;
+          _emit(_snapshot.copyWith(
+            status: PlaybackStatus.playing,
+            clearError: true,
+          ));
+        }
+      case 'audio-codec-name':
+        if (data is String && data.trim().isNotEmpty) {
+          _emit(_snapshot.copyWith(liveCodec: data.trim().toUpperCase()));
+        }
+      case 'audio-bitrate':
+        if (data is num && data > 0) {
+          _emit(_snapshot.copyWith(liveBitrate: (data / 1000).round()));
+        }
+    }
+  }
+
+  String? _extractIcyTitle(Map<dynamic, dynamic> meta) {
+    String? pick(List<String> keys) {
+      for (final k in keys) {
+        final v = meta[k];
+        if (v is String && v.trim().isNotEmpty) return v.trim();
+      }
+      return null;
+    }
+
+    final icy = pick(['icy-title', 'ICY-TITLE', 'StreamTitle']);
+    if (icy != null) return icy;
+    final artist = pick(['artist', 'ARTIST']);
+    final title = pick(['title', 'TITLE']);
+    if (artist != null && title != null) return '$artist – $title';
+    return title;
+  }
+
+  void _scheduleReconnect() {
+    if (_disposed || !_wantPlaying || _snapshot.station == null) return;
+    // Deduplicate concurrent socket/process crash notifications.
+    if (_reconnectTimer?.isActive == true) return;
+    if (_reconnectAttempts >= 3) {
+      _wantPlaying = false;
+      _emit(_snapshot.copyWith(
+        status: PlaybackStatus.error,
+        errorMessage: 'Stream unavailable',
+      ));
+      return;
+    }
+    _reconnectAttempts += 1;
+    final delay = Duration(seconds: 1 << _reconnectAttempts); // 2s, 4s, 8s
+    final gen = _generation;
+    final station = _snapshot.station!;
+    _emit(_snapshot.copyWith(
+      status: PlaybackStatus.buffering,
+      clearError: true,
+    ));
+    _reconnectTimer = Timer(delay, () {
+      if (_disposed || !_wantPlaying || _generation != gen) return;
+      unawaited(_loadStation(station, gen));
+    });
+  }
+
+  @override
+  Future<void> play(RadioStation station) async {
+    if (_disposed) return;
+    if (!isSafeStreamUrl(station.streamUrl)) {
+      _wantPlaying = false;
+      _emit(_snapshot.copyWith(
+        status: PlaybackStatus.error,
+        station: station,
+        streamTitle: '',
+        errorMessage: 'Blocked unsafe stream URL',
+      ));
+      return;
+    }
+
+    _reconnectTimer?.cancel();
+    _connectTimeoutTimer?.cancel();
+    _reconnectAttempts = 0;
+    _wantPlaying = true;
+    final gen = ++_generation;
+
+    _emit(_snapshot.copyWith(
+      status: PlaybackStatus.connecting,
+      station: station,
+      streamTitle: '',
+      clearError: true,
+      clearLiveCodec: true,
+      clearLiveBitrate: true,
+    ));
+
+    await _loadStation(station, gen);
+  }
+
+  Future<void> _loadStation(RadioStation station, int gen) async {
+    final ready = await _ensureStarted();
+    if (!ready || _disposed || _generation != gen || !_wantPlaying) return;
+
+    _sendCommand(['set_property', 'volume', _snapshot.volume]);
+    _sendCommand(['set_property', 'mute', _snapshot.muted]);
+    _sendCommand(['loadfile', station.streamUrl, 'replace']);
+
+    _connectTimeoutTimer?.cancel();
+    _connectTimeoutTimer = Timer(const Duration(seconds: 16), () {
+      if (_disposed || _generation != gen || !_wantPlaying) return;
+      if (_snapshot.status == PlaybackStatus.connecting) {
+        _sendCommand(['stop']);
+        _scheduleReconnect();
+      }
+    });
+  }
+
+  @override
+  Future<void> stop() async {
+    if (_disposed) return;
+    _generation++;
+    _wantPlaying = false;
+    _reconnectTimer?.cancel();
+    _connectTimeoutTimer?.cancel();
+    _reconnectAttempts = 0;
+    _sendCommand(['stop']);
+    _emit(_snapshot.copyWith(
+      status: PlaybackStatus.stopped,
+      streamTitle: '',
+      clearError: true,
+      clearLiveCodec: true,
+      clearLiveBitrate: true,
+    ));
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    final clamped = volume.clamp(0.0, 100.0);
+    _emit(_snapshot.copyWith(volume: clamped));
+    _sendCommand(['set_property', 'volume', clamped]);
+  }
+
+  @override
+  Future<void> setMuted(bool muted) async {
+    _emit(_snapshot.copyWith(muted: muted));
+    _sendCommand(['set_property', 'mute', muted]);
+  }
+
+  Future<void> _teardownProcess() async {
+    final sub = _socketSub;
+    _socketSub = null;
+    await sub?.cancel();
+
+    final sock = _socket;
+    _socket = null;
+    if (sock != null) {
+      try {
+        sock.write('${jsonEncode({'command': ['quit']})}\n');
+        await sock.flush().timeout(const Duration(milliseconds: 200));
+      } on Object {
+        // Ignore flush errors during shutdown.
+      }
+      sock.destroy();
+    }
+
+    final proc = _process;
+    _process = null;
+    if (proc != null) {
+      proc.kill(ProcessSignal.sigterm);
+      try {
+        await proc.exitCode.timeout(const Duration(milliseconds: 600));
+      } on Object {
+        proc.kill(ProcessSignal.sigkill);
+      }
+    }
+
+    if (FileSystemEntity.typeSync(socketPath) !=
+        FileSystemEntityType.notFound) {
+      try {
+        File(socketPath).deleteSync();
+      } on Object {
+        // Ignore cleanup errors.
+      }
+    }
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _wantPlaying = false;
+    _reconnectTimer?.cancel();
+    _connectTimeoutTimer?.cancel();
+    await _teardownProcess();
+    await _controller.close();
+  }
+}
+
+/// Deterministic in-memory player for unit and widget tests.
+class FakeRadioPlayer implements RadioPlayer {
+  FakeRadioPlayer({double initialVolume = 80.0})
+      : _snapshot = PlaybackSnapshot(volume: initialVolume);
+
+  final _controller = StreamController<PlaybackSnapshot>.broadcast();
+  PlaybackSnapshot _snapshot;
+  final List<RadioStation> playedStations = [];
+
+  @override
+  PlaybackSnapshot get snapshot => _snapshot;
+
+  @override
+  Stream<PlaybackSnapshot> get states => _controller.stream;
+
+  void emitForTest(PlaybackSnapshot next) {
+    _snapshot = next;
+    if (!_controller.isClosed) _controller.add(next);
+  }
+
+  @override
+  Future<void> play(RadioStation station) async {
+    playedStations.add(station);
+    emitForTest(_snapshot.copyWith(
+      status: PlaybackStatus.playing,
+      station: station,
+      streamTitle: 'Live Broadcast · ${station.displayName}',
+      clearError: true,
+    ));
+  }
+
+  @override
+  Future<void> stop() async {
+    emitForTest(_snapshot.copyWith(
+      status: PlaybackStatus.stopped,
+      streamTitle: '',
+      clearError: true,
+    ));
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    emitForTest(_snapshot.copyWith(volume: volume.clamp(0.0, 100.0)));
+  }
+
+  @override
+  Future<void> setMuted(bool muted) async {
+    emitForTest(_snapshot.copyWith(muted: muted));
+  }
+
+  @override
+  Future<void> dispose() async {
+    await _controller.close();
+  }
+}

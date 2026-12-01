@@ -1,0 +1,305 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:maprisma_radio_core/maprisma_radio_core.dart';
+
+import 'services.dart';
+
+enum CatalogSource { seed, cache, live }
+
+/// Central reactive controller for Maprisma Radio.
+///
+/// Coordinates the station catalog, unified category/search filtering (globe + drawer),
+/// remote search augmentation, manageable searchable favorites, and mpv playback.
+class RadioModel extends ChangeNotifier {
+  RadioModel(this.services) {
+    _favorites = services.favorites..load();
+    _allStations = buildSeedStations();
+    _applyFilter();
+
+    _playerSub = services.player.states.listen((snap) {
+      _playback = snap;
+      notifyListeners();
+    });
+    _playback = services.player.snapshot;
+
+    if (services.autoLoadCatalog) {
+      unawaited(initializeCatalog());
+    }
+  }
+
+  final RadioServices services;
+  late final FavoritesStore _favorites;
+  StreamSubscription<PlaybackSnapshot>? _playerSub;
+  Timer? _remoteSearchDebounce;
+  Timer? _volumeSaveDebounce;
+
+  List<RadioStation> _allStations = const [];
+  List<RadioStation> _remoteExtra = const [];
+  List<RadioStation> _filteredStations = const [];
+
+  StationFilterState _filter = const StationFilterState();
+  String _favoritesQuery = '';
+  GlobeCluster? _selectedCluster;
+
+  PlaybackSnapshot _playback = const PlaybackSnapshot();
+  CatalogSource _catalogSource = CatalogSource.seed;
+  bool _loadingCatalog = false;
+  bool _remoteSearching = false;
+  String? _catalogError;
+  bool _disposed = false;
+
+  // --- Read-only getters ---
+  RadioPlayer get player => services.player;
+  PlaybackSnapshot get playback => _playback;
+  List<RadioStation> get allStations => _allStations;
+  List<RadioStation> get filteredStations => _filteredStations;
+  StationFilterState get filter => _filter;
+  String get favoritesQuery => _favoritesQuery;
+  GlobeCluster? get selectedCluster => _selectedCluster;
+  CatalogSource get catalogSource => _catalogSource;
+  bool get loadingCatalog => _loadingCatalog;
+  bool get remoteSearching => _remoteSearching;
+  String? get catalogError => _catalogError;
+
+  List<RadioStation> get favorites => _favorites.items;
+  List<RadioStation> get filteredFavorites =>
+      _favorites.search(_favoritesQuery);
+  bool isFavorite(String uuid) => _favorites.contains(uuid);
+
+  /// Stations currently displayed in the right-hand drawer.
+  List<RadioStation> get drawerStations =>
+      _selectedCluster?.stations ?? _filteredStations;
+
+  Future<void> initializeCatalog() async {
+    final (cached, isFresh) = services.client.loadCache();
+    if (cached.isNotEmpty) {
+      _mergeCatalog(cached, CatalogSource.cache);
+    }
+    if (!isFresh || cached.isEmpty) {
+      await refreshCatalog();
+    }
+  }
+
+  Future<void> refreshCatalog() async {
+    if (_loadingCatalog || _disposed) return;
+    _loadingCatalog = true;
+    _catalogError = null;
+    notifyListeners();
+    try {
+      final live = await services.client.fetchWorldCatalog();
+      if (_disposed) return;
+      if (live.isNotEmpty) {
+        _mergeCatalog(live, CatalogSource.live);
+      }
+    } on Object catch (e) {
+      if (!_disposed) {
+        _catalogError = '$e';
+      }
+    } finally {
+      if (!_disposed) {
+        _loadingCatalog = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  void _mergeCatalog(List<RadioStation> incoming, CatalogSource source) {
+    final byUuid = <String, RadioStation>{};
+    for (final s in incoming) {
+      byUuid[s.uuid] = s;
+    }
+    // Keep curated seed stations if not already represented by stream URL.
+    final urls = {for (final s in incoming) s.streamUrl};
+    for (final seed in buildSeedStations()) {
+      if (!urls.contains(seed.streamUrl)) {
+        byUuid.putIfAbsent(seed.uuid, () => seed);
+      }
+    }
+    _allStations = byUuid.values.toList()
+      ..sort((a, b) => b.votes.compareTo(a.votes));
+    _catalogSource = source;
+    _applyFilter();
+    notifyListeners();
+  }
+
+  void setCategory(RadioCategory category) {
+    if (_filter.category == category) return;
+    _filter = _filter.copyWith(category: category);
+    _selectedCluster = null;
+    _applyFilter();
+    notifyListeners();
+  }
+
+  void setSearchQuery(String query, {bool triggerRemote = true}) {
+    if (_filter.query == query) return;
+    _filter = _filter.copyWith(query: query);
+    _selectedCluster = null;
+    _remoteExtra = const [];
+    _applyFilter();
+    notifyListeners();
+
+    _remoteSearchDebounce?.cancel();
+    final trimmed = query.trim();
+    if (triggerRemote && services.autoLoadCatalog && trimmed.length >= 3) {
+      _remoteSearchDebounce = Timer(
+        const Duration(milliseconds: 450),
+        () => unawaited(_runRemoteSearch(trimmed)),
+      );
+    }
+  }
+
+  Future<void> submitSearch() async {
+    _remoteSearchDebounce?.cancel();
+    final trimmed = _filter.query.trim();
+    if (trimmed.length >= 2 && services.autoLoadCatalog) {
+      await _runRemoteSearch(trimmed);
+    }
+  }
+
+  Future<void> _runRemoteSearch(String query) async {
+    if (_disposed) return;
+    _remoteSearching = true;
+    notifyListeners();
+    try {
+      final tag = _filter.category == RadioCategory.all
+          ? null
+          : _filter.category.id;
+      final remote = await services.client.searchRemote(query, tag: tag);
+      if (_disposed || _filter.query.trim() != query) return;
+      _remoteExtra = remote;
+      _applyFilter();
+    } on Object {
+      // Local search results remain visible even if offline.
+    } finally {
+      if (!_disposed) {
+        _remoteSearching = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  void clearFilters() {
+    _remoteSearchDebounce?.cancel();
+    _filter = const StationFilterState();
+    _remoteExtra = const [];
+    _selectedCluster = null;
+    _applyFilter();
+    notifyListeners();
+  }
+
+  void selectCluster(GlobeCluster? cluster) {
+    _selectedCluster = cluster;
+    notifyListeners();
+  }
+
+  void _applyFilter() {
+    final local = filterStations(_allStations, _filter);
+    if (_remoteExtra.isEmpty) {
+      _filteredStations = local;
+      return;
+    }
+    final seen = <String>{for (final s in local) s.uuid};
+    final merged = List<RadioStation>.from(local);
+    for (final s in filterStations(_remoteExtra, _filter)) {
+      if (seen.add(s.uuid)) merged.add(s);
+    }
+    _filteredStations = merged;
+  }
+
+  // --- Favorites management ---
+  void setFavoritesQuery(String query) {
+    if (_favoritesQuery == query) return;
+    _favoritesQuery = query;
+    notifyListeners();
+  }
+
+  bool toggleFavorite(RadioStation station) {
+    final added = _favorites.toggle(station);
+    notifyListeners();
+    return added;
+  }
+
+  (int index, RadioStation station)? removeFavorite(String uuid) {
+    final removed = _favorites.remove(uuid);
+    if (removed != null) notifyListeners();
+    return removed;
+  }
+
+  void restoreFavorite(int index, RadioStation station) {
+    _favorites.restoreAt(index, station);
+    notifyListeners();
+  }
+
+  void reorderFavorites(int oldIndex, int newIndex) {
+    _favorites.reorder(oldIndex, newIndex);
+    notifyListeners();
+  }
+
+  void renameFavorite(String uuid, String? customName) {
+    if (_favorites.rename(uuid, customName)) {
+      notifyListeners();
+    }
+  }
+
+  // --- Playback controls ---
+  Future<void> playStation(RadioStation station) async {
+    unawaited(services.client.reportClick(station.uuid));
+    await services.player.play(station);
+  }
+
+  Future<void> stopPlayback() => services.player.stop();
+
+  Future<void> togglePlayStop() async {
+    if (_playback.isActive) {
+      await services.player.stop();
+    } else if (_playback.station != null) {
+      await playStation(_playback.station!);
+    } else if (_filteredStations.isNotEmpty) {
+      await playStation(_filteredStations.first);
+    }
+  }
+
+  /// Picks a random geo-tagged station from the active filter and plays it.
+  Future<RadioStation?> playRandom() async {
+    final pool = _filteredStations.where((s) => s.hasValidGeo).toList();
+    final source = pool.isNotEmpty ? pool : _filteredStations;
+    if (source.isEmpty) return null;
+    final pick = source[Random().nextInt(source.length)];
+    await playStation(pick);
+    return pick;
+  }
+
+  Future<RadioStation?> playFavoriteBySlot(int zeroBasedIndex) async {
+    final items = _favorites.items;
+    if (zeroBasedIndex < 0 || zeroBasedIndex >= items.length) return null;
+    final st = items[zeroBasedIndex];
+    await playStation(st);
+    return st;
+  }
+
+  Future<void> setVolume(double volume) async {
+    await services.player.setVolume(volume);
+    _volumeSaveDebounce?.cancel();
+    _volumeSaveDebounce = Timer(const Duration(milliseconds: 300), () {
+      try {
+        services.settings.set('volume', volume.round());
+      } on Object {
+        // Ignore settings write failure during rapid drag.
+      }
+    });
+  }
+
+  Future<void> toggleMute() => services.player.setMuted(!_playback.muted);
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _remoteSearchDebounce?.cancel();
+    _volumeSaveDebounce?.cancel();
+    unawaited(_playerSub?.cancel());
+    unawaited(services.player.dispose());
+    super.dispose();
+  }
+}

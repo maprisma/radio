@@ -1,0 +1,293 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:maprisma_radio_core/maprisma_radio_core.dart';
+import 'package:maprisma_ui/window.dart';
+import 'package:maprisma_ui/window_style.dart';
+
+import 'appearance.dart';
+import 'home.dart';
+import 'radio_model.dart';
+import 'services.dart';
+import 'theme.dart';
+import 'window.dart';
+
+/// Captures the whole window (including dialogs) for F12 screenshots.
+final windowShot = GlobalKey(debugLabel: 'window');
+
+/// Maprisma Radio application shell: desktop look polling, see-through window support,
+/// EscFallback (rule 5a), remembered window size/position, F12 screenshots, and 8 languages.
+class RadioApp extends StatefulWidget {
+  const RadioApp({
+    super.key,
+    required this.services,
+    this.look = const {},
+    this.relook = const Duration(seconds: 5),
+    this.screenshots,
+    this.words = const [],
+  });
+
+  final RadioServices services;
+  final Map<String, dynamic> look;
+  final Duration? relook;
+  final String? screenshots;
+  final List<String> words;
+
+  @override
+  State<RadioApp> createState() => RadioAppState();
+}
+
+class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
+  late Map<String, dynamic> settings = widget.services.settings.read();
+  late Map<String, dynamic> look = widget.look;
+  late final RadioModel model = RadioModel(widget.services);
+  final _navigator = GlobalKey<NavigatorState>();
+  final _messenger = GlobalKey<ScaffoldMessengerState>();
+  final home = GlobalKey<RadioHomeState>();
+  Timer? _relook, _lookCooling;
+  WindowStyleWatcher? _windowStyle;
+
+  late final esc = EscFallback(
+    onClose: () {
+      home.currentState?.resetForClose();
+      unawaited(AppWindow.hide());
+    },
+    sidePage: () => home.currentState?.hasSidePage ?? false,
+    onBack: () => home.currentState?.back(),
+  );
+
+  late final _windowSize = WindowSizeKeeper(
+    saved: parseWindowSize(settings['window_size']),
+    geometry: AppWindow.geometry,
+    save: (w, h) async => widget.services.settings.set('window_size', [w, h]),
+    tiled: () => tiledByMaprismaTiling('com.maprisma.Radio'),
+  );
+
+  late final _windowPlace = WindowPlaceKeeper(
+    saved: parseWindowPosition(settings['window_position']),
+    save: (x, y) async =>
+        widget.services.settings.set('window_position', [x, y]),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    configureLanguage(settings['language'] as String?);
+    WidgetsBinding.instance.addObserver(this);
+    esc.attach();
+    AppWindow.listen(
+      onOpen: _secondStart,
+      onCloseRequest: () async {
+        await _windowSize.flush();
+        await model.player.dispose();
+        home.currentState?.resetForClose();
+        await AppWindow.close();
+      },
+    );
+    unawaited(AppWindow.guard(true));
+    HardwareKeyboard.instance.addHandler(_f12);
+    _windowPlace.start();
+    if (widget.relook case final every?) {
+      _relook = Timer.periodic(every, (_) => _reloadLook());
+      _windowStyle = WindowStyleWatcher();
+    }
+    if (widget.words.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => home.currentState?.openWords(widget.words),
+      );
+    }
+    _titlebar();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    esc.detach();
+    HardwareKeyboard.instance.removeHandler(_f12);
+    model.dispose();
+    _windowSize.dispose();
+    _windowPlace.dispose();
+    _relook?.cancel();
+    _windowStyle?.dispose();
+    _lookCooling?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeMetrics() => _windowSize.resized();
+
+  @override
+  void didChangePlatformBrightness() => _reloadLook();
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _windowPlace.lifecycle(AppLifecycleStateName.values.byName(state.name));
+    if (state == AppLifecycleState.resumed && _lookCooling?.isActive != true) {
+      _reloadLook();
+    }
+  }
+
+  Future<void> _reloadLook() async {
+    _lookCooling?.cancel();
+    _lookCooling = Timer(const Duration(seconds: 2), () {});
+    try {
+      final fresh = await widget.services.readLook();
+      if (!mounted || jsonEncode(fresh) == jsonEncode(look)) return;
+      setState(() => look = fresh);
+      _titlebar();
+    } on Object {
+      // Keep previous look on transient read errors.
+    }
+  }
+
+  ThemeData theme(Brightness platform, double radius) => appearanceTheme(
+        platform,
+        look['colors'] as Map? ?? {},
+        radius,
+        settings['appearance'] as String? ?? 'desktop',
+        fonts: look['fonts'] as Map?,
+      );
+
+  void _titlebar() {
+    final platform =
+        WidgetsBinding.instance.platformDispatcher.platformBrightness;
+    final t = theme(platform, 12);
+    final s = t.colorScheme;
+    AppWindow.titlebar(
+      t.brightness == Brightness.dark,
+      background: colorToHex(s.surface),
+      foreground: colorToHex(s.onSurface),
+      border: colorToHex(s.outlineVariant),
+    );
+  }
+
+  void _secondStart(List<String> words) {
+    home.currentState?.openWords(words);
+  }
+
+  void setSetting(String key, Object? value) {
+    try {
+      widget.services.settings.set(key, value);
+    } on Object {
+      _toast(tr('Could not save the setting.'));
+      return;
+    }
+    setState(() {
+      settings = widget.services.settings.read();
+      if (key == 'language') {
+        configureLanguage(settings['language'] as String?);
+      }
+    });
+    if (key == 'appearance') _titlebar();
+  }
+
+  bool _shooting = false;
+
+  bool _f12(KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.f12) {
+      return false;
+    }
+    final keys = HardwareKeyboard.instance;
+    if (keys.isControlPressed ||
+        keys.isShiftPressed ||
+        keys.isAltPressed ||
+        keys.isMetaPressed) {
+      return false;
+    }
+    if (settings['screenshot_key'] == false) return false;
+    unawaited(takeScreenshot());
+    return true;
+  }
+
+  void _toast(String text) =>
+      _messenger.currentState?.showSnackBar(SnackBar(content: Text(text)));
+
+  static String _why(Object error) => switch (error) {
+        FileSystemException(:final osError?) => osError.message,
+        FileSystemException(:final message) => message,
+        _ => '$error',
+      };
+
+  Future<void> takeScreenshot() async {
+    if (_shooting) return;
+    _shooting = true;
+    try {
+      final boundary = windowShot.currentContext?.findRenderObject();
+      if (boundary is! RenderRepaintBoundary ||
+          !boundary.hasSize ||
+          boundary.size.isEmpty) {
+        throw StateError(tr('The window drew nothing.'));
+      }
+      final image = await boundary.toImage(
+        pixelRatio: View.of(context).devicePixelRatio,
+      );
+      final ByteData? png;
+      try {
+        png = await image.toByteData(format: ui.ImageByteFormat.png);
+      } finally {
+        image.dispose();
+      }
+      if (png == null) throw StateError(tr('The window drew nothing.'));
+      final path = saveScreenshot(
+        widget.screenshots ?? screenshotFolder(appName: 'Maprisma Radio'),
+        png.buffer.asUint8List(),
+        filePrefix: 'maprisma-radio',
+      );
+      if (mounted) {
+        _toast(trf('Screenshot saved as {0}', [homeShort(path)]));
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        _toast(trf('The screenshot could not be saved: {0}', [_why(e)]));
+      }
+    } finally {
+      _shooting = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = cornerRadius(
+      settings['corners'] as String? ?? 'desktop',
+      look['rounding'] as int?,
+    );
+    final style = _windowStyle;
+    if (style == null) return _buildApp(context, radius, 1);
+    return ValueListenableBuilder<double>(
+      valueListenable: style,
+      builder: (context, alpha, _) => _buildApp(context, radius, alpha),
+    );
+  }
+
+  Widget _buildApp(BuildContext context, double radius, double alpha) {
+    return MaterialApp(
+      title: tr('Maprisma Radio'),
+      navigatorKey: _navigator,
+      scaffoldMessengerKey: _messenger,
+      navigatorObservers: [esc],
+      builder: (context, child) =>
+          RepaintBoundary(key: windowShot, child: esc.wrap(child!)),
+      locale: Locale(currentLanguage),
+      supportedLocales: [for (final code in languageNames.keys) Locale(code)],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      debugShowCheckedModeBanner: false,
+      theme: withWindowAlpha(
+        theme(MediaQuery.platformBrightnessOf(context), radius),
+        alpha,
+      ),
+      home: RadioHome(
+        key: home,
+        model: model,
+        settings: settings,
+        onSetting: setSetting,
+      ),
+    );
+  }
+}

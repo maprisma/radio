@@ -1,0 +1,144 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:maprisma_core_kit/files.dart';
+
+import 'categories.dart';
+import 'station.dart';
+
+/// Persistent, ordered, searchable favorites store saved atomically to JSON.
+///
+/// Stores full station snapshots so favorites survive offline use and API changes,
+/// and supports custom user nicknames, drag-to-reorder, and undo restoration.
+class FavoritesStore {
+  FavoritesStore(this.filePath);
+
+  final String filePath;
+  final List<RadioStation> _items = [];
+
+  List<RadioStation> get items => List.unmodifiable(_items);
+  int get length => _items.length;
+  bool get isEmpty => _items.isEmpty;
+
+  bool contains(String uuid) => _items.any((s) => s.uuid == uuid);
+
+  int indexOf(String uuid) => _items.indexWhere((s) => s.uuid == uuid);
+
+  RadioStation? byUuid(String uuid) {
+    final idx = indexOf(uuid);
+    return idx < 0 ? null : _items[idx];
+  }
+
+  /// Loads favorites from disk. Safe on missing/corrupt files.
+  List<RadioStation> load() {
+    _items.clear();
+    try {
+      final raw = readRegularNoFollow(filePath);
+      if (raw.trim().isEmpty) return items;
+      final decoded = jsonDecode(raw);
+      final list = decoded is Map ? decoded['favorites'] : decoded;
+      if (list is List) {
+        final seen = <String>{};
+        for (final entry in list) {
+          if (entry is Map) {
+            final station =
+                RadioStation.fromJson(Map<String, dynamic>.from(entry));
+            if (station != null && seen.add(station.uuid)) {
+              _items.add(station);
+            }
+          }
+        }
+      }
+    } on Object {
+      // Keep empty list on unreadable or corrupt file.
+    }
+    return items;
+  }
+
+  /// Saves current favorites atomically with a file lock.
+  void save() {
+    final parent = File(filePath).parent.path;
+    makePrivateFolder(parent);
+    final payload = jsonEncode({
+      'version': 1,
+      'favorites': [for (final s in _items) s.toJson()],
+    });
+    withFileLock('$filePath.lock', () {
+      atomicPrivateWrite(filePath, payload);
+    });
+  }
+
+  /// Adds [station] to favorites if not present. Returns true if added.
+  bool add(RadioStation station) {
+    if (contains(station.uuid)) return false;
+    _items.add(station);
+    save();
+    return true;
+  }
+
+  /// Removes a favorite by [uuid]. Returns `(removedIndex, removedStation)` for Undo, or null.
+  (int index, RadioStation station)? remove(String uuid) {
+    final idx = indexOf(uuid);
+    if (idx < 0) return null;
+    final removed = _items.removeAt(idx);
+    save();
+    return (idx, removed);
+  }
+
+  /// Restores [station] at [index] (clamped), used for Undo after removal.
+  void restoreAt(int index, RadioStation station) {
+    if (contains(station.uuid)) return;
+    final clamped = index.clamp(0, _items.length);
+    _items.insert(clamped, station);
+    save();
+  }
+
+  /// Toggles favorite membership. Returns `true` if now favorited, `false` if removed.
+  bool toggle(RadioStation station) {
+    if (contains(station.uuid)) {
+      remove(station.uuid);
+      return false;
+    }
+    add(station);
+    return true;
+  }
+
+  /// Reorders favorite from [oldIndex] to [newIndex] (Flutter `ReorderableListView` semantics).
+  void reorder(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= _items.length) return;
+    var target = newIndex;
+    if (target > oldIndex) target -= 1;
+    target = target.clamp(0, _items.length - 1);
+    if (oldIndex == target) return;
+    final item = _items.removeAt(oldIndex);
+    _items.insert(target, item);
+    save();
+  }
+
+  /// Sets or clears a custom nickname for a favorite station.
+  bool rename(String uuid, String? customName) {
+    final idx = indexOf(uuid);
+    if (idx < 0) return false;
+    final trimmed = customName?.trim() ?? '';
+    _items[idx] = _items[idx].copyWith(
+      customName: trimmed.isEmpty ? null : trimmed,
+      clearCustomName: trimmed.isEmpty,
+    );
+    save();
+    return true;
+  }
+
+  /// Filters favorites by a free-text query (matches name, nickname, country, tags).
+  List<RadioStation> search(String query) {
+    final normalized = normalizeSearchText(query);
+    if (normalized.isEmpty) return items;
+    final tokens = normalized
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    return [
+      for (final s in _items)
+        if (tokens.every((t) => s.searchIndex.contains(t))) s,
+    ];
+  }
+}

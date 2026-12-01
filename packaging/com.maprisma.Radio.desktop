@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Name=Maprisma Radio
+GenericName=World Radio Globe
+GenericName[de]=Weltradio-Globus
+GenericName[fr]=Globe radio mondial
+GenericName[es]=Globo de radio mundial
+GenericName[it]=Globo radio mondiale
+GenericName[pt]=Globo de rádio mundial
+GenericName[nl]=Wereldradio-globe
+GenericName[pl]=Globus radia światowego
+Comment=Stream international radio stations on an interactive 3D Earth globe
+Comment[de]=Internationale Radiosender auf einem interaktiven 3D-Globus hören
+Comment[fr]=Écoutez des radios internationales sur un globe terrestre 3D interactif
+Comment[es]=Escucha emisoras de radio internacionales en un globo terráqueo 3D interactivo
+Comment[it]=Ascolta stazioni radio internazionali su un globo terrestre 3D interattivo
+Comment[pt]=Ouça estações de rádio internacionais num globo terrestre 3D interativo
+Comment[nl]=Luister naar internationale radiozenders op een interactieve 3D-aardbol
+Comment[pl]=Słuchaj międzynarodowych stacji radiowych na interaktywnym globusie 3D
+Exec=maprisma-radio
+Icon=com.maprisma.Radio
+Terminal=false
+Categories=AudioVideo;Audio;Music;Network;
+Keywords=radio;stream;globe;earth;world;music;news;jazz;rock;
+StartupNotify=true
+StartupWMClass=com.maprisma.Radio

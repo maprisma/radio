@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Verify every tr('...') / trf('...') key across all 8 language catalogs."""
+import json
+import re
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+pattern = re.compile(r"""\btrf?\(\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")""")
+keys = set()
+files = list((root / 'flutter_app/lib').rglob('*.dart'))
+core_lib = root / 'packages/maprisma_radio_core/lib'
+if core_lib.is_dir():
+    files += list(core_lib.rglob('*.dart'))
+for f in files:
+    if f.name in ('translations_generated.dart',):
+        continue
+    for m in pattern.finditer(f.read_text()):
+        raw = m.group(1) if m.group(1) is not None else m.group(2)
+        keys.add(raw.replace("\\'", "'").replace('\\"', '"').replace('\\$', '$'))
+keys = sorted(keys)
+if '--check' not in sys.argv and '--missing' not in sys.argv:
+    print(json.dumps(keys, ensure_ascii=False, indent=1))
+    sys.exit(0)
+bad = 0
+missing_all = {}
+for code in ('de', 'fr', 'es', 'it', 'pt', 'nl', 'pl'):
+    catalog = json.loads((root / 'translations' / f'{code}.json').read_text())
+    missing = [k for k in keys if k not in catalog]
+    missing_all[code] = missing
+    placeholders = [
+        k for k in keys
+        if k in catalog and sorted(re.findall(r'\{\d+\}', k)) != sorted(re.findall(r'\{\d+\}', catalog[k]))
+    ]
+    if '--check' in sys.argv:
+        for k in missing:
+            print(f'{code}: missing {k!r}')
+        for k in placeholders:
+            print(f'{code}: placeholders differ in {k!r}')
+    bad += len(missing) + len(placeholders)
+if '--missing' in sys.argv:
+    print(json.dumps(missing_all, ensure_ascii=False, indent=1))
+    sys.exit(0)
+print(f'{len(keys)} keys, {bad} problems')
+sys.exit(1 if bad else 0)

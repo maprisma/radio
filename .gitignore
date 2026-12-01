@@ -1,0 +1,11 @@
+.dart_tool/
+.packages
+build/
+dist/
+flutter_app/.dart_tool/
+flutter_app/build/
+flutter_app/linux/flutter/ephemeral/
+flutter_app/pubspec_overrides.yaml
+packages/maprisma_radio_core/.dart_tool/
+packages/maprisma_radio_core/pubspec_overrides.yaml
+*.log

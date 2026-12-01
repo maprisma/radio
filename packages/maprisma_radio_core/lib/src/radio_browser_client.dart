@@ -1,0 +1,234 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:maprisma_core_kit/files.dart';
+
+import 'station.dart';
+
+/// Client for the community-run Radio Browser directory (`radio-browser.info`).
+///
+/// Features mirror discovery & failover, custom App User-Agent, atomic local disk cache,
+/// remote search fallback, and fire-and-forget station click reporting.
+class RadioBrowserClient {
+  RadioBrowserClient({
+    required this.cacheFilePath,
+    this.userAgent = 'MaprismaRadio/0.1.0 (https://maprisma.com)',
+    List<String>? fallbackMirrors,
+    this.cacheTtl = const Duration(hours: 24),
+  }) : _mirrors = List<String>.from(
+          fallbackMirrors ??
+              const [
+                'de1.api.radio-browser.info',
+                'fi1.api.radio-browser.info',
+                'at1.api.radio-browser.info',
+              ],
+        );
+
+  final String cacheFilePath;
+  final String userAgent;
+  final Duration cacheTtl;
+  final List<String> _mirrors;
+  String? _activeMirror;
+
+  /// Loads cached stations from disk if available. Returns `(stations, isFresh)`.
+  (List<RadioStation> stations, bool isFresh) loadCache() {
+    try {
+      final raw = readRegularNoFollow(cacheFilePath);
+      if (raw.trim().isEmpty) return (const [], false);
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return (const [], false);
+      final tsMs = (decoded['fetchedAtMs'] as num?)?.toInt() ?? 0;
+      final age = DateTime.now().millisecondsSinceEpoch - tsMs;
+      final fresh = tsMs > 0 && age >= 0 && age < cacheTtl.inMilliseconds;
+      final rawList = decoded['stations'];
+      if (rawList is! List) return (const [], false);
+      final out = <RadioStation>[];
+      for (final item in rawList) {
+        if (item is Map) {
+          final st = RadioStation.fromJson(Map<String, dynamic>.from(item));
+          if (st != null) out.add(st);
+        }
+      }
+      return (out, fresh);
+    } on Object {
+      return (const [], false);
+    }
+  }
+
+  /// Atomically writes [stations] to the disk cache.
+  void saveCache(List<RadioStation> stations) {
+    try {
+      final parent = File(cacheFilePath).parent.path;
+      makePrivateFolder(parent);
+      final payload = jsonEncode({
+        'version': 1,
+        'fetchedAtMs': DateTime.now().millisecondsSinceEpoch,
+        'stations': [for (final s in stations) s.toJson()],
+      });
+      atomicPrivateWrite(cacheFilePath, payload);
+    } on Object {
+      // Cache write errors must not interrupt listening.
+    }
+  }
+
+  /// Discovers available Radio Browser servers (best effort) and shuffles the mirror pool.
+  Future<List<String>> _orderedMirrors() async {
+    final pool = <String>[
+      ?_activeMirror,
+      ..._mirrors,
+    ];
+    try {
+      final ips = await InternetAddress.lookup('all.api.radio-browser.info')
+          .timeout(const Duration(seconds: 3));
+      for (final ip in ips.take(4)) {
+        try {
+          final rev = await ip.reverse().timeout(const Duration(seconds: 2));
+          if (rev.host.endsWith('.api.radio-browser.info') &&
+              !pool.contains(rev.host)) {
+            pool.add(rev.host);
+          }
+        } on Object {
+          // Ignore reverse DNS failure.
+        }
+      }
+    } on Object {
+      // Use fallback mirrors.
+    }
+    if (_activeMirror == null && pool.length > 1) {
+      pool.shuffle(Random());
+    }
+    return pool;
+  }
+
+  Future<dynamic> _getJson(
+    String pathAndQuery, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final mirrors = await _orderedMirrors();
+    Object? lastError;
+    for (final host in mirrors) {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 6)
+        ..userAgent = userAgent;
+      try {
+        final uri = Uri.parse('https://$host$pathAndQuery');
+        final req = await client.getUrl(uri).timeout(timeout);
+        req.headers.set(HttpHeaders.userAgentHeader, userAgent);
+        req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+        final res = await req.close().timeout(timeout);
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          await res.drain<void>();
+          lastError = HttpException('HTTP ${res.statusCode} from $host', uri: uri);
+          continue;
+        }
+        final body = await utf8.decodeStream(res).timeout(timeout);
+        _activeMirror = host;
+        return jsonDecode(body);
+      } on Object catch (e) {
+        lastError = e;
+      } finally {
+        client.close(force: true);
+      }
+    }
+    throw lastError ?? StateError('No Radio Browser mirrors reachable');
+  }
+
+  /// Fetches the primary world catalog: top working stations with geo coordinates
+  /// plus top popular global stations (including those without coordinates) for rich search.
+  Future<List<RadioStation>> fetchWorldCatalog({int geoLimit = 4500}) async {
+    final byUuid = <String, RadioStation>{};
+
+    // 1. Geo-tagged working stations sorted by votes (powers the 3D Earth globe).
+    final geoRaw = await _getJson(
+      '/json/stations/search?has_geo_info=true&hidebroken=true&order=votes&reverse=true&limit=$geoLimit',
+      timeout: const Duration(seconds: 22),
+    );
+    if (geoRaw is List) {
+      for (final item in geoRaw) {
+        if (item is Map) {
+          final st = RadioStation.fromRadioBrowserJson(
+            Map<String, dynamic>.from(item),
+          );
+          if (st != null) byUuid[st.uuid] = st;
+        }
+      }
+    }
+
+    // 2. Also pull top global stations by clickcount so hugely popular streams
+    //    without geo tags remain searchable in the drawer.
+    try {
+      final topRaw = await _getJson(
+        '/json/stations/search?hidebroken=true&order=clickcount&reverse=true&limit=1000',
+        timeout: const Duration(seconds: 12),
+      );
+      if (topRaw is List) {
+        for (final item in topRaw) {
+          if (item is Map) {
+            final st = RadioStation.fromRadioBrowserJson(
+              Map<String, dynamic>.from(item),
+            );
+            if (st != null) byUuid.putIfAbsent(st.uuid, () => st);
+          }
+        }
+      }
+    } on Object {
+      // Geo catalog alone is still completely usable.
+    }
+
+    final stations = byUuid.values.toList()
+      ..sort((a, b) => b.votes.compareTo(a.votes));
+    if (stations.isNotEmpty) {
+      saveCache(stations);
+    }
+    return stations;
+  }
+
+  /// Live remote search against Radio Browser for obscure stations not in the local cache.
+  Future<List<RadioStation>> searchRemote(
+    String query, {
+    String? tag,
+    int limit = 60,
+  }) async {
+    final params = <String, String>{
+      'hidebroken': 'true',
+      'order': 'votes',
+      'reverse': 'true',
+      'limit': '$limit',
+      if (query.trim().isNotEmpty) 'name': query.trim(),
+      if (tag != null && tag.trim().isNotEmpty) 'tag': tag.trim(),
+    };
+    final qs = Uri(queryParameters: params).query;
+    final raw = await _getJson(
+      '/json/stations/search?$qs',
+      timeout: const Duration(seconds: 10),
+    );
+    if (raw is! List) return const [];
+    final out = <RadioStation>[];
+    final seen = <String>{};
+    for (final item in raw) {
+      if (item is Map) {
+        final st = RadioStation.fromRadioBrowserJson(
+          Map<String, dynamic>.from(item),
+        );
+        if (st != null && seen.add(st.uuid)) out.add(st);
+      }
+    }
+    return out;
+  }
+
+  /// Reports a station click/play to Radio Browser (best practice; never throws).
+  Future<void> reportClick(String stationUuid) async {
+    if (stationUuid.isEmpty || stationUuid.startsWith('seed-')) return;
+    try {
+      final encoded = Uri.encodeComponent(stationUuid);
+      await _getJson(
+        '/json/url/$encoded',
+        timeout: const Duration(seconds: 5),
+      );
+    } on Object {
+      // Fire-and-forget.
+    }
+  }
+}

@@ -1,0 +1,38 @@
+name: maprisma_radio
+description: Maprisma Radio — stream international radio stations on an interactive 3D Earth globe.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.13.5
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  maprisma_core_kit:
+    git:
+      url: https://github.com/maprisma/maprisma-kit.git
+      ref: 1e783299ddd5642ef5c1047d1355f77490dd9819 # v0.3.0
+      path: packages/maprisma_core_kit
+  maprisma_radio_core:
+    path: ../packages/maprisma_radio_core
+  maprisma_ui:
+    git:
+      url: https://github.com/maprisma/maprisma-kit.git
+      ref: 1e783299ddd5642ef5c1047d1355f77490dd9819 # v0.3.0
+      path: packages/maprisma_ui
+  path: ^1.9.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/world_map.json
+  shaders:
+    - shaders/earth.frag

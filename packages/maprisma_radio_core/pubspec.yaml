@@ -1,0 +1,19 @@
+name: maprisma_radio_core
+description: Pure-Dart core for Maprisma Radio (Radio Browser API, station filtering, 3D globe math & clustering, favorites store, mpv IPC player, i18n).
+publish_to: 'none'
+version: 0.1.0
+
+environment:
+  sdk: ^3.13.5
+
+dependencies:
+  maprisma_core_kit:
+    git:
+      url: https://github.com/maprisma/maprisma-kit.git
+      ref: 1e783299ddd5642ef5c1047d1355f77490dd9819 # v0.3.0
+      path: packages/maprisma_core_kit
+  path: ^1.9.1
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.25.0
