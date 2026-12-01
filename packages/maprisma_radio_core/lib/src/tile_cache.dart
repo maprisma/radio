@@ -121,7 +121,7 @@ class _TileJob {
 class MapTileCache {
   MapTileCache({
     required this.cacheDir,
-    this.userAgent = 'MaprismaRadio/0.3.1 (https://maprisma.com)',
+    this.userAgent = 'MaprismaRadio/0.4.0 (https://maprisma.com)',
     this.allowNetwork = true,
   }) {
     unawaited(removeLegacyCacheDirs());
@@ -170,7 +170,9 @@ class MapTileCache {
     final skin = mapSkinById[skinId]!;
     final folder = layer == 'base'
         ? (skin.baseCache.isNotEmpty ? skin.baseCache : skinId)
-        : (skin.overlayCache.isNotEmpty ? skin.overlayCache : '${skinId}_labels');
+        : (skin.overlayCache.isNotEmpty
+              ? skin.overlayCache
+              : '${skinId}_labels');
     return p.join(cacheDir, folder, '$z', '$wx', '$y.tile');
   }
 
@@ -399,10 +401,9 @@ class MapTileCache {
           continue;
         }
         final dirs = <Directory>[];
-        await for (final entity in Directory(top).list(
-          recursive: true,
-          followLinks: false,
-        )) {
+        await for (final entity in Directory(
+          top,
+        ).list(recursive: true, followLinks: false)) {
           if (entity is File && entity.path.endsWith('.tile')) {
             try {
               await entity.delete();

@@ -49,10 +49,8 @@ const List<MapSkin> radioMapSkins = [
   MapSkin(
     id: 'dark',
     labelKey: 'Dark',
-    tileUrl:
-        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-    overlayUrl:
-        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+    tileUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    overlayUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
     attribution: '© Esri, HERE, Garmin · © OpenStreetMap contributors',
     maxZoom: 16,
     isDark: true,
@@ -66,6 +64,7 @@ const List<MapSkin> radioMapSkins = [
     globeGridArgb: 0xFF294362,
     baseCache: 'esri_dark',
     overlayCache: 'esri_dark_labels',
+    hidpiBase: true,
   ),
   MapSkin(
     id: 'osm',
@@ -87,10 +86,8 @@ const List<MapSkin> radioMapSkins = [
   MapSkin(
     id: 'light',
     labelKey: 'Light',
-    tileUrl:
-        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-    overlayUrl:
-        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+    tileUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    overlayUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
     attribution: '© Esri, HERE, Garmin · © OpenStreetMap contributors',
     maxZoom: 16,
     isDark: false,
@@ -104,6 +101,7 @@ const List<MapSkin> radioMapSkins = [
     globeGridArgb: 0xFFBAC8D4,
     baseCache: 'esri_light',
     overlayCache: 'esri_light_labels',
+    hidpiBase: true,
   ),
   MapSkin(
     id: 'satellite',
@@ -127,8 +125,7 @@ const List<MapSkin> radioMapSkins = [
     id: 'hybrid',
     labelKey: 'Hybrid',
     tileUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    overlayUrl:
-        'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+    overlayUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
     attribution: '© Esri, Maxar, Earthstar Geographics, HERE, Garmin',
     maxZoom: 17,
     isDark: true,

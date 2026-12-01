@@ -596,26 +596,74 @@ void main() {
       expect(cache.readCachedSync('dark', 'base', 2, 3, 1), isNull);
     });
 
-    test('MapTileCache removes old CARTO tile folders, never via symlinks', () async {
-      final tmp = Directory.systemTemp.createTempSync('maprisma-radio-legacy-');
-      addTearDown(() => tmp.deleteSync(recursive: true));
-      final old = Directory(p.join(tmp.path, 'voyager', '2', '1'))
-        ..createSync(recursive: true);
-      File(p.join(old.path, '0.tile')).writeAsBytesSync([1]);
-      final keep = Directory(p.join(tmp.path, 'osm', '2', '1'))
-        ..createSync(recursive: true);
-      File(p.join(keep.path, '0.tile')).writeAsBytesSync([1]);
-      final outside = Directory(p.join(tmp.path, 'elsewhere'))..createSync();
-      File(p.join(outside.path, '1.tile')).writeAsBytesSync([1]);
-      Link(p.join(tmp.path, 'light')).createSync(outside.path);
+    test(
+      'MapTileCache removes old CARTO tile folders, never via symlinks',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync(
+          'maprisma-radio-legacy-',
+        );
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        final old = Directory(p.join(tmp.path, 'voyager', '2', '1'))
+          ..createSync(recursive: true);
+        File(p.join(old.path, '0.tile')).writeAsBytesSync([1]);
+        final keep = Directory(p.join(tmp.path, 'osm', '2', '1'))
+          ..createSync(recursive: true);
+        File(p.join(keep.path, '0.tile')).writeAsBytesSync([1]);
+        final outside = Directory(p.join(tmp.path, 'elsewhere'))..createSync();
+        File(p.join(outside.path, '1.tile')).writeAsBytesSync([1]);
+        Link(p.join(tmp.path, 'light')).createSync(outside.path);
 
-      final cache = MapTileCache(cacheDir: tmp.path, allowNetwork: false);
-      addTearDown(cache.dispose);
-      await cache.removeLegacyCacheDirs();
+        final cache = MapTileCache(cacheDir: tmp.path, allowNetwork: false);
+        addTearDown(cache.dispose);
+        await cache.removeLegacyCacheDirs();
 
-      expect(Directory(p.join(tmp.path, 'voyager')).existsSync(), isFalse);
-      expect(File(p.join(keep.path, '0.tile')).existsSync(), isTrue);
-      expect(File(p.join(outside.path, '1.tile')).existsSync(), isTrue);
+        expect(Directory(p.join(tmp.path, 'voyager')).existsSync(), isFalse);
+        expect(File(p.join(keep.path, '0.tile')).existsSync(), isTrue);
+        expect(File(p.join(outside.path, '1.tile')).existsSync(), isTrue);
+      },
+    );
+
+    test('dark and light Esri canvas skins enable hidpiBase', () {
+      expect(mapSkinById['dark']?.hidpiBase, isTrue);
+      expect(mapSkinById['light']?.hidpiBase, isTrue);
     });
+  });
+
+  group('HistoryStore', () {
+    test(
+      'records, deduplicates, updates track, renames, caps, and persists',
+      () {
+        final tmp = Directory.systemTemp.createTempSync('maprisma-radio-hist-');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        final path = p.join(tmp.path, 'history.json');
+        final store = HistoryStore(path, maxItems: 3);
+        final seeds = buildSeedStations();
+
+        store.record(seeds[0]);
+        store.updateTrack(seeds[0].uuid, 'Miles Davis – So What');
+        store.record(seeds[1]);
+        store.record(seeds[2]);
+        // Re-playing seeds[0] bumps it to top while preserving lastTitle
+        store.record(seeds[0]);
+        expect(
+          store.items.map((e) => e.station.uuid).toList(),
+          equals([seeds[0].uuid, seeds[2].uuid, seeds[1].uuid]),
+        );
+        expect(store.items.first.lastTitle, 'Miles Davis – So What');
+
+        // Adding 4th trims oldest
+        store.record(seeds[3]);
+        expect(store.items.length, 3);
+        expect(store.items.first.station.uuid, seeds[3].uuid);
+
+        // Rename persists across reload
+        expect(store.renameStation(seeds[0].uuid, 'Jazz Classic'), isTrue);
+        final reloaded = HistoryStore(path, maxItems: 3)..load();
+        expect(reloaded.items[1].station.displayName, 'Jazz Classic');
+
+        reloaded.clear();
+        expect(reloaded.isEmpty, isTrue);
+      },
+    );
   });
 }

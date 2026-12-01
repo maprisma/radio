@@ -15,9 +15,11 @@ class RadioServices {
     required this.client,
     required this.player,
     required this.readLook,
+    HistoryStore? history,
     MapTileCache? tileCache,
     this.autoLoadCatalog = true,
-  }) : tileCache =
+  }) : history = history ?? HistoryStore(paths.historyFile),
+       tileCache =
            tileCache ??
            MapTileCache(
              cacheDir: paths.tilesCacheDir,
@@ -27,6 +29,7 @@ class RadioServices {
   final RadioPaths paths;
   final SettingsStore settings;
   final FavoritesStore favorites;
+  final HistoryStore history;
   final LastStationStore lastStation;
   final PlaybackStatePublisher playbackPublisher;
   final RadioBrowserClient client;
@@ -40,17 +43,23 @@ class RadioServices {
     final settings = SettingsStore(paths.settingsFile);
     final saved = settings.read();
     final initialVol = (saved['volume'] as num?)?.toDouble() ?? 80.0;
+    final initialMuted = saved['muted'] == true;
+    final player = MpvRadioPlayer(
+      socketPath: paths.mpvSocketPath,
+      initialVolume: initialVol,
+    );
+    if (initialMuted) {
+      player.setMuted(true);
+    }
     return RadioServices(
       paths: paths,
       settings: settings,
       favorites: FavoritesStore(paths.favoritesFile),
+      history: HistoryStore(paths.historyFile),
       lastStation: LastStationStore(paths.lastStationFile),
       playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
       client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
-      player: MpvRadioPlayer(
-        socketPath: paths.mpvSocketPath,
-        initialVolume: initialVol,
-      ),
+      player: player,
       readLook: () => readDesktopLook(
         desktop: detectDesktop(Platform.environment, 'MAPRISMA_RADIO_DESKTOP'),
       ),

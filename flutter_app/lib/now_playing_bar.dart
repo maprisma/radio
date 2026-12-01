@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
@@ -5,8 +6,8 @@ import 'radio_model.dart';
 import 'station_badge.dart';
 import 'theme.dart';
 
-/// Responsive floating bottom Now Playing bar with live ICY stream title, quality pill,
-/// favorite star toggle, Play/Pause + Stop transport buttons, and volume control.
+/// Responsive floating bottom Now Playing bar with live ICY stream title copy, quality pill,
+/// favorite star toggle, Prev/Next surfing, Play/Pause/Retry + Stop transport buttons, and scroll volume.
 ///
 /// Adapts smoothly from compact 440px windows (two-row layout) up to 4K monitors (single row).
 class NowPlayingBar extends StatelessWidget {
@@ -14,10 +15,20 @@ class NowPlayingBar extends StatelessWidget {
     super.key,
     required this.model,
     required this.onLocateStation,
+    this.onPrev,
+    this.onNext,
+    this.onRetry,
+    this.onCopyTrack,
+    this.onToggleFavorite,
   });
 
   final RadioModel model;
   final void Function(RadioStation station) onLocateStation;
+  final VoidCallback? onPrev;
+  final VoidCallback? onNext;
+  final VoidCallback? onRetry;
+  final VoidCallback? onCopyTrack;
+  final void Function(RadioStation station)? onToggleFavorite;
 
   @override
   Widget build(BuildContext context) {
@@ -28,143 +39,199 @@ class NowPlayingBar extends StatelessWidget {
     final snap = model.playback;
     final station = snap.station;
     final isFav = station != null && model.isFavorite(station.uuid);
+    final isError = snap.status == PlaybackStatus.error;
 
     final liveCodec = snap.liveCodec ?? station?.codec ?? '';
     final liveBitrate = snap.liveBitrate ?? station?.bitrate ?? 0;
     final quality = liveCodec.isNotEmpty && liveBitrate > 0
         ? '$liveCodec · $liveBitrate kbps'
         : (liveCodec.isNotEmpty
-            ? liveCodec
-            : (liveBitrate > 0 ? '$liveBitrate kbps' : ''));
+              ? liveCodec
+              : (liveBitrate > 0 ? '$liveBitrate kbps' : ''));
 
     final statusColor = switch (snap.status) {
       PlaybackStatus.playing => marks.running,
       PlaybackStatus.connecting ||
       PlaybackStatus.buffering ||
-      PlaybackStatus.paused =>
-        marks.fresh,
+      PlaybackStatus.paused => marks.fresh,
       PlaybackStatus.error => scheme.error,
       PlaybackStatus.stopped => scheme.onSurfaceVariant,
     };
 
     final statusLine = switch (snap.status) {
-      PlaybackStatus.playing => snap.streamTitle.isNotEmpty
-          ? snap.streamTitle
-          : (station?.locationLabel.isNotEmpty == true
-              ? trf('Live · {0}', [station!.locationLabel])
-              : tr('Live')),
+      PlaybackStatus.playing =>
+        snap.streamTitle.isNotEmpty
+            ? snap.streamTitle
+            : (station?.locationLabel.isNotEmpty == true
+                  ? trf('Live · {0}', [station!.locationLabel])
+                  : tr('Live')),
       PlaybackStatus.connecting => tr('Connecting to stream…'),
       PlaybackStatus.buffering => tr('Buffering…'),
-      PlaybackStatus.paused => station?.locationLabel.isNotEmpty == true
-          ? trf('Paused · {0}', [station!.locationLabel])
-          : tr('Paused'),
-      PlaybackStatus.error => snap.errorMessage ?? tr('Stream unavailable'),
-      PlaybackStatus.stopped => station != null
-          ? (station.locationLabel.isNotEmpty
-              ? station.locationLabel
-              : tr('Stopped'))
-          : tr('Spin the globe and click a glowing beacon to tune in'),
+      PlaybackStatus.paused =>
+        station?.locationLabel.isNotEmpty == true
+            ? trf('Paused · {0}', [station!.locationLabel])
+            : tr('Paused'),
+      PlaybackStatus.error =>
+        snap.errorMessage != null
+            ? tr(snap.errorMessage!)
+            : tr('Stream unavailable'),
+      PlaybackStatus.stopped =>
+        station != null
+            ? (station.locationLabel.isNotEmpty
+                  ? station.locationLabel
+                  : tr('Stopped'))
+            : tr('Spin the globe and click a glowing beacon to tune in'),
     };
 
-    Widget stationInfo({required bool showQuality}) => InkWell(
-          borderRadius: BorderRadius.circular(radii.control),
-          onTap: station != null && station.hasValidGeo
-              ? () => onLocateStation(station)
-              : null,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-            child: Row(
-              children: [
-                if (station != null)
-                  StationBadge(
-                    station: station,
-                    size: 40,
-                    active: snap.isActive,
-                  )
-                else
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Icon(
-                      Icons.public_rounded,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 7,
-                            height: 7,
-                            margin: const EdgeInsets.only(right: 6),
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: statusColor,
-                            ),
-                          ),
-                          Flexible(
-                            child: Text(
-                              station?.displayName ?? tr('Maprisma Radio'),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          if (showQuality && quality.isNotEmpty) ...[
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: scheme.surfaceContainerHighest,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                quality,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  fontFamily: monoFont(context),
-                                  fontSize: 10.5,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
+    Widget stationInfo({required bool showQuality}) => Row(
+      children: [
+        Tooltip(
+          message: station != null && station.hasValidGeo
+              ? tr('Show on map')
+              : '',
+          child: InkWell(
+            borderRadius: BorderRadius.circular(radii.control),
+            onTap: station != null && station.hasValidGeo
+                ? () => onLocateStation(station)
+                : null,
+            child: Padding(
+              padding: const EdgeInsets.all(2),
+              child: station != null
+                  ? StationBadge(
+                      station: station,
+                      size: 40,
+                      active: snap.isActive,
+                    )
+                  : Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        statusLine,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: snap.status == PlaybackStatus.error
-                              ? scheme.error
-                              : scheme.onSurfaceVariant,
-                        ),
+                      child: Icon(
+                        Icons.public_rounded,
+                        color: scheme.onSurfaceVariant,
                       ),
-                    ],
-                  ),
-                ),
-              ],
+                    ),
             ),
           ),
-        );
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: statusColor,
+                    ),
+                  ),
+                  Flexible(
+                    child: Tooltip(
+                      message: station != null && station.hasValidGeo
+                          ? '${station.displayName} — ${tr('Show on map')}'
+                          : (station?.displayName ?? ''),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: station != null && station.hasValidGeo
+                            ? () => onLocateStation(station)
+                            : null,
+                        child: Text(
+                          station?.displayName ?? tr('Maprisma Radio'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (showQuality && quality.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        quality,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontFamily: monoFont(context),
+                          fontSize: 10.5,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 2),
+              Row(
+                children: [
+                  Flexible(
+                    child: Tooltip(
+                      message: station != null && onCopyTrack != null
+                          ? '$statusLine\n${tr('Click to copy')}'
+                          : statusLine,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: station != null ? onCopyTrack : null,
+                        child: Text(
+                          statusLine,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: isError
+                                ? scheme.error
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (station != null && onCopyTrack != null)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4),
+                      child: Tooltip(
+                        message: tr('Copy song title (C)'),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(4),
+                          onTap: onCopyTrack,
+                          child: Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: Icon(
+                              Icons.content_copy_rounded,
+                              size: 13,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
 
     final canStop = snap.isActive || snap.isPaused;
-    final playIcon = snap.status == PlaybackStatus.connecting ||
+    final playIcon =
+        snap.status == PlaybackStatus.connecting ||
             snap.status == PlaybackStatus.buffering
         ? SizedBox(
             width: 16,
@@ -175,11 +242,23 @@ class NowPlayingBar extends StatelessWidget {
             ),
           )
         : Icon(
-            snap.isActive ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            isError
+                ? Icons.refresh_rounded
+                : (snap.isActive
+                      ? Icons.pause_rounded
+                      : Icons.play_arrow_rounded),
             size: 20,
           );
 
-    Widget controls({required bool compact, required double sliderWidth}) => Row(
+    final playAction = isError
+        ? (onRetry ?? model.retryActiveStation)
+        : model.togglePlayPause;
+    final playLabel = isError
+        ? tr('Retry')
+        : (snap.isActive ? tr('Pause') : tr('Play'));
+
+    Widget controls({required bool compact, required double sliderWidth}) =>
+        Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (station != null)
@@ -189,31 +268,73 @@ class NowPlayingBar extends StatelessWidget {
                     ? tr('Remove from favorites (F)')
                     : tr('Add to favorites (F)'),
                 visualDensity: VisualDensity.compact,
-                onPressed: () => model.toggleFavorite(station),
+                onPressed: () {
+                  if (onToggleFavorite != null) {
+                    onToggleFavorite!(station);
+                  } else {
+                    model.toggleFavorite(station);
+                  }
+                },
                 icon: Icon(
                   isFav ? Icons.star_rounded : Icons.star_outline_rounded,
                   color: isFav ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+              ),
+            if (onPrev != null)
+              IconButton(
+                key: const ValueKey('prev-station-button'),
+                tooltip: tr('Previous station ([)'),
+                visualDensity: VisualDensity.compact,
+                onPressed: onPrev,
+                icon: Icon(
+                  Icons.skip_previous_rounded,
+                  size: 20,
+                  color: scheme.onSurfaceVariant,
                 ),
               ),
             const SizedBox(width: 2),
             if (compact)
               IconButton.filledTonal(
                 key: const ValueKey('play-stop-button'),
-                tooltip: snap.isActive ? tr('Pause') : tr('Play'),
-                onPressed: model.togglePlayPause,
+                tooltip: playLabel,
+                style: isError
+                    ? IconButton.styleFrom(
+                        backgroundColor: scheme.errorContainer,
+                        foregroundColor: scheme.onErrorContainer,
+                      )
+                    : null,
+                onPressed: playAction,
                 icon: playIcon,
               )
             else
               FilledButton.tonalIcon(
                 key: const ValueKey('play-stop-button'),
-                onPressed: model.togglePlayPause,
+                style: isError
+                    ? FilledButton.styleFrom(
+                        backgroundColor: scheme.errorContainer,
+                        foregroundColor: scheme.onErrorContainer,
+                      )
+                    : null,
+                onPressed: playAction,
                 icon: playIcon,
-                label: Text(snap.isActive ? tr('Pause') : tr('Play')),
+                label: Text(playLabel),
               ),
-            const SizedBox(width: 4),
+            if (onNext != null)
+              IconButton(
+                key: const ValueKey('next-station-button'),
+                tooltip: tr('Next station (])'),
+                visualDensity: VisualDensity.compact,
+                onPressed: onNext,
+                icon: Icon(
+                  Icons.skip_next_rounded,
+                  size: 20,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            const SizedBox(width: 2),
             IconButton(
               key: const ValueKey('stop-button'),
-              tooltip: tr('Stop'),
+              tooltip: tr('Stop (S)'),
               visualDensity: VisualDensity.compact,
               onPressed: canStop ? model.stopPlayback : null,
               icon: Icon(
@@ -224,41 +345,66 @@ class NowPlayingBar extends StatelessWidget {
                     : scheme.onSurfaceVariant.withValues(alpha: 0.38),
               ),
             ),
-            const SizedBox(width: 6),
-            IconButton(
-              tooltip: snap.muted ? tr('Unmute') : tr('Mute'),
-              visualDensity: VisualDensity.compact,
-              onPressed: model.toggleMute,
-              icon: Icon(
-                snap.muted || snap.volume <= 0
-                    ? Icons.volume_off_rounded
-                    : (snap.volume < 45
-                        ? Icons.volume_down_rounded
-                        : Icons.volume_up_rounded),
-                size: 20,
-                color: scheme.onSurfaceVariant,
+            const SizedBox(width: 4),
+            Listener(
+              onPointerSignal: (signal) {
+                if (signal is PointerScrollEvent &&
+                    signal.scrollDelta.dy != 0) {
+                  final step = signal.scrollDelta.dy > 0 ? -5.0 : 5.0;
+                  if (snap.muted) {
+                    if (step < 0) return;
+                    model.toggleMute();
+                    final next = (snap.volume > 0 ? snap.volume : step).clamp(
+                      0.0,
+                      100.0,
+                    );
+                    model.setVolume(next);
+                  } else {
+                    final next = (snap.volume + step).clamp(0.0, 100.0);
+                    model.setVolume(next);
+                  }
+                }
+              },
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: snap.muted ? tr('Unmute (M)') : tr('Mute (M)'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: model.toggleMute,
+                    icon: Icon(
+                      snap.muted || snap.volume <= 0
+                          ? Icons.volume_off_rounded
+                          : (snap.volume < 45
+                                ? Icons.volume_down_rounded
+                                : Icons.volume_up_rounded),
+                      size: 20,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (sliderWidth > 0)
+                    SizedBox(
+                      width: sliderWidth,
+                      child: Slider(
+                        value: snap.muted ? 0 : snap.volume,
+                        min: 0,
+                        max: 100,
+                        onChanged: (v) {
+                          if (snap.muted && v > 0) model.toggleMute();
+                          model.setVolume(v);
+                        },
+                      ),
+                    ),
+                ],
               ),
             ),
-            if (sliderWidth > 0)
-              SizedBox(
-                width: sliderWidth,
-                child: Slider(
-                  value: snap.muted ? 0 : snap.volume,
-                  min: 0,
-                  max: 100,
-                  onChanged: (v) {
-                    if (snap.muted && v > 0) model.toggleMute();
-                    model.setVolume(v);
-                  },
-                ),
-              ),
           ],
         );
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth;
-        final twoRow = w < 640;
+        final twoRow = w < 680;
 
         return Container(
           constraints: const BoxConstraints(minHeight: 62),
@@ -281,8 +427,8 @@ class NowPlayingBar extends StatelessWidget {
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
                         controls(
-                          compact: w < 520,
-                          sliderWidth: w >= 460 ? 84 : 64,
+                          compact: w < 560,
+                          sliderWidth: w >= 480 ? 84 : 60,
                         ),
                       ],
                     ),
@@ -290,11 +436,11 @@ class NowPlayingBar extends StatelessWidget {
                 )
               : Row(
                   children: [
-                    Expanded(child: stationInfo(showQuality: w >= 720)),
+                    Expanded(child: stationInfo(showQuality: w >= 780)),
                     const SizedBox(width: 8),
                     controls(
-                      compact: w < 740,
-                      sliderWidth: w >= 860 ? 112 : 84,
+                      compact: w < 820,
+                      sliderWidth: w >= 940 ? 108 : 80,
                     ),
                   ],
                 ),

@@ -57,6 +57,18 @@ class RadioHomeState extends State<RadioHome> {
   @override
   void initState() {
     super.initState();
+    final savedFavOpen = widget.settings['favorites_open'];
+    if (savedFavOpen is bool) _favoritesOpen = savedFavOpen;
+    final savedDrawerOpen = widget.settings['drawer_open'];
+    if (savedDrawerOpen is bool) _drawerOpen = savedDrawerOpen;
+    final savedLeftW = widget.settings['left_width'];
+    if (savedLeftW is num && savedLeftW >= 180 && savedLeftW <= 600) {
+      _favoritesWidth = savedLeftW.toDouble();
+    }
+    final savedRightW = widget.settings['right_width'];
+    if (savedRightW is num && savedRightW >= 200 && savedRightW <= 640) {
+      _drawerWidth = savedRightW.toDouble();
+    }
     final savedView = widget.settings['last_view'] as String?;
     if (savedView != null && savedView != widget.model.activeViewId) {
       final view = viewTabFromId(savedView);
@@ -166,8 +178,12 @@ class RadioHomeState extends State<RadioHome> {
     final keys = HardwareKeyboard.instance;
     final logical = event.logicalKey;
 
-    // Ctrl+1..8 switch Atlas 3D, World, and the 6 Continent tabs.
+    // Ctrl+F focuses search bar; Ctrl+1..8 switch Atlas 3D, World, and Continent tabs.
     if (keys.isControlPressed && !keys.isAltPressed && !keys.isMetaPressed) {
+      if (logical == LogicalKeyboardKey.keyF) {
+        _searchFocus.requestFocus();
+        return true;
+      }
       const tabDigits = [
         LogicalKeyboardKey.digit1,
         LogicalKeyboardKey.digit2,
@@ -186,16 +202,33 @@ class RadioHomeState extends State<RadioHome> {
       return false;
     }
 
+    if (keys.isAltPressed && !keys.isControlPressed && !keys.isMetaPressed) {
+      if (logical == LogicalKeyboardKey.arrowLeft) {
+        unawaited(_stepStation(-1));
+        return true;
+      }
+      if (logical == LogicalKeyboardKey.arrowRight) {
+        unawaited(_stepStation(1));
+        return true;
+      }
+    }
+
     if (keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed) {
       return false;
     }
     if (_isTextInputFocused()) return false;
 
     final isGlobe = widget.model.activeView.isGlobe;
-    final maxOsmZ = _activeSkin(Theme.of(context).brightness).maxZoom
-        .toDouble();
+    final activeView = widget.model.activeView;
+    final skin = _activeSkin(Theme.of(context).brightness);
+    final maxOsmZ = skin.maxZoom.toDouble();
 
-    if (event.character == '/' || logical == LogicalKeyboardKey.slash) {
+    if (event.character == '?') {
+      unawaited(_showShortcutsDialog());
+      return true;
+    }
+    if (event.character == '/' ||
+        (logical == LogicalKeyboardKey.slash && !keys.isShiftPressed)) {
       _searchFocus.requestFocus();
       return true;
     }
@@ -203,10 +236,49 @@ class RadioHomeState extends State<RadioHome> {
       unawaited(widget.model.togglePlayPause());
       return true;
     }
+    if (logical == LogicalKeyboardKey.keyS && !keys.isShiftPressed) {
+      unawaited(widget.model.stopPlayback());
+      return true;
+    }
+    if (logical == LogicalKeyboardKey.keyM && !keys.isShiftPressed) {
+      unawaited(widget.model.toggleMute());
+      return true;
+    }
+    if (logical == LogicalKeyboardKey.keyR && !keys.isShiftPressed) {
+      unawaited(_surpriseMe());
+      return true;
+    }
+    if (logical == LogicalKeyboardKey.keyC && !keys.isShiftPressed) {
+      unawaited(_copyActiveTrack());
+      return true;
+    }
+    if (logical == LogicalKeyboardKey.keyB &&
+        !keys.isShiftPressed &&
+        !isGlobe) {
+      final showBorders = widget.settings['show_borders'] != false;
+      widget.onSetting('show_borders', !showBorders);
+      return true;
+    }
+    if (logical == LogicalKeyboardKey.digit0 ||
+        logical == LogicalKeyboardKey.numpad0 ||
+        logical == LogicalKeyboardKey.home) {
+      _resetView(isGlobe: isGlobe, activeView: activeView, maxOsmZ: maxOsmZ);
+      return true;
+    }
+    if (logical == LogicalKeyboardKey.bracketLeft ||
+        (logical == LogicalKeyboardKey.keyP && !keys.isShiftPressed)) {
+      unawaited(_stepStation(-1));
+      return true;
+    }
+    if (logical == LogicalKeyboardKey.bracketRight ||
+        (logical == LogicalKeyboardKey.keyN && !keys.isShiftPressed)) {
+      unawaited(_stepStation(1));
+      return true;
+    }
     if (logical == LogicalKeyboardKey.keyF && !keys.isShiftPressed) {
       final active = widget.model.playback.station;
       if (active != null) {
-        widget.model.toggleFavorite(active);
+        _toggleFavoriteWithUndo(active);
         return true;
       }
     }
@@ -276,7 +348,19 @@ class RadioHomeState extends State<RadioHome> {
         LogicalKeyboardKey.digit8,
         LogicalKeyboardKey.digit9,
       ];
-      final digitIdx = digits.indexOf(logical);
+      const numpadDigits = [
+        LogicalKeyboardKey.numpad1,
+        LogicalKeyboardKey.numpad2,
+        LogicalKeyboardKey.numpad3,
+        LogicalKeyboardKey.numpad4,
+        LogicalKeyboardKey.numpad5,
+        LogicalKeyboardKey.numpad6,
+        LogicalKeyboardKey.numpad7,
+        LogicalKeyboardKey.numpad8,
+        LogicalKeyboardKey.numpad9,
+      ];
+      var digitIdx = digits.indexOf(logical);
+      if (digitIdx < 0) digitIdx = numpadDigits.indexOf(logical);
       if (digitIdx >= 0) {
         unawaited(_playFavoriteSlot(digitIdx));
         return true;
@@ -284,6 +368,147 @@ class RadioHomeState extends State<RadioHome> {
     }
 
     return false;
+  }
+
+  void _resetView({
+    required bool isGlobe,
+    required ContinentView activeView,
+    required double maxOsmZ,
+  }) {
+    if (isGlobe) {
+      _globeController.resetView();
+    } else {
+      _osmController.flyTo(
+        activeView.centerLat,
+        activeView.centerLon,
+        zoom: activeView.osmZoom,
+        maxZoom: maxOsmZ,
+      );
+    }
+  }
+
+  Future<void> _stepStation(int delta) async {
+    final picked = await widget.model.stepStation(delta);
+    if (!mounted || picked == null) return;
+    _flyToStation(picked, globeMinZoom: 1.9);
+  }
+
+  Future<void> _copyActiveTrack() async {
+    final snap = widget.model.playback;
+    final st = snap.station;
+    if (st == null) return;
+    final text = snap.streamTitle.isNotEmpty
+        ? snap.streamTitle
+        : st.displayName;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    final clipped = text.length > 48 ? '${text.substring(0, 48)}…' : text;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text(trf('Copied: {0}', [clipped])),
+        ),
+      );
+  }
+
+  Future<void> _copyStreamUrl(RadioStation station) async {
+    if (!isSafeStreamUrl(station.streamUrl)) return;
+    await Clipboard.setData(ClipboardData(text: station.streamUrl));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text(tr('Stream URL copied')),
+        ),
+      );
+  }
+
+  void _toggleFavoriteWithUndo(RadioStation station) {
+    if (widget.model.isFavorite(station.uuid)) {
+      final removed = widget.model.removeFavorite(station.uuid);
+      if (removed != null) _onFavoriteRemoved(removed.$1, removed.$2);
+    } else {
+      widget.model.toggleFavorite(station);
+    }
+  }
+
+  Future<void> _showShortcutsDialog() async {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final pairs = [
+      ('Space', tr('Play / Pause')),
+      ('S', tr('Stop')),
+      ('M', tr('Mute / Unmute')),
+      ('[  /  ]', tr('Previous / Next station')),
+      ('R', tr('Surprise me')),
+      ('F', tr('Favorite')),
+      ('C', tr('Copy song title')),
+      ('1–9', tr('Play favorite slot')),
+      ('Ctrl+1–8', tr('Switch map tab')),
+      ('/  ·  Ctrl+F', tr('Search stations')),
+      ('B', tr('Toggle borders')),
+      ('0  ·  Home', tr('Reset view')),
+      ('+  /  −', tr('Zoom in / out')),
+    ];
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr('Keyboard shortcuts')),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final pair in pairs)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(color: scheme.outlineVariant),
+                          ),
+                          child: Text(
+                            pair.$1,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontFamily: monoFont(context),
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            pair.$2,
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr('Close')),
+          ),
+        ],
+      ),
+    );
   }
 
   void _flyToStation(RadioStation station, {double globeMinZoom = 1.9}) {
@@ -427,6 +652,7 @@ class RadioHomeState extends State<RadioHome> {
           widget.model.selectCluster(null);
         }
       });
+      widget.onSetting('favorites_open', _favoritesOpen);
     }
 
     void toggleDrawer() {
@@ -436,6 +662,7 @@ class RadioHomeState extends State<RadioHome> {
         if (!_drawerOpen) widget.model.selectCluster(null);
         if (narrowStage && _drawerOpen) _favoritesOpen = false;
       });
+      widget.onSetting('drawer_open', _drawerOpen);
     }
 
     return Row(
@@ -627,6 +854,15 @@ class RadioHomeState extends State<RadioHome> {
             ),
           ),
         const SizedBox(width: 4),
+        IconButton(
+          key: const ValueKey('open-shortcuts'),
+          tooltip: tr('Keyboard shortcuts (?)'),
+          visualDensity: compact
+              ? VisualDensity.compact
+              : VisualDensity.standard,
+          onPressed: _showShortcutsDialog,
+          icon: const Icon(Icons.help_outline_rounded, size: 20),
+        ),
         IconButton(
           key: const ValueKey('open-settings'),
           tooltip: tr('Settings'),
@@ -901,6 +1137,24 @@ class RadioHomeState extends State<RadioHome> {
                                       ],
                                     ),
                                   ),
+                                  if (widget.model.catalogError != null &&
+                                      widget.model.catalogSource ==
+                                          CatalogSource.seed &&
+                                      !widget.model.loadingCatalog) ...[
+                                    const SizedBox(width: 6),
+                                    _HudPillButton(
+                                      key: const ValueKey('offline-retry'),
+                                      label: tr('Offline · Retry'),
+                                      icon: Icons.cloud_off_rounded,
+                                      active: false,
+                                      tooltip: tr(
+                                        'Could not reach Radio Browser — click to retry',
+                                      ),
+                                      onPressed: () => unawaited(
+                                        widget.model.refreshCatalog(),
+                                      ),
+                                    ),
+                                  ],
                                   if (continentViewIds.contains(
                                     activeView.id,
                                   )) ...[
@@ -956,69 +1210,104 @@ class RadioHomeState extends State<RadioHome> {
                                 ],
                               ),
                             ),
-                            // Bottom-left HUD: Map/Atlas attribution
+                            // Bottom-left HUD: Map/Atlas attribution (constrained left of zoom buttons)
                             Positioned(
                               left: 8,
+                              right: 68,
                               bottom: 8,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: scheme.surfaceContainerHigh.withValues(
-                                    alpha: 0.85,
+                              child: Align(
+                                alignment: Alignment.bottomLeft,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
                                   ),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  isGlobe
-                                      ? 'Natural Earth (Public Domain) · Radio Browser'
-                                      : skin.attribution,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    fontSize: 10,
-                                    color: scheme.onSurfaceVariant,
+                                  decoration: BoxDecoration(
+                                    color: scheme.surfaceContainerHigh
+                                        .withValues(alpha: 0.85),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    isGlobe
+                                        ? 'Natural Earth (Public Domain) · Radio Browser'
+                                        : skin.attribution,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      fontSize: 10,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
-                            // Bottom-right HUD: Zoom & Reset controls
+                            // Bottom-right HUD: Zoom indicator + Zoom & Reset controls
                             Positioned(
                               right: 8,
                               bottom: 8,
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: scheme.surfaceContainerHigh.withValues(
-                                    alpha: 0.92,
+                              child: AnimatedBuilder(
+                                animation: isGlobe
+                                    ? _globeController
+                                    : _osmController,
+                                builder: (ctx, _) => Container(
+                                  decoration: BoxDecoration(
+                                    color: scheme.surfaceContainerHigh
+                                        .withValues(alpha: 0.92),
+                                    borderRadius: BorderRadius.circular(
+                                      radii.control,
+                                    ),
+                                    border: Border.all(
+                                      color: scheme.outlineVariant,
+                                    ),
                                   ),
-                                  borderRadius: BorderRadius.circular(
-                                    radii.control,
-                                  ),
-                                  border: Border.all(
-                                    color: scheme.outlineVariant,
-                                  ),
+                                  child: tightControls
+                                      ? Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: _stageControlButtons(
+                                            isGlobe: isGlobe,
+                                            autoRotate: autoRotate,
+                                            activeView: activeView,
+                                            skin: skin,
+                                            scheme: scheme,
+                                          ),
+                                        )
+                                      : Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                top: 5,
+                                                bottom: 2,
+                                              ),
+                                              child: Text(
+                                                isGlobe
+                                                    ? '${_globeController.camera.zoom.toStringAsFixed(1)}×'
+                                                    : 'z${_osmController.camera.zoom.round()}',
+                                                style: theme
+                                                    .textTheme
+                                                    .labelSmall
+                                                    ?.copyWith(
+                                                      fontFamily: monoFont(
+                                                        context,
+                                                      ),
+                                                      fontSize: 10,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: scheme
+                                                          .onSurfaceVariant,
+                                                    ),
+                                              ),
+                                            ),
+                                            ..._stageControlButtons(
+                                              isGlobe: isGlobe,
+                                              autoRotate: autoRotate,
+                                              activeView: activeView,
+                                              skin: skin,
+                                              scheme: scheme,
+                                            ),
+                                          ],
+                                        ),
                                 ),
-                                child: tightControls
-                                    ? Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: _stageControlButtons(
-                                          isGlobe: isGlobe,
-                                          autoRotate: autoRotate,
-                                          activeView: activeView,
-                                          skin: skin,
-                                          scheme: scheme,
-                                        ),
-                                      )
-                                    : Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: _stageControlButtons(
-                                          isGlobe: isGlobe,
-                                          autoRotate: autoRotate,
-                                          activeView: activeView,
-                                          skin: skin,
-                                          scheme: scheme,
-                                        ),
-                                      ),
                               ),
                             ),
                           ],
@@ -1031,7 +1320,11 @@ class RadioHomeState extends State<RadioHome> {
                         onPlayAndFly: _playAndFly,
                         onFlyOnly: _flyOnly,
                         onOpenWebsite: _openWebsite,
-                        onClose: () => setState(() => _favoritesOpen = false),
+                        onCopyStreamUrl: _copyStreamUrl,
+                        onClose: () {
+                          setState(() => _favoritesOpen = false);
+                          widget.onSetting('favorites_open', false);
+                        },
                         onRemoved: _onFavoriteRemoved,
                       );
 
@@ -1041,9 +1334,12 @@ class RadioHomeState extends State<RadioHome> {
                         onPlayAndFly: _playAndFly,
                         onFlyOnly: _flyOnly,
                         onOpenWebsite: _openWebsite,
+                        onCopyStreamUrl: _copyStreamUrl,
+                        onToggleFavorite: _toggleFavoriteWithUndo,
                         onClose: () {
                           setState(() => _drawerOpen = false);
                           widget.model.selectCluster(null);
+                          widget.onSetting('drawer_open', false);
                         },
                         onClearCluster: () => widget.model.selectCluster(null),
                       );
@@ -1081,6 +1377,10 @@ class RadioHomeState extends State<RadioHome> {
                                   maxFavW,
                                 );
                               }),
+                              onDragEnd: () => widget.onSetting(
+                                'left_width',
+                                _favoritesWidth.round(),
+                              ),
                             ),
                           ],
                           Expanded(child: globeStage),
@@ -1092,6 +1392,10 @@ class RadioHomeState extends State<RadioHome> {
                                   maxDrawerW,
                                 );
                               }),
+                              onDragEnd: () => widget.onSetting(
+                                'right_width',
+                                _drawerWidth.round(),
+                              ),
                             ),
                             drawerPanel,
                           ],
@@ -1101,7 +1405,15 @@ class RadioHomeState extends State<RadioHome> {
                   ),
                 ),
                 SizedBox(height: shortWindow ? 6 : 10),
-                NowPlayingBar(model: widget.model, onLocateStation: _flyOnly),
+                NowPlayingBar(
+                  model: widget.model,
+                  onLocateStation: _flyOnly,
+                  onPrev: () => unawaited(_stepStation(-1)),
+                  onNext: () => unawaited(_stepStation(1)),
+                  onRetry: () => unawaited(widget.model.retryActiveStation()),
+                  onCopyTrack: () => unawaited(_copyActiveTrack()),
+                  onToggleFavorite: _toggleFavoriteWithUndo,
+                ),
               ],
             ),
           );
@@ -1349,8 +1661,9 @@ class _HudPillButton extends StatelessWidget {
 }
 
 class _PanelResizeHandle extends StatefulWidget {
-  const _PanelResizeHandle({required this.onDrag});
+  const _PanelResizeHandle({required this.onDrag, this.onDragEnd});
   final void Function(double deltaX) onDrag;
+  final VoidCallback? onDragEnd;
 
   @override
   State<_PanelResizeHandle> createState() => _PanelResizeHandleState();
@@ -1372,7 +1685,10 @@ class _PanelResizeHandleState extends State<_PanelResizeHandle> {
         behavior: HitTestBehavior.opaque,
         onHorizontalDragStart: (_) => setState(() => _dragging = true),
         onHorizontalDragUpdate: (d) => widget.onDrag(d.delta.dx),
-        onHorizontalDragEnd: (_) => setState(() => _dragging = false),
+        onHorizontalDragEnd: (_) {
+          setState(() => _dragging = false);
+          widget.onDragEnd?.call();
+        },
         child: SizedBox(
           width: 10,
           child: Center(

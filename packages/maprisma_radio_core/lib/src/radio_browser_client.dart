@@ -15,7 +15,7 @@ import 'station.dart';
 class RadioBrowserClient {
   RadioBrowserClient({
     required this.cacheFilePath,
-    this.userAgent = 'MaprismaRadio/0.3.1 (https://maprisma.com)',
+    this.userAgent = 'MaprismaRadio/0.4.0 (https://maprisma.com)',
     List<String>? fallbackMirrors,
     this.cacheTtl = const Duration(hours: 24),
   }) : _mirrors = List<String>.from(
@@ -247,12 +247,13 @@ class RadioBrowserClient {
     String? tag,
     int limit = 60,
   }) async {
+    final trimmed = query.trim();
     final params = <String, String>{
       'hidebroken': 'true',
       'order': 'votes',
       'reverse': 'true',
       'limit': '$limit',
-      if (query.trim().isNotEmpty) 'name': query.trim(),
+      if (trimmed.isNotEmpty) 'name': trimmed,
       if (tag != null && tag.trim().isNotEmpty) 'tag': tag.trim(),
     };
     final qs = Uri(queryParameters: params).query;
@@ -260,15 +261,47 @@ class RadioBrowserClient {
       '/json/stations/search?$qs',
       timeout: const Duration(seconds: 10),
     );
-    if (raw is! List) return const [];
     final out = <RadioStation>[];
     final seen = <String>{};
-    for (final item in raw) {
-      if (item is Map) {
-        final st = RadioStation.fromRadioBrowserJson(
-          Map<String, dynamic>.from(item),
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map) {
+          final st = RadioStation.fromRadioBrowserJson(
+            Map<String, dynamic>.from(item),
+          );
+          if (st != null && seen.add(st.uuid)) out.add(st);
+        }
+      }
+    }
+
+    // Fallback tag search when name lookup returns few hits (finds genres, styles, cities).
+    if (out.length < 10 &&
+        trimmed.isNotEmpty &&
+        (tag == null || tag.trim().isEmpty)) {
+      try {
+        final tagParams = <String, String>{
+          'hidebroken': 'true',
+          'order': 'votes',
+          'reverse': 'true',
+          'limit': '${max(10, limit - out.length)}',
+          'tag': trimmed.toLowerCase(),
+        };
+        final tagRaw = await _getJson(
+          '/json/stations/search?${Uri(queryParameters: tagParams).query}',
+          timeout: const Duration(seconds: 8),
         );
-        if (st != null && seen.add(st.uuid)) out.add(st);
+        if (tagRaw is List) {
+          for (final item in tagRaw) {
+            if (item is Map) {
+              final st = RadioStation.fromRadioBrowserJson(
+                Map<String, dynamic>.from(item),
+              );
+              if (st != null && seen.add(st.uuid)) out.add(st);
+            }
+          }
+        }
+      } on Object {
+        // Keep primary name matches even if tag fallback fails.
       }
     }
     return out;

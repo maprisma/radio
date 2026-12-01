@@ -16,6 +16,7 @@ enum CatalogSource { seed, cache, live }
 class RadioModel extends ChangeNotifier {
   RadioModel(this.services) {
     _favorites = services.favorites..load();
+    _history = services.history..load();
     _allStations = buildSeedStations();
     _applyFilter();
 
@@ -29,8 +30,19 @@ class RadioModel extends ChangeNotifier {
     _playerSub = services.player.states.listen((snap) {
       final prevUuid = _playback.station?.uuid;
       _playback = snap;
-      if (snap.station != null && snap.station!.uuid != prevUuid) {
-        services.lastStation.save(snap.station!);
+      final st = snap.station;
+      if (st != null) {
+        if (st.uuid != prevUuid) {
+          services.lastStation.save(st);
+        }
+        if (snap.status == PlaybackStatus.error) {
+          _failedUuids.add(st.uuid);
+        } else if (snap.status == PlaybackStatus.playing) {
+          _failedUuids.remove(st.uuid);
+          if (snap.streamTitle.isNotEmpty) {
+            _history.updateTrack(st.uuid, snap.streamTitle);
+          }
+        }
       }
       services.playbackPublisher.publish(snap);
       notifyListeners();
@@ -43,6 +55,8 @@ class RadioModel extends ChangeNotifier {
 
   final RadioServices services;
   late final FavoritesStore _favorites;
+  late final HistoryStore _history;
+  final Set<String> _failedUuids = {};
   StreamSubscription<PlaybackSnapshot>? _playerSub;
   Timer? _remoteSearchDebounce;
   Timer? _volumeSaveDebounce;
@@ -83,6 +97,7 @@ class RadioModel extends ChangeNotifier {
   List<RadioStation> get favorites => _favorites.items;
   List<RadioStation> get filteredFavorites =>
       _favorites.search(_favoritesQuery);
+  List<HistoryEntry> get history => _history.items;
   bool isFavorite(String uuid) => _favorites.contains(uuid);
 
   /// Stations currently displayed in the right-hand drawer.
@@ -136,6 +151,7 @@ class RadioModel extends ChangeNotifier {
     _allStations = byUuid.values.toList()
       ..sort((a, b) => b.votes.compareTo(a.votes));
     _catalogSource = source;
+    _selectedCluster = null;
     _applyFilter();
     notifyListeners();
   }
@@ -282,15 +298,63 @@ class RadioModel extends ChangeNotifier {
 
   void renameFavorite(String uuid, String? customName) {
     if (_favorites.rename(uuid, customName)) {
+      _history.renameStation(uuid, customName);
+      final updated = _favorites.byUuid(uuid);
+      if (updated != null && _playback.station?.uuid == uuid) {
+        services.lastStation.save(updated);
+        services.player.updateStationLabel(uuid, customName);
+      }
       notifyListeners();
     }
+  }
+
+  void clearHistory() {
+    _history.clear();
+    notifyListeners();
   }
 
   // --- Playback controls ---
   Future<void> playStation(RadioStation station) async {
     services.lastStation.save(station);
+    _history.record(station);
+    notifyListeners();
     unawaited(services.client.reportClick(station.uuid));
     await services.player.play(station);
+  }
+
+  Future<void> retryActiveStation() async {
+    final st = _playback.station;
+    if (st == null) return;
+    _failedUuids.remove(st.uuid);
+    await playStation(st);
+  }
+
+  /// Context-aware Previous (-1) / Next (+1) station surfing.
+  Future<RadioStation?> stepStation(int delta) async {
+    final active = _playback.station;
+    final favs = _favorites.items;
+    final List<RadioStation> pool;
+    if (_selectedCluster != null && _selectedCluster!.stations.isNotEmpty) {
+      pool = _selectedCluster!.stations;
+    } else if (active != null &&
+        favs.length > 1 &&
+        favs.any((f) => f.uuid == active.uuid)) {
+      pool = favs;
+    } else {
+      pool = _filteredStations.isNotEmpty ? _filteredStations : _allStations;
+    }
+    if (pool.isEmpty) return null;
+    final RadioStation pick;
+    if (active == null) {
+      pick = pool.first;
+    } else {
+      final idx = pool.indexWhere((s) => s.uuid == active.uuid);
+      pick = idx < 0
+          ? pool.first
+          : pool[(idx + delta % pool.length + pool.length) % pool.length];
+    }
+    await playStation(pick);
+    return pick;
   }
 
   Future<void> pausePlayback() => services.player.pause();
@@ -334,7 +398,15 @@ class RadioModel extends ChangeNotifier {
     final pool = _filteredStations.where((s) => s.hasValidGeo).toList();
     final source = pool.isNotEmpty ? pool : _filteredStations;
     if (source.isEmpty) return null;
-    final pick = source[Random().nextInt(source.length)];
+    final activeUuid = _playback.station?.uuid;
+    var candidates = source
+        .where((s) => s.uuid != activeUuid && !_failedUuids.contains(s.uuid))
+        .toList();
+    if (candidates.isEmpty) {
+      candidates = source.where((s) => s.uuid != activeUuid).toList();
+    }
+    if (candidates.isEmpty) candidates = source;
+    final pick = candidates[Random().nextInt(candidates.length)];
     await playStation(pick);
     return pick;
   }
@@ -359,7 +431,15 @@ class RadioModel extends ChangeNotifier {
     });
   }
 
-  Future<void> toggleMute() => services.player.setMuted(!_playback.muted);
+  Future<void> toggleMute() async {
+    final next = !_playback.muted;
+    await services.player.setMuted(next);
+    try {
+      services.settings.set('muted', next);
+    } on Object {
+      // Ignore settings write failure.
+    }
+  }
 
   @override
   void dispose() {

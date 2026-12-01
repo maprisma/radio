@@ -392,14 +392,14 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
     final radius = cam.sphereRadius(size.width, size.height);
 
     GlobeCluster? best;
-    var bestDist = 18.0;
+    var bestDist = double.infinity;
     for (var i = _clusters.length - 1; i >= 0; i--) {
       final c = _clusters[i];
       final p = cam.project(c.lat, c.lon, cx: cx, cy: cy, radius: radius);
       if (!p.visible) continue;
       final d = (Offset(p.dx, p.dy) - localPos).distance;
-      final hitRadius = 9.0 + c.glowWeight * 7.0;
-      if (d <= math.max(bestDist, hitRadius) && d < bestDist) {
+      final hitRadius = math.max(13.0, 9.0 + c.glowWeight * 7.0);
+      if (d <= hitRadius && d < bestDist) {
         bestDist = d;
         best = c;
       }

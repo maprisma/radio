@@ -316,4 +316,52 @@ void main() {
     expect(find.text('Europe only'), findsOneWidget);
     expect(find.text('$europeGeoCount stations'), findsOneWidget);
   });
+
+  testWidgets(
+    'supports Prev/Next surfing, Recent tab, Retry on error, and shortcuts dialog',
+    (tester) async {
+      await pumpRadioApp(tester, size: const Size(1280, 800));
+
+      // Step to next station via button
+      await tester.tap(find.byKey(const ValueKey('next-station-button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(fakePlayer.playedStations, isNotEmpty);
+      final firstUuid = fakePlayer.playedStations.last.uuid;
+
+      // Step again -> moves to a different station
+      await tester.tap(find.byKey(const ValueKey('next-station-button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(fakePlayer.playedStations.last.uuid, isNot(equals(firstUuid)));
+
+      // Switch left rail to Recent tab and verify played station is listed
+      await tester.tap(find.textContaining('Recent'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        find.text(fakePlayer.playedStations.last.displayName),
+        findsWidgets,
+      );
+
+      // Emit stream error and verify Retry button appears and retries playback
+      fakePlayer.emitForTest(
+        fakePlayer.snapshot.copyWith(
+          status: PlaybackStatus.error,
+          errorMessage: 'Stream unavailable',
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Retry'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('play-stop-button')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(fakePlayer.snapshot.status, PlaybackStatus.playing);
+
+      // Open Keyboard shortcuts dialog
+      await tester.tap(find.byKey(const ValueKey('open-shortcuts')));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Keyboard shortcuts'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Keyboard shortcuts'), findsNothing);
+    },
+  );
 }

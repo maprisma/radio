@@ -13,6 +13,8 @@ class StationDrawer extends StatelessWidget {
     required this.onPlayAndFly,
     this.onFlyOnly,
     this.onOpenWebsite,
+    this.onCopyStreamUrl,
+    this.onToggleFavorite,
     required this.onClose,
     required this.onClearCluster,
     this.width = 332,
@@ -22,6 +24,8 @@ class StationDrawer extends StatelessWidget {
   final void Function(RadioStation station) onPlayAndFly;
   final void Function(RadioStation station)? onFlyOnly;
   final void Function(RadioStation station)? onOpenWebsite;
+  final void Function(RadioStation station)? onCopyStreamUrl;
+  final void Function(RadioStation station)? onToggleFavorite;
   final VoidCallback onClose;
   final VoidCallback onClearCluster;
   final double width;
@@ -126,34 +130,52 @@ class StationDrawer extends StatelessWidget {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(
-                            Icons.travel_explore_rounded,
-                            size: 36,
-                            color: scheme.onSurfaceVariant.withValues(
-                              alpha: 0.6,
+                          if (model.remoteSearching) ...[
+                            const SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.2,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            tr('No stations found'),
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            tr(
-                              'Try a different search term or choose another category.',
-                            ),
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                          if (model.filter.isActive) ...[
                             const SizedBox(height: 12),
-                            OutlinedButton(
-                              onPressed: model.clearFilters,
-                              child: Text(tr('Reset filters')),
+                            Text(
+                              tr('Searching Radio Browser…'),
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
                             ),
+                          ] else ...[
+                            Icon(
+                              Icons.travel_explore_rounded,
+                              size: 36,
+                              color: scheme.onSurfaceVariant.withValues(
+                                alpha: 0.6,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              tr('No stations found'),
+                              style: theme.textTheme.titleSmall,
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              tr(
+                                'Try a different search term or choose another category.',
+                              ),
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            if (model.filter.isActive) ...[
+                              const SizedBox(height: 12),
+                              OutlinedButton(
+                                onPressed: model.clearFilters,
+                                child: Text(tr('Reset filters')),
+                              ),
+                            ],
                           ],
                         ],
                       ),
@@ -176,7 +198,16 @@ class StationDrawer extends StatelessWidget {
                         onOpenWebsite: onOpenWebsite != null
                             ? () => onOpenWebsite!(st)
                             : null,
-                        onToggleFavorite: () => model.toggleFavorite(st),
+                        onCopyStreamUrl: onCopyStreamUrl != null
+                            ? () => onCopyStreamUrl!(st)
+                            : null,
+                        onToggleFavorite: () {
+                          if (onToggleFavorite != null) {
+                            onToggleFavorite!(st);
+                          } else {
+                            model.toggleFavorite(st);
+                          }
+                        },
                       );
                     },
                   ),
@@ -195,6 +226,7 @@ class _StationRow extends StatelessWidget {
     required this.onTap,
     this.onFly,
     this.onOpenWebsite,
+    this.onCopyStreamUrl,
     required this.onToggleFavorite,
   });
 
@@ -204,6 +236,7 @@ class _StationRow extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback? onFly;
   final VoidCallback? onOpenWebsite;
+  final VoidCallback? onCopyStreamUrl;
   final VoidCallback onToggleFavorite;
 
   @override
@@ -290,7 +323,9 @@ class _StationRow extends StatelessWidget {
                 ),
                 if ((onFly != null && station.hasValidGeo) ||
                     (onOpenWebsite != null &&
-                        isSafeStreamUrl(station.homepage)))
+                        isSafeStreamUrl(station.homepage)) ||
+                    (onCopyStreamUrl != null &&
+                        isSafeStreamUrl(station.streamUrl)))
                   PopupMenuButton<String>(
                     tooltip: tr('Station options'),
                     icon: Icon(
@@ -309,6 +344,8 @@ class _StationRow extends StatelessWidget {
                           onFly?.call();
                         case 'website':
                           onOpenWebsite?.call();
+                        case 'copy_url':
+                          onCopyStreamUrl?.call();
                       }
                     },
                     itemBuilder: (_) => [
@@ -332,6 +369,18 @@ class _StationRow extends StatelessWidget {
                               const Icon(Icons.open_in_new_rounded, size: 17),
                               const SizedBox(width: 8),
                               Text(tr('Open website')),
+                            ],
+                          ),
+                        ),
+                      if (onCopyStreamUrl != null &&
+                          isSafeStreamUrl(station.streamUrl))
+                        PopupMenuItem(
+                          value: 'copy_url',
+                          child: Row(
+                            children: [
+                              const Icon(Icons.link_rounded, size: 17),
+                              const SizedBox(width: 8),
+                              Text(tr('Copy stream URL')),
                             ],
                           ),
                         ),

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 — 2026-12-01
+
+- **Recently Played history:** New **Favorites | Recent** switcher in the left rail persisting the last 25 listened stations along with the last song title heard on each, quick star pinning, and one-click clear.
+- **Channel surfing & stream recovery:** Added **Previous / Next** station controls (`[` / `]` or `P` / `N` or `Alt+←/→`), explicit **Retry** button when a stream fails (with distinct timeout vs unavailable reason), and smarter **Surprise me** (`R`) that skips the current station and recently failed streams.
+- **Now Playing bar & clipboard ergonomics:** Click the station name to fly to it on the map, click the song title or copy icon (`C`) to copy the active track, copy stream URLs from any row menu, adjust volume with the mouse wheel over the volume control, and persist `muted` across restarts.
+- **Keyboard shortcuts & honest states:** Added `?` shortcuts dialog, `S` (stop), `M` (mute), `R` (surprise), `C` (copy track), `B` (borders), `0`/`Home` (reset view), `Ctrl+F` (search), and numpad `1–9` favorite slots; live `"Searching Radio Browser…"` empty state, `"Offline · Retry"` HUD pill when directory fetch fails, zoom indicator (`z6` / `1.8×`), and tag fallback in remote search.
+- **Layout, HiDPI & reliability fixes:** Persist sidebar visibility and dragged column widths across restarts, enable HiDPI base tiles on Dark and Light Esri canvas skins, constrain attribution left of zoom controls, fix 3D globe hit-test radius, and ensure mpv stops cleanly on blocked URLs and exhausted reconnects.
+
 ## 0.3.1 — 2026-12-01
 
 - **Map skins work again without an API key.** CARTO now answers keyless requests with an "API key required" image, which broke Dark Matter, Voyager, Positron Light and the Hybrid labels. **Dark** and **Light** now use Esri's dark and light gray canvas with a label layer, **Hybrid** uses Esri's Boundaries & Places labels, and Voyager was removed. Old CARTO tiles are deleted from the cache.

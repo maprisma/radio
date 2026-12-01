@@ -71,6 +71,7 @@ abstract class RadioPlayer {
   Stream<PlaybackSnapshot> get states;
 
   void setSelectedStation(RadioStation station);
+  void updateStationLabel(String uuid, String? customName);
   Future<void> play(RadioStation station);
   Future<void> pause();
   Future<void> resume();
@@ -109,6 +110,7 @@ class MpvRadioPlayer implements RadioPlayer {
   int _requestId = 1;
   bool _disposed = false;
   bool _wantPlaying = false;
+  bool _hasIcyMetadata = false;
   int _generation = 0;
 
   @override
@@ -170,6 +172,22 @@ class MpvRadioPlayer implements RadioPlayer {
     _emit(_snapshot.copyWith(station: station));
   }
 
+  @override
+  void updateStationLabel(String uuid, String? customName) {
+    if (_disposed) return;
+    final st = _snapshot.station;
+    if (st == null || st.uuid != uuid) return;
+    final trimmed = customName?.trim() ?? '';
+    _emit(
+      _snapshot.copyWith(
+        station: st.copyWith(
+          customName: trimmed.isEmpty ? null : trimmed,
+          clearCustomName: trimmed.isEmpty,
+        ),
+      ),
+    );
+  }
+
   Future<bool> _ensureStarted() {
     if (_disposed) return Future.value(false);
     if (_process != null && _socket != null) return Future.value(true);
@@ -219,7 +237,7 @@ class MpvRadioPlayer implements RadioPlayer {
         '--demuxer-max-bytes=4MiB',
         '--demuxer-readahead-secs=5',
         '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1',
-        '--user-agent=MaprismaRadio/0.3.1',
+        '--user-agent=MaprismaRadio/0.4.0',
         '--volume=${_snapshot.volume.round()}',
         if (_snapshot.muted) '--mute=yes',
         '--input-ipc-server=$socketPath',
@@ -394,18 +412,24 @@ class MpvRadioPlayer implements RadioPlayer {
       case 'metadata':
         if (data is Map) {
           final title = _extractIcyTitle(data) ?? '';
-          if (title != _snapshot.streamTitle) {
-            _emit(_snapshot.copyWith(streamTitle: title));
+          if (title.isNotEmpty) {
+            _hasIcyMetadata = true;
+            if (title != _snapshot.streamTitle) {
+              _emit(_snapshot.copyWith(streamTitle: title));
+            }
+          } else if (_hasIcyMetadata && _snapshot.streamTitle.isNotEmpty) {
+            _emit(_snapshot.copyWith(streamTitle: ''));
           }
         }
       case 'media-title':
         if (data is String) {
           final cleaned = data.trim();
           final stationUrl = _snapshot.station?.streamUrl ?? '';
-          if (cleaned.isNotEmpty &&
+          if (!_hasIcyMetadata &&
+              cleaned.isNotEmpty &&
               cleaned != stationUrl &&
               !_looksLikeStreamFilename(cleaned) &&
-              _snapshot.streamTitle.isEmpty) {
+              cleaned != _snapshot.streamTitle) {
             _emit(_snapshot.copyWith(streamTitle: cleaned));
           }
         }
@@ -457,16 +481,16 @@ class MpvRadioPlayer implements RadioPlayer {
     return title;
   }
 
-  void _scheduleReconnect() {
+  void _scheduleReconnect({String reason = 'Stream unavailable'}) {
     if (_disposed || !_wantPlaying || _snapshot.station == null) return;
     if (_reconnectTimer?.isActive == true) return;
     if (_reconnectAttempts >= 3) {
       _wantPlaying = false;
+      _generation++;
+      _connectTimeoutTimer?.cancel();
+      _sendCommand(['stop']);
       _emit(
-        _snapshot.copyWith(
-          status: PlaybackStatus.error,
-          errorMessage: 'Stream unavailable',
-        ),
+        _snapshot.copyWith(status: PlaybackStatus.error, errorMessage: reason),
       );
       return;
     }
@@ -487,12 +511,20 @@ class MpvRadioPlayer implements RadioPlayer {
   Future<void> play(RadioStation station) async {
     if (_disposed) return;
     if (!isSafeStreamUrl(station.streamUrl)) {
+      _reconnectTimer?.cancel();
+      _connectTimeoutTimer?.cancel();
+      _reconnectAttempts = 0;
       _wantPlaying = false;
+      _hasIcyMetadata = false;
+      _generation++;
+      _sendCommand(['stop']);
       _emit(
         _snapshot.copyWith(
           status: PlaybackStatus.error,
           station: station,
           streamTitle: '',
+          clearLiveCodec: true,
+          clearLiveBitrate: true,
           errorMessage: 'Blocked unsafe stream URL',
         ),
       );
@@ -503,6 +535,7 @@ class MpvRadioPlayer implements RadioPlayer {
     _connectTimeoutTimer?.cancel();
     _reconnectAttempts = 0;
     _wantPlaying = true;
+    _hasIcyMetadata = false;
     final gen = ++_generation;
 
     _emit(
@@ -530,9 +563,10 @@ class MpvRadioPlayer implements RadioPlayer {
     _connectTimeoutTimer?.cancel();
     _connectTimeoutTimer = Timer(const Duration(seconds: 16), () {
       if (_disposed || _generation != gen || !_wantPlaying) return;
-      if (_snapshot.status == PlaybackStatus.connecting) {
+      if (_snapshot.status == PlaybackStatus.connecting ||
+          _snapshot.status == PlaybackStatus.buffering) {
         _sendCommand(['stop']);
-        _scheduleReconnect();
+        _scheduleReconnect(reason: 'Connection timed out');
       }
     });
   }
@@ -547,6 +581,7 @@ class MpvRadioPlayer implements RadioPlayer {
     _reconnectTimer?.cancel();
     _connectTimeoutTimer?.cancel();
     _reconnectAttempts = 0;
+    _hasIcyMetadata = false;
     _sendCommand(['stop']);
     _emit(_snapshot.copyWith(status: PlaybackStatus.paused, clearError: true));
   }
@@ -567,6 +602,7 @@ class MpvRadioPlayer implements RadioPlayer {
     _reconnectTimer?.cancel();
     _connectTimeoutTimer?.cancel();
     _reconnectAttempts = 0;
+    _hasIcyMetadata = false;
     _sendCommand(['stop']);
     _emit(
       _snapshot.copyWith(
@@ -670,6 +706,21 @@ class FakeRadioPlayer implements RadioPlayer {
   void setSelectedStation(RadioStation station) {
     if (_snapshot.station != null) return;
     emitForTest(_snapshot.copyWith(station: station));
+  }
+
+  @override
+  void updateStationLabel(String uuid, String? customName) {
+    final st = _snapshot.station;
+    if (st == null || st.uuid != uuid) return;
+    final trimmed = customName?.trim() ?? '';
+    emitForTest(
+      _snapshot.copyWith(
+        station: st.copyWith(
+          customName: trimmed.isEmpty ? null : trimmed,
+          clearCustomName: trimmed.isEmpty,
+        ),
+      ),
+    );
   }
 
   @override

@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.4.0" date="2026-12-01">
+      <description>
+        <p>Deep usability upgrade: Recently Played station history (with last heard song titles), Previous/Next station surfing, explicit Retry on stream errors, click-to-copy active song titles and stream URLs, mouse-wheel volume control, keyboard shortcuts reference dialog (?), smarter tag fallback in remote search, HiDPI base tiles for Dark and Light skins, persisted sidebar state/widths and mute state, and player reliability fixes.</p>
+      </description>
+    </release>
     <release version="0.3.1" date="2026-12-01">
       <description>
         <p>Map skins work again without an API key: CARTO now refuses keyless tiles, so Dark and Light use the Esri dark and light gray canvas with labels, Hybrid uses Esri labels, and Voyager was removed. Sharper maps (satellite imagery loads one zoom level deeper on HiDPI screens, better tile level rounding and filtering) and more readable secondary text on every theme.</p>
