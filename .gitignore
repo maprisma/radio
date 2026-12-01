@@ -1,5 +1,6 @@
 .dart_tool/
 .packages
+bar/target/
 build/
 dist/
 flutter_app/.dart_tool/

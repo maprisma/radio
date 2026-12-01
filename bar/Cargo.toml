@@ -1,0 +1,40 @@
+[package]
+name = "maprisma-radio-bar"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Maprisma Radio's bar icon: the COSMIC panel applet and the SNI tray for KDE Plasma and Hyprland"
+publish = false
+
+[lib]
+name = "radio_bar"
+path = "src/lib.rs"
+
+[[bin]]
+name = "maprisma-radio-tray"
+path = "src/tray/main.rs"
+
+[[bin]]
+name = "maprisma-radio-applet"
+path = "src/applet/main.rs"
+required-features = ["applet"]
+
+[features]
+default = ["applet"]
+# The COSMIC applet needs libcosmic; `--no-default-features` builds the tray only.
+applet = ["dep:libcosmic"]
+
+[dependencies]
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt", "rt-multi-thread", "sync"] }
+serde_json = "1"
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic"
+rev = "95236a944bfd51c63a2fc65fe50a592c47168d40"
+default-features = false
+features = ["applet", "applet-token", "dbus-config", "tokio", "wayland", "winit"]
+optional = true
+
+[profile.release]
+lto = "thin"

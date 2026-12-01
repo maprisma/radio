@@ -1,0 +1,20 @@
+[Desktop Entry]
+Name=Maprisma Radio
+Comment=Click to open or close Maprisma Radio
+Type=Application
+Exec=maprisma-radio-applet
+Terminal=false
+Categories=COSMIC;
+Keywords=COSMIC;Applet;Radio;Globe;Music;News;Jazz;Rock;Stream;Maprisma;
+Icon=io.github.ubruckhaus.CosmicMaprismaRadio-symbolic
+NoDisplay=true
+X-CosmicApplet=true
+X-HostWaylandDisplay=true
+X-OverflowPriority=10
+Comment[de]=Klicken öffnet oder schließt Maprisma Radio
+Comment[fr]=Cliquer ouvre ou ferme Maprisma Radio
+Comment[es]=Haz clic para abrir o cerrar Maprisma Radio
+Comment[it]=Clic per aprire o chiudere Maprisma Radio
+Comment[pt]=Clique para abrir ou fechar Maprisma Radio
+Comment[nl]=Klik om Maprisma Radio te openen of te sluiten
+Comment[pl]=Kliknij, aby otworzyć lub zamknąć Maprisma Radio

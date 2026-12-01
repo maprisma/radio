@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Maprisma Radio tray
+Name[de]=Maprisma Radio im Systembereich
+Name[fr]=Icône de notification Maprisma Radio
+Name[es]=Bandeja de Maprisma Radio
+Name[it]=Area di notifica di Maprisma Radio
+Name[pt]=Bandeja do Maprisma Radio
+Name[nl]=Maprisma Radio in het systeemvak
+Name[pl]=Zasobnik Maprisma Radio
+Exec=maprisma-radio-tray
+Icon=io.github.ubruckhaus.CosmicMaprismaRadio-symbolic
+Terminal=false
+OnlyShowIn=KDE;Hyprland;

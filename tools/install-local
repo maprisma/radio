@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build and install Maprisma Radio for the current user (no sudo):
+# Build and install Maprisma Radio and its bar icon (tray + COSMIC applet) for this user (no sudo):
 #   tools/install-local [--no-build]
 #   tools/install-local --stage <dir>    build into <dir> only (used by tools/build-release.py)
 set -euo pipefail
@@ -16,6 +16,7 @@ case "${1:-}" in
 esac
 export PATH="${FLUTTER:-/mnt/Data/flutter/bin}:$PATH"
 bundle="$root/flutter_app/build/linux/x64/release/bundle"
+bar_target=${RADIO_BAR_TARGET_DIR:-$root/bar/target}
 
 exec_of() {
   local x=$1
@@ -28,18 +29,24 @@ if (( build )); then
   "$root/tools/gen-translations"
   rm -rf "$root/flutter_app/build/flutter_assets"
   (cd "$root/flutter_app" && flutter build linux --release)
+  (cd "$root/bar" && cargo build --release --target-dir "$bar_target")
 fi
 
 for f in maprisma-radio lib/libapp.so data/flutter_assets/version.json; do
   [[ -e $bundle/$f ]] || { echo "missing in the build: $f" >&2; exit 1; }
 done
+for f in maprisma-radio-tray maprisma-radio-applet; do
+  [[ -x $bar_target/release/$f ]] || { echo "missing in the build: $bar_target/release/$f" >&2; exit 1; }
+done
 
 if [[ -n $stage ]]; then
   if [[ -e $stage ]] && [[ -n $(ls -A "$stage") ]]; then echo "$stage is not empty" >&2; exit 1; fi
-  mkdir -p "$stage/bundle" "$stage/packaging"
+  mkdir -p "$stage/bundle/bin" "$stage/packaging/bar"
   cp -a "$bundle/." "$stage/bundle/"
+  install -m755 "$bar_target/release/maprisma-radio-tray" "$bar_target/release/maprisma-radio-applet" "$stage/bundle/bin/"
   install -m644 "$root/packaging/"*.desktop "$root/packaging/"*.svg "$stage/packaging/"
   [[ -f $root/packaging/com.maprisma.Radio.metainfo.xml ]] && install -m644 "$root/packaging/com.maprisma.Radio.metainfo.xml" "$stage/packaging/"
+  install -m644 "$root/packaging/bar/"* "$stage/packaging/bar/"
   echo "Staged Maprisma Radio in $stage"
   exit 0
 fi
@@ -75,6 +82,27 @@ mv -f "$data/applications/com.maprisma.Radio.desktop.tmp.$$" "$data/applications
 install -m644 "$root/packaging/com.maprisma.Radio.svg" "$icons/scalable/apps/com.maprisma.Radio.svg"
 install -m644 "$root/packaging/com.maprisma.Radio-symbolic.svg" "$icons/symbolic/apps/com.maprisma.Radio-symbolic.svg"
 
+# Bar icon binaries (atomic rename over mapped binaries)
+for f in maprisma-radio-tray maprisma-radio-applet; do
+  install -m755 "$bar_target/release/$f" "$bin/.$f.new"
+  mv -f "$bin/.$f.new" "$bin/$f"
+done
+for icon in "$root"/packaging/bar/*.svg; do
+  install -m644 "$icon" "$icons/scalable/apps/$(basename "$icon")"
+done
+
+entry() {
+  local source=$1 target=$2 program=$3 line
+  mkdir -p "$(dirname "$target")"
+  while IFS= read -r line; do
+    if [[ $line == Exec=* ]]; then printf 'Exec=%s\n' "$(exec_of "$bin/$program")"; else printf '%s\n' "$line"; fi
+  done < "$source" > "$target.tmp.$$"
+  mv -f "$target.tmp.$$" "$target"
+}
+bar_id=io.github.ubruckhaus.CosmicMaprismaRadio
+entry "$root/packaging/bar/$bar_id.desktop" "$data/applications/$bar_id.desktop" maprisma-radio-applet
+entry "$root/packaging/bar/$bar_id.Tray.desktop" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$bar_id.Tray.desktop" maprisma-radio-tray
+
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f -t "$icons" >/dev/null 2>&1 || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" >/dev/null 2>&1 || true
-echo "Installed Maprisma Radio into $lib"
+echo "Installed Maprisma Radio + bar icon into $lib and $bin"
