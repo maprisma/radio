@@ -66,7 +66,8 @@ enum RadioAiCategory {
   topics('topics', 'Topics scout'),
   stations('stations', 'Station finder'),
   nowPlaying('now_playing', 'Now playing'),
-  briefing('briefing', 'Listening briefing');
+  briefing('briefing', 'Listening briefing'),
+  programme('programme', 'Programme & schedule');
 
   const RadioAiCategory(this.id, this.labelKey);
 
@@ -407,6 +408,10 @@ String buildRadioAiPrompt({
     RadioAiCategory.briefing =>
       'Role: Personal listening briefing editor. '
           'Create a crisp, helpful listening briefing tailored to the user request and their recent radio/song/queue context, with 2 to 5 actionable topicSearches and/or stationFilters.',
+    // the programme category uses its own intent prompt (programme_intent.dart); this
+    // text only applies if a caller sends it through the general path
+    RadioAiCategory.programme =>
+      'Role: Radio programme guide. Answer briefly about radio programmes and scheduled starts.',
   };
 
   final contextLines = <String>[];
@@ -857,12 +862,28 @@ abstract class RadioAskRunner {
     List<AudioContribution> topicQueue = const [],
   });
 
+  /// One raw request for the "Programme & schedule" category: [prompt] as built by the
+  /// caller, [schema] as structured output for local servers (llama.cpp / LM Studio
+  /// `response_format: json_schema`, ollama `format`), temperature 0. Agent CLIs get the
+  /// schema inside the prompt. Returns the bounded raw reply text.
+  Future<String> askRaw({
+    required String helperId,
+    required String helperName,
+    required String prompt,
+    Map<String, Object?>? schema,
+  });
+
   void cancel();
 
   Future<void> cancelAndWait();
 
   bool get busy;
 }
+
+/// True for helpers that take a JSON schema as structured output (local loopback servers);
+/// agent CLIs need the schema in the prompt.
+bool radioHelperTakesSchema(String helperId) =>
+    helperId.startsWith('ollama:') || helperId.startsWith('llama:') || helperId.startsWith('lmstudio:');
 
 final class _AskToken {
   bool cancelled = false;
@@ -1236,12 +1257,83 @@ class SystemRadioAskRunner implements RadioAskRunner {
     }
   }
 
+  @override
+  Future<String> askRaw({
+    required String helperId,
+    required String helperName,
+    required String prompt,
+    Map<String, Object?>? schema,
+  }) async {
+    if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
+      try {
+        await _activeCleanup!.timeout(const Duration(seconds: 3));
+      } on Object {
+        // Fall through to busy check below.
+      }
+    }
+    if (_busy) throw RadioAiError('Another Ask AI request is already running.');
+    if (prompt.trim().isEmpty) throw RadioAiError('Please enter a question.');
+    final token = _AskToken();
+    final cleanupDone = Completer<void>();
+    _busy = true;
+    _activeToken = token;
+    _activeCleanup = cleanupDone.future;
+    try {
+      final String raw;
+      if (helperId.startsWith('ollama:')) {
+        raw = await _askLoopbackLlm(
+          kind: 'ollama',
+          model: helperId.substring(7),
+          port: ollamaPort,
+          prompt: prompt,
+          token: token,
+          schema: schema,
+        );
+      } else if (helperId.startsWith('llama:')) {
+        raw = await _askLoopbackLlm(
+          kind: 'openai',
+          model: helperId.substring(6),
+          port: llamaPort,
+          prompt: prompt,
+          token: token,
+          schema: schema,
+        );
+      } else if (helperId.startsWith('lmstudio:')) {
+        raw = await _askLoopbackLlm(
+          kind: 'openai',
+          model: helperId.substring(9),
+          port: lmStudioPort,
+          prompt: prompt,
+          token: token,
+          schema: schema,
+        );
+      } else {
+        raw = await _askCliHelper(helperId, prompt, token);
+      }
+      if (token.cancelled) throw RadioAiError('Request cancelled.');
+      if (raw.trim().isEmpty) throw RadioAiError('The AI helper returned an empty reply.');
+      return raw.length > radioAskMaxAnswerChars ? raw.substring(0, radioAskMaxAnswerChars) : raw;
+    } finally {
+      if (identical(_activeToken, token)) {
+        _busy = false;
+        _activeToken = null;
+        _activeProcess = null;
+        _activeProcessIsSessionLeader = false;
+        _activeHttpClient?.close(force: true);
+        _activeHttpClient = null;
+        _activeCleanup = null;
+      }
+      if (!cleanupDone.isCompleted) cleanupDone.complete();
+    }
+  }
+
   Future<String> _askLoopbackLlm({
     required String kind,
     required String model,
     required int port,
     required String prompt,
     required _AskToken token,
+    Map<String, Object?>? schema,
   }) async {
     if (!_isValidChatModel(model)) {
       throw RadioAiError('Unknown local model.');
@@ -1251,10 +1343,13 @@ class SystemRadioAskRunner implements RadioAskRunner {
     }
     final isOllama = kind == 'ollama';
     final path = isOllama ? '/api/chat' : '/v1/chat/completions';
+    final structured = schema != null;
     final payload = isOllama
         ? {
             'model': model,
             'stream': false,
+            if (structured) 'format': schema,
+            if (structured) 'options': {'temperature': 0},
             'messages': [
               {'role': 'user', 'content': prompt},
             ],
@@ -1262,7 +1357,12 @@ class SystemRadioAskRunner implements RadioAskRunner {
         : {
             'model': model,
             'stream': false,
-            'temperature': 0.2,
+            'temperature': structured ? 0 : 0.2,
+            if (structured)
+              'response_format': {
+                'type': 'json_schema',
+                'json_schema': {'name': 'programme_intent', 'schema': schema, 'strict': true},
+              },
             'messages': [
               {'role': 'user', 'content': prompt},
             ],
@@ -1813,6 +1913,16 @@ class FakeRadioAskRunner implements RadioAskRunner {
 
   final List<({RadioAiCategory category, String prompt, String helperId})> calls =
       [];
+
+  /// Replies for [askRaw] (Programme & schedule); default: an "unclear" intent.
+  Future<String> Function({
+    required String helperId,
+    required String prompt,
+    Map<String, Object?>? schema,
+  })? onAskRaw;
+
+  /// Every [askRaw] call (prompt, schema, helper).
+  final List<({String prompt, Map<String, Object?>? schema, String helperId})> rawCalls = [];
   bool _busy = false;
   _AskToken? _activeToken;
   Completer<void>? _pendingDelay;
@@ -1846,6 +1956,51 @@ class FakeRadioAskRunner implements RadioAskRunner {
       } on Object {
         // Ignore.
       }
+    }
+  }
+
+  @override
+  Future<String> askRaw({
+    required String helperId,
+    required String helperName,
+    required String prompt,
+    Map<String, Object?>? schema,
+  }) async {
+    if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
+      await _activeCleanup;
+    }
+    if (_busy) throw RadioAiError('Another Ask AI request is already running.');
+    final token = _AskToken();
+    final cleanupDone = Completer<void>();
+    _busy = true;
+    _activeToken = token;
+    _activeCleanup = cleanupDone.future;
+    rawCalls.add((prompt: prompt, schema: schema, helperId: helperId));
+    try {
+      if (delay > Duration.zero) {
+        final c = _pendingDelay = Completer<void>();
+        await Future.any([Future<void>.delayed(delay), c.future]);
+      }
+      if (token.cancelled) throw RadioAiError('Request cancelled.');
+      final handler = onAskRaw;
+      final reply = handler != null
+          ? await handler(helperId: helperId, prompt: prompt, schema: schema)
+          : jsonEncode({
+              'intent': 'unclear', 'stations': null, 'day_from': null, 'day_to': null, //
+              'time_from': null, 'time_to': null, 'duration_min': null, 'repeat': null,
+              'weekdays': null, 'keywords': null, 'genres': null, 'schedule_ref': null,
+              'when_text': null,
+            });
+      if (token.cancelled) throw RadioAiError('Request cancelled.');
+      return reply;
+    } finally {
+      if (identical(_activeToken, token)) {
+        _busy = false;
+        _activeToken = null;
+        _pendingDelay = null;
+        _activeCleanup = null;
+      }
+      if (!cleanupDone.isCompleted) cleanupDone.complete();
     }
   }
 
