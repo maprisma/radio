@@ -3,6 +3,7 @@ import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
 import 'radio_model.dart';
 import 'station_badge.dart';
+import 'station_menu.dart';
 import 'theme.dart';
 
 /// Collapsible left-hand Favorites panel: searchable, drag-to-reorder, rename, remove with Undo,
@@ -13,8 +14,7 @@ class FavoritesPanel extends StatefulWidget {
     required this.model,
     required this.onPlayAndFly,
     required this.onFlyOnly,
-    this.onOpenWebsite,
-    this.onCopyStreamUrl,
+    required this.menu,
     this.onCopySong,
     this.onLookupSong,
     this.onExportSongs,
@@ -32,8 +32,7 @@ class FavoritesPanel extends StatefulWidget {
   final RadioModel model;
   final void Function(RadioStation station) onPlayAndFly;
   final void Function(RadioStation station) onFlyOnly;
-  final void Function(RadioStation station)? onOpenWebsite;
-  final void Function(RadioStation station)? onCopyStreamUrl;
+  final StationMenuActions menu;
   final void Function(String title)? onCopySong;
   final void Function(String provider, String title)? onLookupSong;
   final VoidCallback? onExportSongs;
@@ -53,6 +52,43 @@ class FavoritesPanel extends StatefulWidget {
 
 enum _RailTab { favorites, recent, songs, queue }
 
+/// Rename dialog for a favorite (station menu "Rename…" in any list).
+Future<void> showRenameFavoriteDialog(
+  BuildContext context,
+  RadioModel model,
+  RadioStation station,
+) async {
+  final result = await showDialog<String>(
+    context: context,
+    builder: (_) => _RenameFavoriteDialog(station: station),
+  );
+  if (result != null) {
+    final trimmed = result.trim();
+    model.renameFavorite(
+      station.uuid,
+      trimmed == station.name ? null : trimmed,
+    );
+  }
+}
+
+/// Group dialog for a favorite (station menu "Set group…" in any list).
+Future<void> showSetGroupDialog(
+  BuildContext context,
+  RadioModel model,
+  RadioStation station,
+) async {
+  final result = await showDialog<String>(
+    context: context,
+    builder: (_) => _SetGroupDialog(
+      station: station,
+      existingGroups: model.favoriteGroups,
+    ),
+  );
+  if (result != null) {
+    model.setFavoriteGroup(station.uuid, result.trim());
+  }
+}
+
 class _FavoritesPanelState extends State<FavoritesPanel> {
   late final TextEditingController _searchController = TextEditingController(
     text: widget.model.favoritesQuery,
@@ -63,33 +99,6 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
   void dispose() {
     _searchController.dispose();
     super.dispose();
-  }
-
-  Future<void> _renameDialog(RadioStation station) async {
-    final result = await showDialog<String>(
-      context: context,
-      builder: (_) => _RenameFavoriteDialog(station: station),
-    );
-    if (result != null) {
-      final trimmed = result.trim();
-      widget.model.renameFavorite(
-        station.uuid,
-        trimmed == station.name ? null : trimmed,
-      );
-    }
-  }
-
-  Future<void> _groupDialog(RadioStation station) async {
-    final result = await showDialog<String>(
-      context: context,
-      builder: (_) => _SetGroupDialog(
-        station: station,
-        existingGroups: widget.model.favoriteGroups,
-      ),
-    );
-    if (result != null) {
-      widget.model.setFavoriteGroup(station.uuid, result.trim());
-    }
   }
 
   @override
@@ -496,13 +505,7 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                                   widget.model.toggleFavorite(st);
                                 }
                               },
-                              onFly: () => widget.onFlyOnly(st),
-                              onOpenWebsite: widget.onOpenWebsite != null
-                                  ? () => widget.onOpenWebsite!(st)
-                                  : null,
-                              onCopyStreamUrl: widget.onCopyStreamUrl != null
-                                  ? () => widget.onCopyStreamUrl!(st)
-                                  : null,
+                              menu: widget.menu,
                             );
                           },
                         ))
@@ -534,23 +537,7 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                       isPlaying: isPlaying && activeUuid == favorites[i].uuid,
                       showDragHandle: false,
                       onTap: () => widget.onPlayAndFly(favorites[i]),
-                      onFly: () => widget.onFlyOnly(favorites[i]),
-                      onOpenWebsite: widget.onOpenWebsite != null
-                          ? () => widget.onOpenWebsite!(favorites[i])
-                          : null,
-                      onCopyStreamUrl: widget.onCopyStreamUrl != null
-                          ? () => widget.onCopyStreamUrl!(favorites[i])
-                          : null,
-                      onRename: () => _renameDialog(favorites[i]),
-                      onSetGroup: () => _groupDialog(favorites[i]),
-                      onRemove: () {
-                        final removed = widget.model.removeFavorite(
-                          favorites[i].uuid,
-                        );
-                        if (removed != null) {
-                          widget.onRemoved(removed.$1, removed.$2);
-                        }
-                      },
+                      menu: widget.menu,
                     ),
                   )
                 : ReorderableListView.builder(
@@ -568,23 +555,7 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                       isPlaying: isPlaying && activeUuid == favorites[i].uuid,
                       showDragHandle: true,
                       onTap: () => widget.onPlayAndFly(favorites[i]),
-                      onFly: () => widget.onFlyOnly(favorites[i]),
-                      onOpenWebsite: widget.onOpenWebsite != null
-                          ? () => widget.onOpenWebsite!(favorites[i])
-                          : null,
-                      onCopyStreamUrl: widget.onCopyStreamUrl != null
-                          ? () => widget.onCopyStreamUrl!(favorites[i])
-                          : null,
-                      onRename: () => _renameDialog(favorites[i]),
-                      onSetGroup: () => _groupDialog(favorites[i]),
-                      onRemove: () {
-                        final removed = widget.model.removeFavorite(
-                          favorites[i].uuid,
-                        );
-                        if (removed != null) {
-                          widget.onRemoved(removed.$1, removed.$2);
-                        }
-                      },
+                      menu: widget.menu,
                     ),
                   ),
           ),
@@ -705,12 +676,7 @@ class _FavoriteTile extends StatefulWidget {
     required this.isPlaying,
     required this.showDragHandle,
     required this.onTap,
-    required this.onFly,
-    this.onOpenWebsite,
-    this.onCopyStreamUrl,
-    required this.onRename,
-    this.onSetGroup,
-    required this.onRemove,
+    required this.menu,
   });
 
   final RadioStation station;
@@ -718,12 +684,7 @@ class _FavoriteTile extends StatefulWidget {
   final bool isPlaying;
   final bool showDragHandle;
   final VoidCallback onTap;
-  final VoidCallback onFly;
-  final VoidCallback? onOpenWebsite;
-  final VoidCallback? onCopyStreamUrl;
-  final VoidCallback onRename;
-  final VoidCallback? onSetGroup;
-  final VoidCallback onRemove;
+  final StationMenuActions menu;
 
   @override
   State<_FavoriteTile> createState() => _FavoriteTileState();
@@ -752,6 +713,12 @@ class _FavoriteTileState extends State<_FavoriteTile> {
           child: InkWell(
             borderRadius: BorderRadius.circular(radii.control),
             onTap: widget.onTap,
+            onSecondaryTapUp: (d) => showStationContextMenu(
+              context,
+              d.globalPosition,
+              st,
+              widget.menu,
+            ),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(6, 7, 4, 7),
               child: Row(
@@ -846,110 +813,7 @@ class _FavoriteTileState extends State<_FavoriteTile> {
                       ],
                     ),
                   ),
-                  PopupMenuButton<String>(
-                    tooltip: tr('Manage favorite'),
-                    icon: Icon(
-                      Icons.more_vert_rounded,
-                      size: 16,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 28,
-                      minHeight: 28,
-                    ),
-                    onSelected: (action) {
-                      switch (action) {
-                        case 'fly':
-                          widget.onFly();
-                        case 'website':
-                          widget.onOpenWebsite?.call();
-                        case 'copy_url':
-                          widget.onCopyStreamUrl?.call();
-                        case 'rename':
-                          widget.onRename();
-                        case 'group':
-                          widget.onSetGroup?.call();
-                        case 'remove':
-                          widget.onRemove();
-                      }
-                    },
-                    itemBuilder: (ctx) => [
-                      if (st.hasValidGeo)
-                        PopupMenuItem(
-                          value: 'fly',
-                          child: Row(
-                            children: [
-                              const Icon(Icons.public_rounded, size: 17),
-                              const SizedBox(width: 8),
-                              Text(tr('Show on globe')),
-                            ],
-                          ),
-                        ),
-                      if (widget.onOpenWebsite != null &&
-                          isSafeStreamUrl(st.homepage))
-                        PopupMenuItem(
-                          value: 'website',
-                          child: Row(
-                            children: [
-                              const Icon(Icons.open_in_new_rounded, size: 17),
-                              const SizedBox(width: 8),
-                              Text(tr('Open website')),
-                            ],
-                          ),
-                        ),
-                      if (widget.onCopyStreamUrl != null &&
-                          isSafeStreamUrl(st.streamUrl))
-                        PopupMenuItem(
-                          value: 'copy_url',
-                          child: Row(
-                            children: [
-                              const Icon(Icons.link_rounded, size: 17),
-                              const SizedBox(width: 8),
-                              Text(tr('Copy stream URL')),
-                            ],
-                          ),
-                        ),
-                      PopupMenuItem(
-                        value: 'rename',
-                        child: Row(
-                          children: [
-                            const Icon(Icons.edit_rounded, size: 17),
-                            const SizedBox(width: 8),
-                            Text(tr('Rename')),
-                          ],
-                        ),
-                      ),
-                      if (widget.onSetGroup != null)
-                        PopupMenuItem(
-                          value: 'group',
-                          child: Row(
-                            children: [
-                              const Icon(Icons.folder_outlined, size: 17),
-                              const SizedBox(width: 8),
-                              Text(tr('Set group')),
-                            ],
-                          ),
-                        ),
-                      PopupMenuItem(
-                        value: 'remove',
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.delete_outline_rounded,
-                              size: 17,
-                              color: scheme.error,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              tr('Remove'),
-                              style: TextStyle(color: scheme.error),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                  StationMenuButton(station: st, actions: widget.menu),
                 ],
               ),
             ),
@@ -967,9 +831,7 @@ class _RecentTile extends StatelessWidget {
     required this.isFavorite,
     required this.onTap,
     required this.onToggleFavorite,
-    required this.onFly,
-    this.onOpenWebsite,
-    this.onCopyStreamUrl,
+    required this.menu,
   });
 
   final HistoryEntry entry;
@@ -977,9 +839,7 @@ class _RecentTile extends StatelessWidget {
   final bool isFavorite;
   final VoidCallback onTap;
   final VoidCallback onToggleFavorite;
-  final VoidCallback onFly;
-  final VoidCallback? onOpenWebsite;
-  final VoidCallback? onCopyStreamUrl;
+  final StationMenuActions menu;
 
   @override
   Widget build(BuildContext context) {
@@ -1001,6 +861,8 @@ class _RecentTile extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(radii.control),
           onTap: onTap,
+          onSecondaryTapUp: (d) =>
+              showStationContextMenu(context, d.globalPosition, st, menu),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(8, 7, 4, 7),
             child: Row(
@@ -1058,68 +920,7 @@ class _RecentTile extends StatelessWidget {
                         : scheme.onSurfaceVariant.withValues(alpha: 0.8),
                   ),
                 ),
-                if (st.hasValidGeo ||
-                    (onOpenWebsite != null && isSafeStreamUrl(st.homepage)) ||
-                    (onCopyStreamUrl != null && isSafeStreamUrl(st.streamUrl)))
-                  PopupMenuButton<String>(
-                    tooltip: tr('Station options'),
-                    icon: Icon(
-                      Icons.more_vert_rounded,
-                      size: 16,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 28,
-                      minHeight: 28,
-                    ),
-                    onSelected: (action) {
-                      switch (action) {
-                        case 'fly':
-                          onFly();
-                        case 'website':
-                          onOpenWebsite?.call();
-                        case 'copy_url':
-                          onCopyStreamUrl?.call();
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      if (st.hasValidGeo)
-                        PopupMenuItem(
-                          value: 'fly',
-                          child: Row(
-                            children: [
-                              const Icon(Icons.public_rounded, size: 17),
-                              const SizedBox(width: 8),
-                              Text(tr('Show on map')),
-                            ],
-                          ),
-                        ),
-                      if (onOpenWebsite != null && isSafeStreamUrl(st.homepage))
-                        PopupMenuItem(
-                          value: 'website',
-                          child: Row(
-                            children: [
-                              const Icon(Icons.open_in_new_rounded, size: 17),
-                              const SizedBox(width: 8),
-                              Text(tr('Open website')),
-                            ],
-                          ),
-                        ),
-                      if (onCopyStreamUrl != null &&
-                          isSafeStreamUrl(st.streamUrl))
-                        PopupMenuItem(
-                          value: 'copy_url',
-                          child: Row(
-                            children: [
-                              const Icon(Icons.link_rounded, size: 17),
-                              const SizedBox(width: 8),
-                              Text(tr('Copy stream URL')),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
+                StationMenuButton(station: st, actions: menu),
               ],
             ),
           ),

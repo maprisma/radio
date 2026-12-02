@@ -369,9 +369,12 @@ static gboolean my_application_local_command_line(GApplication* application,
   }
 
   // Cold start with --control: pause/stop exits immediately without opening a window;
-  // play starts silently hidden in the background and plays the saved last station.
+  // play starts silently hidden in the background and plays the saved last station;
+  // run-scheduled (from maprisma-radio-schedule.service) starts hidden too and runs the
+  // schedule dispatcher (the app quits again at once when nothing is due). This process
+  // stays in the foreground, so it lives inside the systemd service.
   if (control != nullptr) {
-    if (g_strcmp0(control, "play") != 0) {
+    if (g_strcmp0(control, "play") != 0 && g_strcmp0(control, "run-scheduled") != 0) {
       *exit_status = 0;
       return TRUE;
     }

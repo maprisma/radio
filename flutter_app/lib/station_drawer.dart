@@ -3,6 +3,7 @@ import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
 import 'radio_model.dart';
 import 'station_badge.dart';
+import 'station_menu.dart';
 import 'theme.dart';
 
 /// Collapsible right-hand station drawer for clicked globe clusters, category lists, or search results.
@@ -12,8 +13,7 @@ class StationDrawer extends StatelessWidget {
     required this.model,
     required this.onPlayAndFly,
     this.onFlyOnly,
-    this.onOpenWebsite,
-    this.onCopyStreamUrl,
+    required this.menu,
     this.onToggleFavorite,
     this.onSortChanged,
     required this.onClose,
@@ -24,8 +24,7 @@ class StationDrawer extends StatelessWidget {
   final RadioModel model;
   final void Function(RadioStation station) onPlayAndFly;
   final void Function(RadioStation station)? onFlyOnly;
-  final void Function(RadioStation station)? onOpenWebsite;
-  final void Function(RadioStation station)? onCopyStreamUrl;
+  final StationMenuActions menu;
   final void Function(RadioStation station)? onToggleFavorite;
   final void Function(StationSortMode mode)? onSortChanged;
   final VoidCallback onClose;
@@ -303,13 +302,7 @@ class StationDrawer extends StatelessWidget {
                         active: active,
                         favorite: fav,
                         onTap: () => onPlayAndFly(st),
-                        onFly: onFlyOnly != null ? () => onFlyOnly!(st) : null,
-                        onOpenWebsite: onOpenWebsite != null
-                            ? () => onOpenWebsite!(st)
-                            : null,
-                        onCopyStreamUrl: onCopyStreamUrl != null
-                            ? () => onCopyStreamUrl!(st)
-                            : null,
+                        menu: menu,
                         onToggleFavorite: () {
                           if (onToggleFavorite != null) {
                             onToggleFavorite!(st);
@@ -333,9 +326,7 @@ class _StationRow extends StatelessWidget {
     required this.active,
     required this.favorite,
     required this.onTap,
-    this.onFly,
-    this.onOpenWebsite,
-    this.onCopyStreamUrl,
+    required this.menu,
     required this.onToggleFavorite,
   });
 
@@ -343,9 +334,7 @@ class _StationRow extends StatelessWidget {
   final bool active;
   final bool favorite;
   final VoidCallback onTap;
-  final VoidCallback? onFly;
-  final VoidCallback? onOpenWebsite;
-  final VoidCallback? onCopyStreamUrl;
+  final StationMenuActions menu;
   final VoidCallback onToggleFavorite;
 
   @override
@@ -368,6 +357,8 @@ class _StationRow extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(radii.control),
           onTap: onTap,
+          onSecondaryTapUp: (d) =>
+              showStationContextMenu(context, d.globalPosition, station, menu),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
             child: Row(
@@ -430,71 +421,11 @@ class _StationRow extends StatelessWidget {
                         : scheme.onSurfaceVariant.withValues(alpha: 0.8),
                   ),
                 ),
-                if ((onFly != null && station.hasValidGeo) ||
-                    (onOpenWebsite != null &&
-                        isSafeStreamUrl(station.homepage)) ||
-                    (onCopyStreamUrl != null &&
-                        isSafeStreamUrl(station.streamUrl)))
-                  PopupMenuButton<String>(
-                    tooltip: tr('Station options'),
-                    icon: Icon(
-                      Icons.more_vert_rounded,
-                      size: 18,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 28,
-                      minHeight: 28,
-                    ),
-                    onSelected: (action) {
-                      switch (action) {
-                        case 'fly':
-                          onFly?.call();
-                        case 'website':
-                          onOpenWebsite?.call();
-                        case 'copy_url':
-                          onCopyStreamUrl?.call();
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      if (onFly != null && station.hasValidGeo)
-                        PopupMenuItem(
-                          value: 'fly',
-                          child: Row(
-                            children: [
-                              const Icon(Icons.public_rounded, size: 17),
-                              const SizedBox(width: 8),
-                              Text(tr('Show on map')),
-                            ],
-                          ),
-                        ),
-                      if (onOpenWebsite != null &&
-                          isSafeStreamUrl(station.homepage))
-                        PopupMenuItem(
-                          value: 'website',
-                          child: Row(
-                            children: [
-                              const Icon(Icons.open_in_new_rounded, size: 17),
-                              const SizedBox(width: 8),
-                              Text(tr('Open website')),
-                            ],
-                          ),
-                        ),
-                      if (onCopyStreamUrl != null &&
-                          isSafeStreamUrl(station.streamUrl))
-                        PopupMenuItem(
-                          value: 'copy_url',
-                          child: Row(
-                            children: [
-                              const Icon(Icons.link_rounded, size: 17),
-                              const SizedBox(width: 8),
-                              Text(tr('Copy stream URL')),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
+                StationMenuButton(
+                  station: station,
+                  actions: menu,
+                  iconSize: 18,
+                ),
               ],
             ),
           ),

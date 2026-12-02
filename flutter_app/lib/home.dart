@@ -12,8 +12,11 @@ import 'favorites_panel.dart';
 import 'now_playing_bar.dart';
 import 'osm_map.dart';
 import 'radio_model.dart';
+import 'schedule_editor.dart';
+import 'schedule_page.dart';
 import 'settings_page.dart';
 import 'station_drawer.dart';
+import 'station_menu.dart';
 import 'theme.dart';
 import 'topic_search_view.dart';
 
@@ -48,6 +51,7 @@ class RadioHomeState extends State<RadioHome> {
   final _searchFocus = FocusNode();
 
   bool _showSettings = false;
+  bool _showSchedule = false;
   bool _favoritesOpen = true;
   bool _drawerOpen = false;
   bool _narrowInitialized = false;
@@ -108,11 +112,18 @@ class RadioHomeState extends State<RadioHome> {
 
   /// Used by Maprisma's EscFallback (rule 5a): close topmost layer before hiding window.
   bool get hasSidePage =>
-      _showSettings || _drawerOpen || widget.model.filter.query.isNotEmpty;
+      _showSettings ||
+      _showSchedule ||
+      _drawerOpen ||
+      widget.model.filter.query.isNotEmpty;
 
   void back() {
     if (_showSettings) {
       setState(() => _showSettings = false);
+      return;
+    }
+    if (_showSchedule) {
+      setState(() => _showSchedule = false);
       return;
     }
     if (_drawerOpen) {
@@ -127,14 +138,24 @@ class RadioHomeState extends State<RadioHome> {
   }
 
   void resetForClose() {
-    if (_showSettings) setState(() => _showSettings = false);
+    if (_showSettings || _showSchedule) {
+      setState(() {
+        _showSettings = false;
+        _showSchedule = false;
+      });
+    }
   }
 
   void openWords(List<String> words) {
     for (var i = 0; i < words.length; i++) {
       if (words[i] == '--page' && i + 1 < words.length) {
         if (words[i + 1] == 'settings') {
-          setState(() => _showSettings = true);
+          setState(() {
+            _showSchedule = false;
+            _showSettings = true;
+          });
+        } else if (words[i + 1] == 'schedule') {
+          openSchedulePage();
         }
       }
     }
@@ -224,7 +245,7 @@ class RadioHomeState extends State<RadioHome> {
 
   bool _onKey(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
-    if (_showSettings) return false;
+    if (_showSettings || _showSchedule) return false;
     if (ModalRoute.of(context)?.isCurrent != true) return false;
     final keys = HardwareKeyboard.instance;
     final logical = event.logicalKey;
@@ -520,6 +541,102 @@ class RadioHomeState extends State<RadioHome> {
       if (removed != null) _onFavoriteRemoved(removed.$1, removed.$2);
     } else {
       widget.model.toggleFavorite(station);
+    }
+  }
+
+  /// The unified station menu (Favorites, Recent, station list, search results).
+  late final StationMenuActions _stationMenu = StationMenuActions(
+    isFavorite: (uuid) => widget.model.isFavorite(uuid),
+    onPlay: _playAndFly,
+    onProgramme: (st) => unawaited(openProgramme(st)),
+    onSchedule: (st) => unawaited(openScheduleEditor(station: st)),
+    onShowOnMap: _flyOnly,
+    onToggleFavorite: _toggleFavoriteWithUndo,
+    onOpenWebsite: (st) => unawaited(_openWebsite(st)),
+    onCopyStreamUrl: (st) => unawaited(_copyStreamUrl(st)),
+    onRename: (st) =>
+        unawaited(showRenameFavoriteDialog(context, widget.model, st)),
+    onSetGroup: (st) =>
+        unawaited(showSetGroupDialog(context, widget.model, st)),
+  );
+
+  /// Opens the Schedule side page (header clock, `--page schedule`, Programme dialog).
+  void openSchedulePage() {
+    setState(() {
+      _showSettings = false;
+      _showSchedule = true;
+    });
+  }
+
+  /// Opens the schedule editor for a new start (optionally for [station]) or [entry].
+  Future<ScheduleEntry?> openScheduleEditor({
+    RadioStation? station,
+    ScheduleEntry? entry,
+  }) async {
+    final saved = await showScheduleEditor(
+      context,
+      widget.model,
+      station: station,
+      entry: entry,
+    );
+    if (saved != null && mounted && !_showSchedule) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              trf('Start scheduled: {0}', [
+                saved.nextFireEpoch > 0
+                    ? '${saved.station.displayName} · ${formatLocalHm(saved.nextFireEpoch, widget.model.scheduleZone)}'
+                    : saved.station.displayName,
+              ]),
+            ),
+            action: SnackBarAction(
+              label: tr('Open schedule'),
+              onPressed: openSchedulePage,
+            ),
+          ),
+        );
+    }
+    return saved;
+  }
+
+  void _deleteScheduleWithUndo(ScheduleEntry entry) {
+    final removed = widget.model.removeSchedule(entry.id);
+    if (removed == null) {
+      final error = widget.model.scheduleError;
+      if (error != null) _showToast(error);
+      return;
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            trf('Deleted start: {0}', [removed.$2.station.displayName]),
+          ),
+          action: SnackBarAction(
+            label: tr('Undo'),
+            onPressed: () =>
+                widget.model.restoreSchedule(removed.$1, removed.$2),
+          ),
+        ),
+      );
+  }
+
+  /// Station menu "Programme…". Phase 1: no guide sources yet, so the dialog offers a
+  /// manual start and the station website.
+  Future<void> openProgramme(RadioStation station) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (_) => _ProgrammeDialog(station: station),
+    );
+    if (!mounted) return;
+    switch (choice) {
+      case 'schedule':
+        await openScheduleEditor(station: station);
+      case 'website':
+        await _openWebsite(station);
     }
   }
 
@@ -1131,6 +1248,35 @@ class RadioHomeState extends State<RadioHome> {
             ),
           ),
         const SizedBox(width: 4),
+        Builder(
+          builder: (context) {
+            final pending = widget.model.pendingSchedules;
+            final next = pending.isEmpty ? null : pending.first;
+            return IconButton(
+              key: const ValueKey('open-schedule'),
+              tooltip: next == null
+                  ? tr('Schedule')
+                  : trf('Next start: {0} · {1}', [
+                      next.station.displayName,
+                      formatLocalHm(next.nextFireEpoch, widget.model.scheduleZone),
+                    ]),
+              visualDensity: compact
+                  ? VisualDensity.compact
+                  : VisualDensity.standard,
+              onPressed: openSchedulePage,
+              icon: Badge(
+                isLabelVisible: pending.isNotEmpty,
+                label: Text('${pending.length}'),
+                child: Icon(
+                  pending.isNotEmpty
+                      ? Icons.alarm_on_rounded
+                      : Icons.alarm_rounded,
+                  size: 20,
+                ),
+              ),
+            );
+          },
+        ),
         IconButton(
           key: const ValueKey('open-shortcuts'),
           tooltip: tr('Keyboard shortcuts (?)'),
@@ -1163,6 +1309,17 @@ class RadioHomeState extends State<RadioHome> {
           onSetting: widget.onSetting,
           onBack: () => setState(() => _showSettings = false),
           onSyncEarthRadioMap: _syncEarthRadioMap,
+        ),
+      );
+    }
+    if (_showSchedule) {
+      return Scaffold(
+        body: SchedulePage(
+          model: widget.model,
+          onBack: () => setState(() => _showSchedule = false),
+          onAdd: () => unawaited(openScheduleEditor()),
+          onEdit: (e) => unawaited(openScheduleEditor(entry: e)),
+          onDelete: _deleteScheduleWithUndo,
         ),
       );
     }
@@ -1659,8 +1816,7 @@ class RadioHomeState extends State<RadioHome> {
                         width: favW,
                         onPlayAndFly: _playAndFly,
                         onFlyOnly: _flyOnly,
-                        onOpenWebsite: _openWebsite,
-                        onCopyStreamUrl: _copyStreamUrl,
+                        menu: _stationMenu,
                         onCopySong: (title) => unawaited(_copySong(title)),
                         onLookupSong: (prov, title) =>
                             unawaited(_lookupSong(prov, title)),
@@ -1686,8 +1842,7 @@ class RadioHomeState extends State<RadioHome> {
                         width: drawerW,
                         onPlayAndFly: _playAndFly,
                         onFlyOnly: _flyOnly,
-                        onOpenWebsite: _openWebsite,
-                        onCopyStreamUrl: _copyStreamUrl,
+                        menu: _stationMenu,
                         onToggleFavorite: _toggleFavoriteWithUndo,
                         onSortChanged: _onSortChanged,
                         onClose: () {
@@ -2078,6 +2233,63 @@ class _PanelResizeHandleState extends State<_PanelResizeHandle> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Programme guide dialog. No guide sources are wired in yet, so it always shows the
+/// "no guide" state with "Schedule a start…" and "Open website".
+class _ProgrammeDialog extends StatelessWidget {
+  const _ProgrammeDialog({required this.station});
+
+  final RadioStation station;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final website = isSafeStreamUrl(station.homepage);
+    return AlertDialog(
+      title: Text(
+        station.displayName,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: Row(
+          children: [
+            Icon(Icons.view_agenda_outlined, color: scheme.onSurfaceVariant),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                tr('No programme guide found for this station.'),
+                key: const ValueKey('programme-none'),
+                style: theme.textTheme.bodyMedium,
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        if (website)
+          TextButton.icon(
+            key: const ValueKey('programme-website'),
+            onPressed: () => Navigator.pop(context, 'website'),
+            icon: const Icon(Icons.open_in_new_rounded, size: 18),
+            label: Text(tr('Open website')),
+          ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('Close')),
+        ),
+        FilledButton.icon(
+          key: const ValueKey('programme-schedule'),
+          onPressed: () => Navigator.pop(context, 'schedule'),
+          icon: const Icon(Icons.alarm_add_rounded, size: 18),
+          label: Text(tr('Schedule a start…')),
+        ),
+      ],
     );
   }
 }

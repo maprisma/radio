@@ -58,6 +58,12 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   bool _busy = false;
   bool _windowVisible = true;
 
+  /// Started hidden by the schedule timer (`--control run-scheduled`).
+  bool _coldScheduled = false;
+
+  /// The window was shown at least once in this process.
+  bool _everShown = false;
+
   late final esc = EscFallback(
     onClose: () {
       home.currentState?.resetForClose();
@@ -106,6 +112,11 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     );
     model.addListener(_syncBusy);
     _syncBusy();
+    model.onScheduleNotice = _scheduleNotice;
+    model.onScheduledStopDone = () {
+      // a hidden start by the schedule ends with its "stop after"
+      if (_coldScheduled && !_everShown) unawaited(_quitCleanly());
+    };
 
     AppWindow.listen(
       onOpen: _secondStart,
@@ -138,7 +149,10 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     final coldControl = _extractControlArg(widget.words);
     if (coldControl != null) {
       _windowVisible = false;
-      if (coldControl.trim().toLowerCase() == 'play' &&
+      if (coldControl.trim().toLowerCase() == 'run-scheduled') {
+        _coldScheduled = true;
+        unawaited(_runColdSchedule());
+      } else if (coldControl.trim().toLowerCase() == 'play' &&
           model.playback.station == null &&
           widget.services.lastStation.load() == null) {
         // Nothing saved to play: exit cleanly instead of sitting invisible and idle.
@@ -152,6 +166,24 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
       );
     }
     _titlebar();
+  }
+
+  /// Cold start from the schedule timer: fire what is due; quit at once when nothing
+  /// plays (nothing due, missed, or the stream failed) and the window was never shown.
+  Future<void> _runColdSchedule() async {
+    final outcome = await model.runScheduled();
+    if (outcome != ScheduleRunOutcome.fired && !_everShown && mounted) {
+      await _quitCleanly();
+    }
+  }
+
+  /// Toast when the window is shown, desktop notification when hidden.
+  Future<void> _scheduleNotice(ScheduleNotice notice) async {
+    if (_windowVisible && mounted && _messenger.currentState != null) {
+      _toast(notice.message);
+      return;
+    }
+    await widget.services.notifier.notify(notice.message, tr('Maprisma Radio'));
   }
 
   static String? _extractControlArg(List<String> words) {
@@ -207,6 +239,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     _windowPlace.lifecycle(AppLifecycleStateName.values.byName(state.name));
     final visible = state == AppLifecycleState.resumed ||
         state == AppLifecycleState.inactive;
+    if (visible) _everShown = true;
     if (visible != _windowVisible) {
       setState(() => _windowVisible = visible);
     }
@@ -250,6 +283,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   }
 
   void _secondStart(List<String> words) {
+    _everShown = true;
     if (!_windowVisible) setState(() => _windowVisible = true);
     home.currentState?.openWords(words);
   }

@@ -67,6 +67,17 @@ class RadioModel extends ChangeNotifier {
       if (metaChanged) {
         services.playbackPublisher.publish(snap);
       }
+      // a scheduled "stop after" ends when the user stops, pauses or switches stations
+      final autoStop = _autoStopUuid;
+      if (autoStop != null &&
+          (st?.uuid != autoStop ||
+              snap.isOnDemand ||
+              snap.status == PlaybackStatus.stopped ||
+              snap.status == PlaybackStatus.paused ||
+              snap.status == PlaybackStatus.error)) {
+        _autoStopUuid = null;
+        cancelSleepTimer();
+      }
       notifyListeners();
     });
 
@@ -82,6 +93,7 @@ class RadioModel extends ChangeNotifier {
       unawaited(initializeCatalog());
     }
     unawaited(refreshAiHelpers());
+    _startScheduleChecks();
   }
 
   final RadioServices services;
@@ -869,18 +881,25 @@ class RadioModel extends ChangeNotifier {
 
   // --- Sleep timer (with 10-second gentle fade-out) ---
   void setSleepTimer(int minutes) {
-    cancelSleepTimer(restoreVolume: true);
-    if (minutes <= 0) {
+    _autoStopUuid = null;
+    _armSleepTimer(minutes * 60);
+  }
+
+  void _armSleepTimer(int seconds) {
+    cancelSleepTimer(restoreVolume: true, keepAutoStop: true);
+    if (seconds <= 0) {
       notifyListeners();
       return;
     }
-    _sleepSecondsLeft = minutes * 60;
+    _sleepSecondsLeft = seconds;
     notifyListeners();
     _sleepTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_disposed) return;
       _sleepSecondsLeft -= 1;
       if (_sleepSecondsLeft <= 0) {
         final preVol = _sleepPreFadeVolume;
+        final scheduledStop = _autoStopUuid != null;
+        _autoStopUuid = null;
         _sleepTimer?.cancel();
         _sleepTimer = null;
         _sleepSecondsLeft = 0;
@@ -890,6 +909,7 @@ class RadioModel extends ChangeNotifier {
             if (!_disposed && preVol != null) {
               unawaited(services.player.setVolume(preVol));
             }
+            if (scheduledStop && !_disposed) onScheduledStopDone?.call();
           }),
         );
         notifyListeners();
@@ -907,7 +927,8 @@ class RadioModel extends ChangeNotifier {
     });
   }
 
-  void cancelSleepTimer({bool restoreVolume = true}) {
+  void cancelSleepTimer({bool restoreVolume = true, bool keepAutoStop = false}) {
+    if (!keepAutoStop) _autoStopUuid = null;
     _sleepTimer?.cancel();
     _sleepTimer = null;
     _sleepSecondsLeft = 0;
@@ -985,9 +1006,272 @@ class RadioModel extends ChangeNotifier {
     }
   }
 
-  /// Handles `--control play|pause|stop` sent silently from the bar icon menu.
+  // --- Scheduled starts ---
+  ScheduleBook _schedules = ScheduleBook.empty;
+  DateTime? _schedulesModified;
+  Timer? _scheduleCheck;
+  String? _autoStopUuid;
+  bool _scheduleRunning = false;
+  String? _scheduleError;
+  int _lastPendingCount = 0;
+
+  /// Shows a scheduled-start notice (toast when the window is shown, desktop
+  /// notification when hidden); set by the app shell.
+  Future<void> Function(ScheduleNotice notice)? onScheduleNotice;
+
+  /// Called after a scheduled "stop after" stopped playback.
+  VoidCallback? onScheduledStopDone;
+
+  ScheduleStore get scheduleStore => services.schedules;
+  ScheduleBook get scheduleBook => _schedules;
+  List<ScheduleEntry> get scheduleEntries => _schedules.entries;
+  bool get schedulesPaused => _schedules.paused;
+  LocalZone get scheduleZone => services.schedules.zone;
+  int get scheduleNow => services.schedules.clock();
+
+  /// Entries waiting to start (the header badge / bar icon), soonest first.
+  List<ScheduleEntry> get pendingSchedules => _schedules.pendingAt(scheduleNow);
+  ScheduleEntry? get nextPendingSchedule => _schedules.nextPending(scheduleNow);
+
+  /// Whether a scheduled "stop after" is armed.
+  bool get scheduledStopArmed => _autoStopUuid != null;
+
+  /// Why the last schedule change failed (translated), or null.
+  String? get scheduleError => _scheduleError;
+
+  void _startScheduleChecks() {
+    _reloadSchedules(notify: false);
+    _scheduleCheck = Timer.periodic(
+      const Duration(seconds: 15),
+      (_) => unawaited(checkSchedules()),
+    );
+    final timer = services.scheduleTimer;
+    if (timer != null) unawaited(timer.sync(_schedules, force: true));
+  }
+
+  void _reloadSchedules({bool notify = true}) {
+    _schedulesModified = services.schedules.modified();
+    _schedules = services.schedules.read();
+    if (notify && !_disposed) notifyListeners();
+  }
+
+  Future<void> _syncScheduleTimer() async {
+    final timer = services.scheduleTimer;
+    if (timer == null) return;
+    await timer.sync(_schedules);
+  }
+
+  /// The in-app check (every 15 s): reload a changed file, fire due starts.
+  Future<void> checkSchedules() async {
+    if (_disposed) return;
+    if (services.schedules.modified() != _schedulesModified) {
+      _reloadSchedules();
+    } else if (pendingSchedules.length != _lastPendingCount) {
+      notifyListeners(); // a start passed: badge and "in …" texts
+    }
+    _lastPendingCount = pendingSchedules.length;
+    await runScheduled();
+  }
+
+  T? _changeSchedules<T>(T Function(ScheduleStore store) change) {
+    _scheduleError = null;
+    try {
+      final result = change(services.schedules);
+      _reloadSchedules();
+      unawaited(_syncScheduleTimer());
+      return result;
+    } on ScheduleLimitException {
+      _scheduleError = trf('At most {0} scheduled starts.', [maxScheduleEntries]);
+    } on Object {
+      _scheduleError = tr('Could not save the schedule.');
+    }
+    notifyListeners();
+    return null;
+  }
+
+  /// A new unsaved entry for [station] (id, creation time and next start filled in).
+  ScheduleEntry draftSchedule({
+    required RadioStation station,
+    required ScheduleRule rule,
+    ScheduleSource source = ScheduleSource.manual,
+    String label = '',
+    int durationMin = 0,
+    ProgrammeRef? programme,
+  }) => services.schedules.draft(
+    station: station,
+    rule: rule,
+    source: source,
+    label: label,
+    durationMin: durationMin,
+    programme: programme,
+  );
+
+  /// Saves a new entry; null on failure ([scheduleError] says why).
+  ScheduleEntry? addSchedule(ScheduleEntry draft) =>
+      _changeSchedules((store) => store.add(draft));
+
+  /// Saves an edited entry; null on failure or when it is gone.
+  ScheduleEntry? updateSchedule(ScheduleEntry edited) =>
+      _changeSchedules<ScheduleEntry?>((store) => store.replace(edited));
+
+  /// Deletes an entry; returns `(index, entry)` for Undo.
+  (int, ScheduleEntry)? removeSchedule(String id) =>
+      _changeSchedules<(int, ScheduleEntry)?>((store) => store.remove(id));
+
+  void restoreSchedule(int index, ScheduleEntry entry) =>
+      _changeSchedules((store) => store.restore(index, entry));
+
+  void setScheduleEnabled(String id, bool enabled) =>
+      _changeSchedules((store) => store.setEnabled(id, enabled));
+
+  void setSchedulesPaused(bool paused) =>
+      _changeSchedules((store) => store.setPaused(paused));
+
+  /// Other enabled entries starting in the same minute (editor warning).
+  List<ScheduleEntry> scheduleConflicts(ScheduleEntry entry) =>
+      services.schedules.conflictsWith(entry, _schedules);
+
+  /// The entry made for programme [id] of [provider] (Programme dialog toggle).
+  ScheduleEntry? scheduleForProgramme(String provider, String id) =>
+      services.schedules.byProgramme(provider, id, _schedules);
+
+  /// The dispatcher: fires due starts (from the 15 s check or `--control run-scheduled`).
+  Future<ScheduleRunOutcome> runScheduled() async {
+    if (_disposed) return ScheduleRunOutcome.nothing;
+    if (_scheduleRunning) return ScheduleRunOutcome.busy;
+    _scheduleRunning = true;
+    try {
+      final ScheduleDispatch dispatch;
+      try {
+        dispatch = runScheduleDispatch(services.schedules);
+      } on Object {
+        return ScheduleRunOutcome.nothing;
+      }
+      if (dispatch.isEmpty) return ScheduleRunOutcome.nothing;
+      _reloadSchedules();
+      unawaited(_syncScheduleTimer());
+      if (dispatch.missed.isNotEmpty) {
+        final first = dispatch.missed.first;
+        var text = trf('Missed scheduled start: {0} at {1}', [
+          first.station.displayName,
+          formatLocalHm(_dueOf(first), scheduleZone),
+        ]);
+        if (dispatch.missed.length > 1) text = '$text (+${dispatch.missed.length - 1})';
+        await _notice(ScheduleNotice(ScheduleNoticeKind.missed, text));
+      }
+      final fire = dispatch.fire;
+      if (fire == null) return ScheduleRunOutcome.missed;
+      return await _startScheduled(fire)
+          ? ScheduleRunOutcome.fired
+          : ScheduleRunOutcome.failed;
+    } finally {
+      _scheduleRunning = false;
+    }
+  }
+
+  /// When a missed entry was due (its last occurrence before the advance).
+  int _dueOf(ScheduleEntry e) {
+    if (!e.rule.kind.repeats) return e.rule.startAt;
+    final now = scheduleNow;
+    // the occurrence just before now: step back a week and walk forward
+    var t = e.rule.nextAfter(now - 8 * 86400, scheduleZone);
+    var last = t;
+    while (t > 0 && t <= now) {
+      last = t;
+      t = e.rule.nextAfter(t, scheduleZone);
+    }
+    return last;
+  }
+
+  Future<void> _notice(ScheduleNotice notice) async {
+    final handler = onScheduleNotice;
+    if (handler == null) return;
+    try {
+      await handler(notice).timeout(const Duration(seconds: 6));
+    } on Object {
+      // a stuck notification daemon never blocks playback
+    }
+  }
+
+  Future<bool> _startScheduled(ScheduledFire fire) async {
+    final st = fire.entry.station;
+    final pb = _playback;
+    if (pb.station?.uuid == st.uuid && pb.isActive && !pb.isOnDemand) {
+      return true; // already playing it: nothing to do
+    }
+    var started = false;
+    for (var attempt = 1; attempt <= 3 && !_disposed; attempt++) {
+      await playStation(st);
+      final result = await _awaitStreamStart(st.uuid);
+      if (result != false) {
+        started = true;
+        break;
+      }
+      if (attempt < 3) await Future<void>.delayed(services.scheduleRetryDelay);
+    }
+    if (_disposed) return false;
+    if (!started) {
+      try {
+        markScheduleOutcome(services.schedules, fire.entry.id, ScheduleStatus.error);
+      } on Object {
+        // status only
+      }
+      _reloadSchedules();
+      await _notice(
+        ScheduleNotice(
+          ScheduleNoticeKind.failed,
+          trf('Scheduled start failed: {0}', [st.displayName]),
+        ),
+      );
+      return false;
+    }
+    if (fire.stopAfterSeconds > 0) {
+      _autoStopUuid = st.uuid;
+      _armSleepTimer(fire.stopAfterSeconds);
+    }
+    await _notice(
+      ScheduleNotice(
+        ScheduleNoticeKind.started,
+        trf('Scheduled start: {0}', [st.displayName]),
+      ),
+    );
+    return true;
+  }
+
+  /// true = playing (or the user took over), false = stream error, null never.
+  Future<bool> _awaitStreamStart(String uuid) async {
+    bool? verdict(PlaybackSnapshot s) {
+      if (s.station?.uuid != uuid || s.isOnDemand) return true; // user switched
+      return switch (s.status) {
+        PlaybackStatus.playing || PlaybackStatus.paused || PlaybackStatus.stopped => true,
+        PlaybackStatus.error => false,
+        PlaybackStatus.connecting || PlaybackStatus.buffering => null,
+      };
+    }
+
+    final first = verdict(services.player.snapshot);
+    if (first != null) return first;
+    final done = Completer<bool>();
+    final sub = services.player.states.listen((s) {
+      final v = verdict(s);
+      if (v != null && !done.isCompleted) done.complete(v);
+    });
+    try {
+      return await done.future.timeout(
+        services.scheduleStartTimeout,
+        onTimeout: () => services.player.snapshot.status != PlaybackStatus.error,
+      );
+    } finally {
+      await sub.cancel();
+    }
+  }
+
+  /// Handles `--control play|pause|stop|run-scheduled` sent silently from the bar icon
+  /// menu or the schedule timer.
   Future<void> handleControlCommand(String command) async {
     switch (command.trim().toLowerCase()) {
+      case 'run-scheduled':
+        await runScheduled();
       case 'play':
         if (!_playback.isActive) {
           await resumePlayback();
@@ -1056,6 +1340,7 @@ class RadioModel extends ChangeNotifier {
     _volumeSaveDebounce?.cancel();
     _sleepTimer?.cancel();
     _scanTimer?.cancel();
+    _scheduleCheck?.cancel();
     services.askAi.cancel();
     services.playbackPublisher.clear();
     services.tileCache.dispose();
@@ -1064,4 +1349,16 @@ class RadioModel extends ChangeNotifier {
     unawaited(services.player.dispose());
     super.dispose();
   }
+}
+
+/// What a dispatcher run did.
+enum ScheduleRunOutcome { nothing, busy, fired, missed, failed }
+
+enum ScheduleNoticeKind { started, missed, failed }
+
+/// A scheduled-start message for a toast or a desktop notification.
+class ScheduleNotice {
+  const ScheduleNotice(this.kind, this.message);
+  final ScheduleNoticeKind kind;
+  final String message;
 }

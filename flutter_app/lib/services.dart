@@ -21,8 +21,14 @@ class RadioServices {
     TopicSearchAggregator? topicSearch,
     TopicQueueStore? topicQueue,
     RadioAskRunner? askAi,
+    ScheduleStore? schedules,
+    this.scheduleTimer,
+    this.notifier = const SilentNotifier(),
+    this.scheduleRetryDelay = const Duration(seconds: 5),
+    this.scheduleStartTimeout = const Duration(seconds: 25),
     this.autoLoadCatalog = true,
-  }) : history = history ?? HistoryStore(paths.historyFile),
+  }) : schedules = schedules ?? ScheduleStore(paths.schedulesFile),
+       history = history ?? HistoryStore(paths.historyFile),
        songLog = songLog ?? SongLogStore(paths.songsFile),
        topicSearch =
            topicSearch ??
@@ -53,6 +59,22 @@ class RadioServices {
   final TopicSearchAggregator topicSearch;
   final TopicQueueStore topicQueue;
   final RadioAskRunner askAi;
+
+  /// Scheduled starts (`schedules.json`).
+  final ScheduleStore schedules;
+
+  /// The systemd user timer that fires starts while the app is closed; null in tests and
+  /// when this is not an installed `maprisma-radio` binary (never points into a dev tree).
+  final ScheduleTimerSync? scheduleTimer;
+
+  /// Desktop notifications for scheduled starts while the window is hidden.
+  final DesktopNotifier notifier;
+
+  /// Pause between stream start attempts of a scheduled start (3 attempts).
+  final Duration scheduleRetryDelay;
+
+  /// How long one scheduled stream start may take before it counts as started.
+  final Duration scheduleStartTimeout;
   final Future<Map<String, dynamic>> Function() readLook;
   final bool autoLoadCatalog;
 
@@ -69,8 +91,16 @@ class RadioServices {
     if (initialMuted) {
       player.setMuted(true);
     }
+    final exe = installedRadioExecutable();
     return RadioServices(
       paths: paths,
+      scheduleTimer: exe == null
+          ? null
+          : ScheduleTimerSync(
+              unitDir: ScheduleTimerSync.defaultUnitDir(),
+              executable: exe,
+            ),
+      notifier: const NotifySendNotifier(),
       settings: settings,
       favorites: FavoritesStore(paths.favoritesFile),
       history: HistoryStore(paths.historyFile),
