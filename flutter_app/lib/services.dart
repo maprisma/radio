@@ -23,6 +23,8 @@ class RadioServices {
     RadioAskRunner? askAi,
     ScheduleStore? schedules,
     ProgrammeService? programmes,
+    GuideStore? guides,
+    Future<List<RadioStation>> Function(String countryCode, int limit)? fetchCountryStations,
     this.scheduleTimer,
     this.notifier = const SilentNotifier(),
     this.scheduleRetryDelay = const Duration(seconds: 5),
@@ -31,6 +33,20 @@ class RadioServices {
   }) : schedules = schedules ?? ScheduleStore(paths.schedulesFile),
        // ignore: prefer_initializing_formals (a named parameter cannot be private)
        _programmes = programmes,
+       guides =
+           guides ??
+           GuideStore(
+             paths.guidesDir,
+             clientFor: autoLoadCatalog
+                 ? null
+                 : (_) => const OfflineProgrammeHttpClient(),
+           ),
+       fetchCountryStations =
+           fetchCountryStations ??
+           (autoLoadCatalog
+               ? ((cc, limit) => client.fetchCountryStations(cc, limit: limit))
+               : ((cc, limit) async =>
+                     throw const SocketException('offline (tests)'))),
        history = history ?? HistoryStore(paths.historyFile),
        songLog = songLog ?? SongLogStore(paths.songsFile),
        topicSearch =
@@ -78,6 +94,12 @@ class RadioServices {
     zone: schedules.zone,
     clock: schedules.clock,
   );
+
+  /// Signed per-continent guide lists in `guides/` (Settings › Programme guides & stations).
+  final GuideStore guides;
+
+  /// One country's stations from the station directory (continent refresh).
+  final Future<List<RadioStation>> Function(String countryCode, int limit) fetchCountryStations;
 
   /// The systemd user timer that fires starts while the app is closed; null in tests and
   /// when this is not an installed `maprisma-radio` binary (never points into a dev tree).

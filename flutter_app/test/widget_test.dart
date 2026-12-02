@@ -1035,7 +1035,9 @@ void main() {
       expect(find.byKey(const ValueKey('settings-ai-helper')), findsOneWidget);
       expect(find.byKey(const ValueKey('settings-ai-token-hint')), findsOneWidget);
 
-      // Toggle token usage hint off
+      // Toggle token usage hint off (the AI section sits below Programme guides & stations)
+      await tester.ensureVisible(find.byKey(const ValueKey('settings-ai-token-hint')));
+      await tester.pump(const Duration(milliseconds: 80));
       await tester.tap(find.byKey(const ValueKey('settings-ai-token-hint')));
       await tester.pump(const Duration(milliseconds: 80));
       expect(services.settings.read()['ai_token_hint'], isFalse);

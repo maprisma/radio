@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
+import 'guide_updates.dart';
 import 'programme_ask.dart';
 import 'services.dart';
 
@@ -24,6 +25,7 @@ class RadioModel extends ChangeNotifier {
     _topicQueue = services.topicQueue..load();
     _allStations = buildSeedStations();
     _applyFilter();
+    guides = GuideUpdates(this)..load();
 
     final last = services.lastStation.load();
     if (last != null) {
@@ -559,6 +561,24 @@ class RadioModel extends ChangeNotifier {
   /// Stations currently displayed in the right-hand drawer.
   List<RadioStation> get drawerStations =>
       _selectedCluster?.stations ?? _filteredStations;
+
+  /// Settings › Programme guides & stations (signed lists, continent station refresh).
+  late final GuideUpdates guides;
+
+  /// Re-reads the station cache after a continent refresh (keeps the catalog source).
+  void reloadStationCache() {
+    if (_disposed) return;
+    final (cached, _) = services.client.loadCache();
+    if (cached.isNotEmpty) {
+      _mergeCatalog(
+        cached,
+        _catalogSource == CatalogSource.seed
+            ? CatalogSource.cache
+            : _catalogSource,
+      );
+    }
+    notifyListeners();
+  }
 
   Future<void> initializeCatalog() async {
     final (cached, isFresh) = services.client.loadCache();
@@ -1548,6 +1568,7 @@ class RadioModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    guides.dispose();
     _remoteSearchDebounce?.cancel();
     _topicSearchDebounce?.cancel();
     _volumeSaveDebounce?.cancel();

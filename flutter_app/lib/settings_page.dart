@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:maprisma_ui/settings.dart';
 
+import 'guide_updates_section.dart';
 import 'radio_model.dart';
 
 /// Maprisma-standard settings page for Maprisma Radio.
@@ -219,6 +220,7 @@ class RadioSettingsPage extends StatelessWidget {
                     ),
                 ],
               ),
+              GuideUpdatesSection(guides: model.guides),
               SettingsSection(
                 title: tr('AI'),
                 children: [
