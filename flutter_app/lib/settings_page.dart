@@ -36,6 +36,8 @@ class RadioSettingsPage extends StatelessWidget {
     final autoRotate = settings['auto_rotate'] != false;
     final dayNight = settings['day_night'] != false;
     final f12 = settings['screenshot_key'] != false;
+    final startSmallView = settings['start_small_view'] == true;
+    final hideMap = settings['hide_map'] == true;
 
     final rawAiEnabled = settings['ai_enabled'];
     final aiMode = rawAiEnabled == true
@@ -146,6 +148,24 @@ class RadioSettingsPage extends StatelessWidget {
                     ),
                     value: f12,
                     onChanged: (v) => onSetting('screenshot_key', v),
+                  ),
+                  SettingsToggle(
+                    key: const ValueKey('settings-start-small-view'),
+                    title: tr('Start in small view'),
+                    description: tr(
+                      'Open as a compact mini-player without the map, view tabs, or genre bar',
+                    ),
+                    value: startSmallView,
+                    onChanged: (v) => onSetting('start_small_view', v),
+                  ),
+                  SettingsToggle(
+                    key: const ValueKey('settings-hide-map'),
+                    title: tr('Hide map column'),
+                    description: tr(
+                      'Hide the center map and 3D globe column and show Favorites and Stations side by side',
+                    ),
+                    value: hideMap,
+                    onChanged: (v) => onSetting('hide_map', v),
                   ),
                 ],
               ),

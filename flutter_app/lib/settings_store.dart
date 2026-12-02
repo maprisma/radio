@@ -21,6 +21,8 @@ const Set<String> _boolSettings = {
   'ai_token_hint',
   'muted',
   'programme_stop_at_end',
+  'start_small_view',
+  'hide_map',
 };
 const Set<String> _numberSettings = {'volume', 'left_width', 'right_width'};
 

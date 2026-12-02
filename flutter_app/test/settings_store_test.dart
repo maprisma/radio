@@ -16,7 +16,8 @@ void main() {
         '{"language": 7, "appearance": ["dark"], "corners": {"a": 1}, '
         '"map_skin": true, "last_view": 3.5, "volume": "loud", '
         '"left_width": "wide", "right_width": 1e400, "muted": "yes", '
-        '"show_borders": 0, "window_size": [800, 600], "ai_helper": "auto", '
+        '"show_borders": 0, "start_small_view": "yes", "hide_map": 1, '
+        '"window_size": [800, 600], "ai_helper": "auto", '
         '"favorites_open": true, "theme": "x"}',
       );
     final s = SettingsStore(file.path).read();
@@ -31,6 +32,8 @@ void main() {
       'right_width',
       'muted',
       'show_borders',
+      'start_small_view',
+      'hide_map',
     ]) {
       expect(s.containsKey(key), isFalse, reason: key);
     }

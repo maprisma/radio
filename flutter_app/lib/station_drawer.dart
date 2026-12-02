@@ -16,7 +16,7 @@ class StationDrawer extends StatelessWidget {
     required this.menu,
     this.onToggleFavorite,
     this.onSortChanged,
-    required this.onClose,
+    this.onClose,
     required this.onClearCluster,
     this.width = 332,
   });
@@ -27,9 +27,9 @@ class StationDrawer extends StatelessWidget {
   final StationMenuActions menu;
   final void Function(RadioStation station)? onToggleFavorite;
   final void Function(StationSortMode mode)? onSortChanged;
-  final VoidCallback onClose;
+  final VoidCallback? onClose;
   final VoidCallback onClearCluster;
-  final double width;
+  final double? width;
 
   @override
   Widget build(BuildContext context) {
@@ -112,13 +112,14 @@ class StationDrawer extends StatelessWidget {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
                   ),
-                IconButton(
-                  tooltip: tr('Close station list'),
-                  visualDensity: VisualDensity.compact,
-                  iconSize: 18,
-                  onPressed: onClose,
-                  icon: const Icon(Icons.close_rounded),
-                ),
+                if (onClose != null)
+                  IconButton(
+                    tooltip: tr('Close station list'),
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 18,
+                    onPressed: onClose,
+                    icon: const Icon(Icons.close_rounded),
+                  ),
               ],
             ),
           ),

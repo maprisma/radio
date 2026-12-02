@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.2 — 2026-12-02
+
+Compact mini-player mode and hideable map column:
+
+- **Start in small view (Settings › Window):** opens Maprisma Radio as a compact mini-player (Favorites/Stations switch + list + Now Playing bar, without the map, view tabs, or genre bar), with a button to expand to the full view and a toolbar button to enter small view anytime.
+- **Hide map column (Settings › Window):** hides the center map and 3D globe column so Favorites and Stations share the window width (Topics and Ask AI still open when selected).
+- **Map & toolbar toggle symbols:** added a hide-map symbol on the top-right map HUD and a map hide/unhide symbol in the top toolbar; tooltips point to the matching options in Settings › Window.
+- All new texts translated in all 8 languages.
+
 ## 0.9.1 — 2026-12-02
 
 Narrow windows (a half-screen tile is 941×1021):

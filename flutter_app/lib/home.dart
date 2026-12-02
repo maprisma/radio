@@ -57,11 +57,15 @@ class RadioHomeState extends State<RadioHome> {
 
   bool _showSettings = false;
   bool _showSchedule = false;
+  bool _smallView = false;
+  bool _smallShowStations = false;
   bool _favoritesOpen = true;
   bool _drawerOpen = false;
   bool _narrowInitialized = false;
   bool _isNarrowStage = false;
   int _askAiPromptTrigger = 0;
+
+  bool get _hideMap => widget.settings['hide_map'] == true;
 
   /// One key per view tab, so the active tab can be scrolled into sight.
   final _tabKeys = <String, GlobalKey>{};
@@ -78,6 +82,9 @@ class RadioHomeState extends State<RadioHome> {
     if (savedFavOpen is bool) _favoritesOpen = savedFavOpen;
     final savedDrawerOpen = widget.settings['drawer_open'];
     if (savedDrawerOpen is bool) _drawerOpen = savedDrawerOpen;
+    _smallView = widget.settings['start_small_view'] == true;
+    _smallShowStations =
+        widget.model.favorites.isEmpty && savedFavOpen == false;
     final savedLeftW = widget.settings['left_width'];
     if (savedLeftW is num && savedLeftW >= 180 && savedLeftW <= 600) {
       _favoritesWidth = savedLeftW.toDouble();
@@ -123,7 +130,7 @@ class RadioHomeState extends State<RadioHome> {
   bool get hasSidePage =>
       _showSettings ||
       _showSchedule ||
-      _drawerOpen ||
+      (!_smallView && _drawerOpen && (!_hideMap || _favoritesOpen)) ||
       widget.model.filter.query.isNotEmpty;
 
   void back() {
@@ -135,7 +142,7 @@ class RadioHomeState extends State<RadioHome> {
       setState(() => _showSchedule = false);
       return;
     }
-    if (_drawerOpen) {
+    if (!_smallView && _drawerOpen && (!_hideMap || _favoritesOpen)) {
       setState(() => _drawerOpen = false);
       widget.model.selectCluster(null);
       return;
@@ -144,6 +151,20 @@ class RadioHomeState extends State<RadioHome> {
       _searchController.clear();
       widget.model.setSearchQuery('');
     }
+  }
+
+  void _toggleHideMap() {
+    final next = !_hideMap;
+    if (next && !_favoritesOpen && !_drawerOpen) {
+      setState(() {
+        if (widget.model.favorites.isNotEmpty) {
+          _favoritesOpen = true;
+        } else {
+          _drawerOpen = true;
+        }
+      });
+    }
+    widget.onSetting('hide_map', next);
   }
 
   void resetForClose() {
@@ -785,12 +806,16 @@ class RadioHomeState extends State<RadioHome> {
 
   void _playAndFly(RadioStation station) {
     unawaited(widget.model.playStation(station));
-    if (!widget.model.effectiveActiveView(widget.settings).isNonMap) {
+    if (!_smallView &&
+        !_hideMap &&
+        !widget.model.effectiveActiveView(widget.settings).isNonMap) {
       _flyToStation(station, globeMinZoom: 1.9);
     }
   }
 
   void _flyOnly(RadioStation station) {
+    if (_smallView) setState(() => _smallView = false);
+    if (_hideMap) widget.onSetting('hide_map', false);
     _flyToStation(station, globeMinZoom: 2.2);
   }
 
@@ -1293,7 +1318,40 @@ class RadioHomeState extends State<RadioHome> {
               label: Text(tr('Stations')),
             ),
           ),
+        const SizedBox(width: 6),
+        Tooltip(
+          message: _hideMap
+              ? tr('Show map column · Also available in Settings › Window')
+              : tr('Hide map column · Also available in Settings › Window'),
+          child: IconButton.outlined(
+            key: const ValueKey('toggle-map'),
+            onPressed: _toggleHideMap,
+            style: IconButton.styleFrom(
+              backgroundColor: !_hideMap
+                  ? scheme.primary.withValues(alpha: 0.14)
+                  : scheme.surfaceContainerLow,
+              side: BorderSide(
+                color: !_hideMap ? scheme.primary : scheme.outlineVariant,
+              ),
+            ),
+            icon: Icon(
+              _hideMap ? Icons.map_outlined : Icons.map_rounded,
+              size: 19,
+            ),
+          ),
+        ),
         const SizedBox(width: 4),
+        IconButton(
+          key: const ValueKey('toggle-small-view'),
+          tooltip: tr(
+            'Small view · Set as startup default in Settings › Window',
+          ),
+          visualDensity: compact
+              ? VisualDensity.compact
+              : VisualDensity.standard,
+          onPressed: () => setState(() => _smallView = true),
+          icon: const Icon(Icons.close_fullscreen_rounded, size: 19),
+        ),
         Builder(
           builder: (context) {
             final pending = widget.model.pendingSchedules;
@@ -1390,6 +1448,9 @@ class RadioHomeState extends State<RadioHome> {
           onDelete: _deleteScheduleWithUndo,
         ),
       );
+    }
+    if (_smallView) {
+      return _buildSmallView(context);
     }
 
     final theme = Theme.of(context);
@@ -1767,6 +1828,15 @@ class RadioHomeState extends State<RadioHome> {
                                       ),
                                     ),
                                   ],
+                                  const SizedBox(width: 6),
+                                  _HudIconButton(
+                                    key: const ValueKey('hud-hide-map'),
+                                    icon: Icons.visibility_off_outlined,
+                                    tooltip: tr(
+                                      'Hide map column · Also available in Settings › Window',
+                                    ),
+                                    onPressed: _toggleHideMap,
+                                  ),
                                 ],
                               ),
                             ),
@@ -1910,10 +1980,22 @@ class RadioHomeState extends State<RadioHome> {
                                   )
                                 : globeStage);
 
+                      final hideMapStage = _hideMap && !activeView.isNonMap;
+                      var showFav = _favoritesOpen;
+                      var showDrawer = _drawerOpen;
+                      if (hideMapStage && !showFav && !showDrawer) {
+                        showFav = widget.model.favorites.isNotEmpty;
+                        showDrawer = !showFav;
+                      }
+                      final favExpanded =
+                          hideMapStage && showFav && (!showDrawer || narrowStage);
+                      final drawerExpanded =
+                          hideMapStage && showDrawer && (!showFav || !narrowStage);
+
                       final favoritesPanel = FavoritesPanel(
                         key: _favPanelKey,
                         model: widget.model,
-                        width: favW,
+                        width: favExpanded ? null : favW,
                         showHint: maxH >= 320,
                         onPlayAndFly: _playAndFly,
                         onFlyOnly: _flyOnly,
@@ -1932,6 +2014,10 @@ class RadioHomeState extends State<RadioHome> {
                         onPlayContribution: (c) =>
                             unawaited(widget.model.playContribution(c)),
                         onClose: () {
+                          if (hideMapStage && !showDrawer) {
+                            _toggleHideMap();
+                            return;
+                          }
                           setState(() => _favoritesOpen = false);
                           widget.onSetting('favorites_open', false);
                         },
@@ -1951,13 +2037,17 @@ class RadioHomeState extends State<RadioHome> {
 
                       final drawerPanel = StationDrawer(
                         model: widget.model,
-                        width: drawerW,
+                        width: drawerExpanded ? null : drawerW,
                         onPlayAndFly: _playAndFly,
                         onFlyOnly: _flyOnly,
                         menu: _stationMenu,
                         onToggleFavorite: _toggleFavoriteWithUndo,
                         onSortChanged: _onSortChanged,
                         onClose: () {
+                          if (hideMapStage && !showFav) {
+                            _toggleHideMap();
+                            return;
+                          }
                           setState(() => _drawerOpen = false);
                           widget.model.selectCluster(null);
                           widget.onSetting('drawer_open', false);
@@ -1965,18 +2055,45 @@ class RadioHomeState extends State<RadioHome> {
                         onClearCluster: () => widget.model.selectCluster(null),
                       );
 
+                      if (hideMapStage) {
+                        if (narrowStage) {
+                          return showFav ? favPanel : drawerPanel;
+                        }
+                        if (showFav && showDrawer) {
+                          return Row(
+                            children: [
+                              favPanel,
+                              _PanelResizeHandle(
+                                onDrag: (dx) => setState(() {
+                                  _favoritesWidth = (favW + dx).clamp(
+                                    210.0,
+                                    maxFavW,
+                                  );
+                                }),
+                                onDragEnd: () => widget.onSetting(
+                                  'left_width',
+                                  _favoritesWidth.round(),
+                                ),
+                              ),
+                              Expanded(child: drawerPanel),
+                            ],
+                          );
+                        }
+                        return showFav ? favPanel : drawerPanel;
+                      }
+
                       if (narrowStage) {
                         return Stack(
                           children: [
                             mainStage,
-                            if (_favoritesOpen)
+                            if (showFav)
                               Positioned(
                                 left: 0,
                                 top: 0,
                                 bottom: 0,
                                 child: favPanel,
                               ),
-                            if (_drawerOpen && !_favoritesOpen)
+                            if (showDrawer && !showFav)
                               Positioned(
                                 right: 0,
                                 top: 0,
@@ -1989,7 +2106,7 @@ class RadioHomeState extends State<RadioHome> {
 
                       return Row(
                         children: [
-                          if (_favoritesOpen) ...[
+                          if (showFav) ...[
                             favPanel,
                             _PanelResizeHandle(
                               onDrag: (dx) => setState(() {
@@ -2005,7 +2122,7 @@ class RadioHomeState extends State<RadioHome> {
                             ),
                           ],
                           Expanded(child: mainStage),
-                          if (_drawerOpen) ...[
+                          if (showDrawer) ...[
                             _PanelResizeHandle(
                               onDrag: (dx) => setState(() {
                                 _drawerWidth = (drawerW - dx).clamp(
@@ -2026,6 +2143,220 @@ class RadioHomeState extends State<RadioHome> {
                   ),
                 ),
                 SizedBox(height: shortWindow ? 6 : 10),
+                NowPlayingBar(
+                  model: widget.model,
+                  onLocateStation: _flyOnly,
+                  onPrev: () => unawaited(_stepStation(-1)),
+                  onNext: () => unawaited(_stepStation(1)),
+                  onRetry: () => unawaited(widget.model.retryActiveStation()),
+                  onCopyTrack: () => unawaited(_copyActiveTrack()),
+                  onToggleFavorite: _toggleFavoriteWithUndo,
+                  onToggleScan: _toggleScanMode,
+                  onSetSleepTimer: _setSleepTimer,
+                  onAskAi: aiOn && widget.model.playback.station != null
+                      ? _askAiAboutNowPlaying
+                      : null,
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildSmallView(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final aiOn = widget.model.effectiveAiEnabled(widget.settings);
+    final favCount = widget.model.favorites.length;
+
+    return Scaffold(
+      key: const ValueKey('small-view'),
+      body: LayoutBuilder(
+        builder: (context, outer) {
+          final shortWindow = outer.maxHeight < 480;
+          final compactBar = outer.maxWidth < 680;
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              10,
+              shortWindow ? 6 : 10,
+              10,
+              shortWindow ? 8 : 12,
+            ),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ChoiceChip(
+                              key: const ValueKey('small-tab-favorites'),
+                              selected: !_smallShowStations,
+                              showCheckmark: false,
+                              avatar: Icon(
+                                !_smallShowStations
+                                    ? Icons.star_rounded
+                                    : Icons.star_outline_rounded,
+                                size: 16,
+                                color: !_smallShowStations
+                                    ? scheme.onPrimary
+                                    : scheme.onSurfaceVariant,
+                              ),
+                              label: Text(
+                                favCount == 0
+                                    ? tr('Favorites')
+                                    : '${tr('Favorites')} ($favCount)',
+                              ),
+                              selectedColor: scheme.primary,
+                              labelStyle: TextStyle(
+                                color: !_smallShowStations
+                                    ? scheme.onPrimary
+                                    : scheme.onSurface,
+                                fontWeight: !_smallShowStations
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) =>
+                                  setState(() => _smallShowStations = false),
+                            ),
+                            const SizedBox(width: 6),
+                            ChoiceChip(
+                              key: const ValueKey('small-tab-stations'),
+                              selected: _smallShowStations,
+                              showCheckmark: false,
+                              avatar: Icon(
+                                Icons.list_rounded,
+                                size: 16,
+                                color: _smallShowStations
+                                    ? scheme.onPrimary
+                                    : scheme.onSurfaceVariant,
+                              ),
+                              label: Text(tr('Stations')),
+                              selectedColor: scheme.primary,
+                              labelStyle: TextStyle(
+                                color: _smallShowStations
+                                    ? scheme.onPrimary
+                                    : scheme.onSurface,
+                                fontWeight: _smallShowStations
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) =>
+                                  setState(() => _smallShowStations = true),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Tooltip(
+                      message: tr('Expand to full view'),
+                      child: compactBar
+                          ? IconButton.outlined(
+                              key: const ValueKey('expand-full-view'),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () =>
+                                  setState(() => _smallView = false),
+                              icon: const Icon(
+                                Icons.open_in_full_rounded,
+                                size: 18,
+                              ),
+                            )
+                          : OutlinedButton.icon(
+                              key: const ValueKey('expand-full-view'),
+                              onPressed: () =>
+                                  setState(() => _smallView = false),
+                              icon: const Icon(
+                                Icons.open_in_full_rounded,
+                                size: 16,
+                              ),
+                              label: Text(tr('Full view')),
+                            ),
+                    ),
+                    IconButton(
+                      key: const ValueKey('open-settings'),
+                      tooltip: tr('Settings'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => setState(() => _showSettings = true),
+                      icon: const Icon(Icons.settings_rounded),
+                    ),
+                  ],
+                ),
+                if (_smallShowStations) ...[
+                  SizedBox(height: shortWindow ? 6 : 8),
+                  TextField(
+                    key: const ValueKey('small-search'),
+                    controller: _searchController,
+                    focusNode: _searchFocus,
+                    onChanged: widget.model.setSearchQuery,
+                    onSubmitted: (_) => unawaited(widget.model.submitSearch()),
+                    decoration: InputDecoration(
+                      hintText: tr('Search stations… (/)'),
+                      prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 8,
+                      ),
+                      suffixIcon: _searchController.text.isNotEmpty
+                          ? IconButton(
+                              tooltip: tr('Clear search'),
+                              iconSize: 16,
+                              onPressed: () {
+                                _searchController.clear();
+                                widget.model.setSearchQuery('');
+                              },
+                              icon: const Icon(Icons.close_rounded),
+                            )
+                          : null,
+                    ),
+                  ),
+                ],
+                SizedBox(height: shortWindow ? 6 : 8),
+                Expanded(
+                  child: _smallShowStations
+                      ? StationDrawer(
+                          model: widget.model,
+                          width: null,
+                          onPlayAndFly: _playAndFly,
+                          onFlyOnly: _flyOnly,
+                          menu: _stationMenu,
+                          onToggleFavorite: _toggleFavoriteWithUndo,
+                          onSortChanged: _onSortChanged,
+                          onClearCluster: () =>
+                              widget.model.selectCluster(null),
+                        )
+                      : FavoritesPanel(
+                          key: _favPanelKey,
+                          model: widget.model,
+                          width: null,
+                          showHint: outer.maxHeight >= 360,
+                          onPlayAndFly: _playAndFly,
+                          onFlyOnly: _flyOnly,
+                          menu: _stationMenu,
+                          onCopySong: (title) => unawaited(_copySong(title)),
+                          onLookupSong: (prov, title) =>
+                              unawaited(_lookupSong(prov, title)),
+                          onExportSongs: _exportSongsCsv,
+                          onAddCustom: () =>
+                              unawaited(_showAddCustomStationDialog()),
+                          onImportPlaylist: () =>
+                              unawaited(_showImportPlaylistDialog()),
+                          onExportM3u: _exportFavoritesM3u,
+                          onExportJson: _exportFavoritesJson,
+                          onSyncEarthRadioMap: _syncEarthRadioMap,
+                          onPlayContribution: (c) =>
+                              unawaited(widget.model.playContribution(c)),
+                          onRemoved: _onFavoriteRemoved,
+                        ),
+                ),
+                SizedBox(height: shortWindow ? 6 : 8),
                 NowPlayingBar(
                   model: widget.model,
                   onLocateStation: _flyOnly,
@@ -2231,6 +2562,44 @@ class RadioHomeState extends State<RadioHome> {
         ),
       ),
   ];
+}
+
+class _HudIconButton extends StatelessWidget {
+  const _HudIconButton({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final radii = cornerSizes(context);
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: scheme.surfaceContainerHigh.withValues(alpha: 0.90),
+        borderRadius: BorderRadius.circular(radii.control),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(radii.control),
+          onTap: onPressed,
+          child: Container(
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(radii.control),
+              border: Border.all(color: scheme.outlineVariant),
+            ),
+            child: Icon(icon, size: 15, color: scheme.onSurfaceVariant),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _HudPillButton extends StatelessWidget {

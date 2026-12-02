@@ -25,7 +25,7 @@ class FavoritesPanel extends StatefulWidget {
     this.onExportJson,
     this.onSyncEarthRadioMap,
     this.onPlayContribution,
-    required this.onClose,
+    this.onClose,
     required this.onRemoved,
     this.width = 288,
     this.showHint = true,
@@ -44,9 +44,9 @@ class FavoritesPanel extends StatefulWidget {
   final VoidCallback? onExportJson;
   final VoidCallback? onSyncEarthRadioMap;
   final void Function(AudioContribution contribution)? onPlayContribution;
-  final VoidCallback onClose;
+  final VoidCallback? onClose;
   final void Function(int index, RadioStation station) onRemoved;
-  final double width;
+  final double? width;
 
   /// The "Drag to reorder" line; off in short windows.
   final bool showHint;
@@ -203,13 +203,14 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                     ),
                   ),
                 ),
-                IconButton(
-                  tooltip: tr('Hide favorites'),
-                  visualDensity: VisualDensity.compact,
-                  iconSize: 18,
-                  onPressed: widget.onClose,
-                  icon: const Icon(Icons.chevron_left_rounded),
-                ),
+                if (widget.onClose != null)
+                  IconButton(
+                    tooltip: tr('Hide favorites'),
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 18,
+                    onPressed: widget.onClose,
+                    icon: const Icon(Icons.chevron_left_rounded),
+                  ),
               ],
             ),
           ),
