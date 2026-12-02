@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
 import 'radio_model.dart';
+import 'scroll_row.dart';
 import 'station_badge.dart';
 import 'station_menu.dart';
 import 'theme.dart';
@@ -27,6 +28,7 @@ class FavoritesPanel extends StatefulWidget {
     required this.onClose,
     required this.onRemoved,
     this.width = 288,
+    this.showHint = true,
   });
 
   final RadioModel model;
@@ -45,6 +47,9 @@ class FavoritesPanel extends StatefulWidget {
   final VoidCallback onClose;
   final void Function(int index, RadioStation station) onRemoved;
   final double width;
+
+  /// The "Drag to reorder" line; off in short windows.
+  final bool showHint;
 
   @override
   State<FavoritesPanel> createState() => _FavoritesPanelState();
@@ -332,9 +337,12 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
 
           // Mood Collections / Group filter chips
           if (_tab == _RailTab.favorites && groups.isNotEmpty)
-            SizedBox(
+            ScrollRow(
+              keyPrefix: 'favorites-groups',
               height: 32,
-              child: ListView(
+              fadeColor: scheme.surfaceContainerLow,
+              builder: (context, controller) => ListView(
+                controller: controller,
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
                 children: [
@@ -560,7 +568,10 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                   ),
           ),
 
-          if (_tab == _RailTab.favorites && total > 0 && !filtered)
+          if (_tab == _RailTab.favorites &&
+              total > 0 &&
+              !filtered &&
+              widget.showHint)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
               child: Text(

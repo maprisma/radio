@@ -16,6 +16,7 @@ import 'programme_dialog.dart';
 import 'radio_model.dart';
 import 'schedule_editor.dart';
 import 'schedule_page.dart';
+import 'scroll_row.dart';
 import 'settings_page.dart';
 import 'station_drawer.dart';
 import 'station_menu.dart';
@@ -24,7 +25,9 @@ import 'topic_search_view.dart';
 
 /// Main Maprisma Radio workspace: responsive top search & category filter bar,
 /// resizable Favorites rail, center interactive 3D Earth globe, resizable station drawer,
-/// and responsive floating Now Playing bar. Scales smoothly from 440×400 up to 4K.
+/// and responsive floating Now Playing bar. Scales from the window minimum
+/// (600×540 incl. header bar, linux/runner) up to 4K; tab and chip rows scroll
+/// sideways when narrow.
 class RadioHome extends StatefulWidget {
   const RadioHome({
     super.key,
@@ -59,6 +62,10 @@ class RadioHomeState extends State<RadioHome> {
   bool _narrowInitialized = false;
   bool _isNarrowStage = false;
   int _askAiPromptTrigger = 0;
+
+  /// One key per view tab, so the active tab can be scrolled into sight.
+  final _tabKeys = <String, GlobalKey>{};
+  String? _tabShown;
 
   // Draggable side panel widths on wide windows.
   double _favoritesWidth = 288.0;
@@ -1338,8 +1345,30 @@ class RadioHomeState extends State<RadioHome> {
     );
   }
 
+  /// Centres the tab [id] in its row when it is hidden or under an edge arrow.
+  Future<void> _showTab(String id) async {
+    final ctx = _tabKeys[id]?.currentContext;
+    if (ctx == null || !ctx.mounted) return;
+    final tab = ctx.findRenderObject();
+    final row = Scrollable.maybeOf(ctx)?.context.findRenderObject();
+    if (tab is! RenderBox || row is! RenderBox || !tab.attached) return;
+    final left = tab.localToGlobal(Offset.zero, ancestor: row).dx;
+    const arrow = 40.0; // ScrollRow's edge arrow incl. fade
+    if (left >= arrow && left + tab.size.width <= row.size.width - arrow) {
+      return;
+    }
+    await Scrollable.ensureVisible(
+      ctx,
+      alignment: 0.5,
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    // the side pages replace the tab row; it comes back scrolled to the start
+    if (_showSettings || _showSchedule) _tabShown = null;
     if (_showSettings) {
       return Scaffold(
         body: RadioSettingsPage(
@@ -1385,6 +1414,15 @@ class RadioHomeState extends State<RadioHome> {
     final geoCount = widget.model.filteredStations
         .where((s) => s.hasValidGeo)
         .length;
+    if (_tabShown != activeView.id) {
+      // keyboard shortcuts and a restored last view may pick a tab that is
+      // scrolled out of a narrow window: bring it into sight
+      _tabShown = activeView.id;
+      final id = activeView.id;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_showTab(id)),
+      );
+    }
 
     return Scaffold(
       body: LayoutBuilder(
@@ -1414,16 +1452,24 @@ class RadioHomeState extends State<RadioHome> {
                 ),
                 SizedBox(height: shortWindow ? 5 : 7),
                 // Atlas 3D + World + 6 Continent tabs + Topics + Ask AI
-                SizedBox(
-                  width: double.infinity,
+                ScrollRow(
+                  key: const ValueKey('view-tabs'),
+                  keyPrefix: 'view-tabs',
                   height: 34,
-                  child: SingleChildScrollView(
+                  builder: (context, controller) => SingleChildScrollView(
+                    controller: controller,
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
                         for (var i = 0; i < visibleTabs.length; i++) ...[
                           if (i > 0) const SizedBox(width: 6),
                           Builder(
+                            key: _tabKeys.putIfAbsent(
+                              visibleTabs[i].id,
+                              () => GlobalKey(
+                                debugLabel: 'tab-${visibleTabs[i].id}',
+                              ),
+                            ),
                             builder: (ctx) {
                               final view = visibleTabs[i];
                               final selected = activeView.id == view.id;
@@ -1481,9 +1527,12 @@ class RadioHomeState extends State<RadioHome> {
                 ),
                 if (!activeView.isNonMap) ...[
                   SizedBox(height: shortWindow ? 5 : 6),
-                  SizedBox(
+                  ScrollRow(
+                    key: const ValueKey('category-chips'),
+                    keyPrefix: 'category-chips',
                     height: 34,
-                    child: ListView.separated(
+                    builder: (context, controller) => ListView.separated(
+                      controller: controller,
                       scrollDirection: Axis.horizontal,
                       itemCount: RadioCategory.values.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 6),
@@ -1526,8 +1575,19 @@ class RadioHomeState extends State<RadioHome> {
                           ? math.min(340.0, math.max(220.0, maxW - 16))
                           : math.min(460.0, math.max(250.0, maxW * 0.38));
 
-                      final favW = _favoritesWidth.clamp(210.0, maxFavW);
-                      final drawerW = _drawerWidth.clamp(240.0, maxDrawerW);
+                      var favW = _favoritesWidth.clamp(210.0, maxFavW);
+                      var drawerW = _drawerWidth.clamp(240.0, maxDrawerW);
+                      if (!narrowStage && _favoritesOpen && _drawerOpen) {
+                        // both panels in a ~940 px (half-screen) window: give
+                        // the map at least 360 px, down to the panel minimums
+                        final short =
+                            360.0 - (maxW - favW - drawerW - 20);
+                        if (short > 0) {
+                          final favCut = math.min(favW - 210.0, short / 2);
+                          favW -= favCut;
+                          drawerW = math.max(240.0, drawerW - (short - favCut));
+                        }
+                      }
                       final stageW = narrowStage
                           ? maxW
                           : maxW -
@@ -1850,10 +1910,11 @@ class RadioHomeState extends State<RadioHome> {
                                   )
                                 : globeStage);
 
-                      final favPanel = FavoritesPanel(
+                      final favoritesPanel = FavoritesPanel(
                         key: _favPanelKey,
                         model: widget.model,
                         width: favW,
+                        showHint: maxH >= 320,
                         onPlayAndFly: _playAndFly,
                         onFlyOnly: _flyOnly,
                         menu: _stationMenu,
@@ -1876,6 +1937,17 @@ class RadioHomeState extends State<RadioHome> {
                         },
                         onRemoved: _onFavoriteRemoved,
                       );
+                      // very short windows (tiles below the minimum): the
+                      // panel scrolls as a whole and its list keeps room
+                      const minFavH = 280.0;
+                      final favPanel = maxH >= minFavH
+                          ? favoritesPanel
+                          : SingleChildScrollView(
+                              child: SizedBox(
+                                height: minFavH,
+                                child: favoritesPanel,
+                              ),
+                            );
 
                       final drawerPanel = StationDrawer(
                         model: widget.model,
@@ -1921,7 +1993,7 @@ class RadioHomeState extends State<RadioHome> {
                             favPanel,
                             _PanelResizeHandle(
                               onDrag: (dx) => setState(() {
-                                _favoritesWidth = (_favoritesWidth + dx).clamp(
+                                _favoritesWidth = (favW + dx).clamp(
                                   210.0,
                                   maxFavW,
                                 );
@@ -1936,7 +2008,7 @@ class RadioHomeState extends State<RadioHome> {
                           if (_drawerOpen) ...[
                             _PanelResizeHandle(
                               onDrag: (dx) => setState(() {
-                                _drawerWidth = (_drawerWidth - dx).clamp(
+                                _drawerWidth = (drawerW - dx).clamp(
                                   240.0,
                                   maxDrawerW,
                                 );

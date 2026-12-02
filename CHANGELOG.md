@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.1 — 2026-12-02
+
+Narrow windows (a half-screen tile is 941×1021):
+
+- **Tab and chip rows stay reachable:** the view tabs (Atlas 3D … Ask AI), the genre chips, the Topics suggestion/language/broadcaster rows, the favorite groups and the Programme dialog's day switcher scroll sideways with a plain mouse wheel or by dragging, and show "‹"/"›" arrows at an edge while items are hidden behind it (before, the hidden tabs and chips could only be reached with Shift+wheel or a keyboard shortcut).
+- **Selected tab in sight:** a tab chosen with Ctrl+1–9/Ctrl+0, restored at start or half hidden under an edge arrow scrolls into the middle of the row.
+- **Map room:** with Favorites and the station list both open in a window just above 920 px, the panels give way (down to their minimum widths) so the map keeps at least 360 px.
+- **No overflow in short windows:** the Topics start page scrolls instead of overflowing (it was cut off by 54 px at 760×560), the favorites panel drops its hint line and scrolls as a whole when it gets very short, and the player bar's two-row controls shrink instead of overflowing in tiles below the minimum.
+- **Minimum window size 600×540** (was 440×400, which the layout could not show without overflow).
+
 ## 0.9.0 — 2026-12-02
 
 Scheduled starts, programme guides and one station menu:

@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.1" date="2026-12-02">
+      <description>
+        <p>Narrow windows: the view tabs and every chip row scroll sideways with the mouse wheel, by dragging or with edge arrows, the selected tab scrolls into sight, both side panels leave the map room in a half-screen window, and nothing overflows down to the new 600x540 minimum window size.</p>
+      </description>
+    </release>
     <release version="0.9.0" date="2026-12-02">
       <description>
         <p>Scheduled starts: start a station once, daily, on weekdays, at weekends or on chosen days, optionally stopping after a set time — also while the app is closed, through one systemd user timer. A new Schedule page lists, pauses, edits and deletes them, and the bar icon shows a clock while a start is waiting. Favorites, Recent and the station list now share one station menu (also on right click).</p>
@@ -70,7 +75,7 @@
     </release>
     <release version="0.2.0" date="2026-12-01">
       <description>
-        <p>Background playback on window close, active on-air bar icon indicator, Play/Pause/Stop bar icon right-click menu, and fully resizable responsive window layout (440x400 to 4K).</p>
+        <p>Background playback on window close, active on-air bar icon indicator, Play/Pause/Stop bar icon right-click menu, and fully resizable responsive window layout (600x540 to 4K).</p>
       </description>
     </release>
     <release version="0.1.2" date="2026-12-01">

@@ -5,6 +5,7 @@ import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
 import 'radio_model.dart';
 import 'schedule_format.dart';
+import 'scroll_row.dart';
 
 /// What the Programme dialog asks its caller to do after closing.
 enum ProgrammeDialogAction { openSchedule, scheduleStart, openWebsite }
@@ -216,9 +217,13 @@ class _ProgrammeDialogState extends State<ProgrammeDialog> {
     );
   }
 
-  Widget _daySwitcher() => SizedBox(
+  Widget _daySwitcher() => ScrollRow(
+    key: const ValueKey('programme-days'),
+    keyPrefix: 'programme-days',
     height: 40,
-    child: ListView.separated(
+    fadeColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+    builder: (context, controller) => ListView.separated(
+      controller: controller,
       scrollDirection: Axis.horizontal,
       itemCount: _days.length,
       separatorBuilder: (_, _) => const SizedBox(width: 6),

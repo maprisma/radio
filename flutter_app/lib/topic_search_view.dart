@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
 import 'radio_model.dart';
+import 'scroll_row.dart';
 import 'theme.dart';
 
 const List<String> _topicSuggestions = [
@@ -272,9 +274,12 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                       const SizedBox(height: 8),
 
                       // Quick topic suggestions
-                      SizedBox(
+                      ScrollRow(
+                        keyPrefix: 'topic-suggestions',
                         height: 30,
-                        child: ListView.separated(
+                        fadeColor: scheme.surfaceContainerLow,
+                        builder: (context, controller) => ListView.separated(
+                          controller: controller,
                           scrollDirection: Axis.horizontal,
                           itemCount: _topicSuggestions.length,
                           separatorBuilder: (_, _) => const SizedBox(width: 6),
@@ -293,9 +298,12 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                       const SizedBox(height: 6),
 
                       // Language filter row
-                      SizedBox(
+                      ScrollRow(
+                        keyPrefix: 'topic-languages',
                         height: 32,
-                        child: ListView(
+                        fadeColor: scheme.surfaceContainerLow,
+                        builder: (context, controller) => ListView(
+                          controller: controller,
                           scrollDirection: Axis.horizontal,
                           children: [
                             Center(
@@ -334,9 +342,12 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                       const SizedBox(height: 4),
 
                       // Broadcaster filter row
-                      SizedBox(
+                      ScrollRow(
+                        keyPrefix: 'topic-broadcasters',
                         height: 32,
-                        child: ListView(
+                        fadeColor: scheme.surfaceContainerLow,
+                        builder: (context, controller) => ListView(
+                          controller: controller,
                           scrollDirection: Axis.horizontal,
                           children: [
                             Center(
@@ -433,8 +444,7 @@ class _TopicSearchViewState extends State<TopicSearchView> {
 
           // Main results area
           if (!hasQuery)
-            SliverFillRemaining(
-              hasScrollBody: false,
+            _FillOrGrow(
               child: _TopicIntroState(
                 onPickSuggestion: _pickSuggestion,
                 scheme: scheme,
@@ -442,8 +452,7 @@ class _TopicSearchViewState extends State<TopicSearchView> {
               ),
             )
           else if (loading && results.isEmpty)
-            SliverFillRemaining(
-              hasScrollBody: false,
+            _FillOrGrow(
               child: Center(
                 child: Padding(
                   padding: const EdgeInsets.all(24),
@@ -464,8 +473,7 @@ class _TopicSearchViewState extends State<TopicSearchView> {
               ),
             )
           else if (model.topicSearched && results.isEmpty)
-            SliverFillRemaining(
-              hasScrollBody: false,
+            _FillOrGrow(
               child: Center(
                 child: Padding(
                   padding: const EdgeInsets.all(24),
@@ -533,6 +541,33 @@ class _TopicSearchViewState extends State<TopicSearchView> {
       ),
     );
   }
+}
+
+/// Fills the rest of the scroll view and centres [child] in it, or grows
+/// with the child (and scrolls) when the window is too short for it.
+/// SliverFillRemaining(hasScrollBody: false) measures the child by its
+/// intrinsic height, which is too small for wrapping chip rows.
+class _FillOrGrow extends StatelessWidget {
+  const _FillOrGrow({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SliverLayoutBuilder(
+    builder: (context, constraints) => SliverToBoxAdapter(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          // stable while scrolling, unlike remainingPaintExtent
+          minHeight: math.max(
+            0,
+            constraints.viewportMainAxisExtent -
+                constraints.precedingScrollExtent,
+          ),
+        ),
+        child: Center(child: child),
+      ),
+    ),
+  );
 }
 
 class _SortPill extends StatelessWidget {

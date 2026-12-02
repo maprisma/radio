@@ -98,7 +98,8 @@ class _EqPainter extends CustomPainter {
 /// Responsive floating bottom Now Playing bar with live ICY stream title copy, quality pill,
 /// favorite star toggle, Prev/Next surfing, Play/Pause/Retry + Stop transport buttons, and scroll volume.
 ///
-/// Adapts smoothly from compact 440px windows (two-row layout) up to 4K monitors (single row).
+/// Adapts from the 600 px window minimum (two-row layout below 680 px; the
+/// controls shrink rather than overflow in even narrower tiles) up to 4K (single row).
 class NowPlayingBar extends StatelessWidget {
   const NowPlayingBar({
     super.key,
@@ -653,9 +654,17 @@ class NowPlayingBar extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      controls(
-                        compact: w < 560,
-                        sliderWidth: w >= 480 ? 84 : 60,
+                      // below the window minimum (tiled windows can get
+                      // smaller) the controls shrink instead of overflowing
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerRight,
+                          child: controls(
+                            compact: w < 560,
+                            sliderWidth: w >= 480 ? 84 : 60,
+                          ),
+                        ),
                       ),
                     ],
                   ),

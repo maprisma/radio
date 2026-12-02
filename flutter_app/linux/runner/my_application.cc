@@ -10,7 +10,7 @@
 #include "flutter/generated_plugin_registrant.h"
 
 // Maprisma Radio's window: single-instance GApplication (com.maprisma.Radio), resizable RGBA
-// window (min 440x400), live-themed GTK header bar, and the "maprisma-radio/window" method
+// window (min 600x540, see kMinWidth), live-themed GTK header bar, and the "maprisma-radio/window" method
 // channel (titlebar, hide, size, geometry, title, busy, guard, close, open, control).
 //
 // `--control play|pause|stop`: sends a playback command to Dart without showing/raising the
@@ -57,6 +57,12 @@ static GdkMonitor* size_monitor(GtkWindow* window) {
   return best;
 }
 
+// Smallest window the Flutter layout supports without cut-off or overflowing
+// controls: 600x480 for the Flutter view, plus room for the GTK header bar
+// (tiling window managers may still give the window less).
+static constexpr gint kMinWidth = 600;
+static constexpr gint kMinHeight = 540;
+
 static void resize_clamped(GtkWindow* window, gint width, gint height) {
   GdkMonitor* monitor = size_monitor(window);
   if (monitor != nullptr) {
@@ -65,7 +71,7 @@ static void resize_clamped(GtkWindow* window, gint width, gint height) {
     if (area.width > 0) width = MIN(width, area.width);
     if (area.height > 0) height = MIN(height, area.height);
   }
-  gtk_window_resize(window, MAX(width, 440), MAX(height, 400));
+  gtk_window_resize(window, MAX(width, kMinWidth), MAX(height, kMinHeight));
 }
 
 static FlValue* window_geometry(GtkWindow* window) {
@@ -284,8 +290,8 @@ static void my_application_activate(GApplication* application) {
 
   // Enforce a sensible minimum size without any upper bound so the window resizes freely.
   GdkGeometry hints = {};
-  hints.min_width = 440;
-  hints.min_height = 400;
+  hints.min_width = kMinWidth;
+  hints.min_height = kMinHeight;
   gtk_window_set_geometry_hints(window, nullptr, &hints, GDK_HINT_MIN_SIZE);
 
   g_signal_connect(window, "delete-event", G_CALLBACK(delete_event_cb), self);
