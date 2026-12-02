@@ -3,14 +3,14 @@
 const String programmeSourcesJson = r'''{
  "version": 1,
  "generated": "2026-12-02",
- "_doc": "Shared programme-guide registry for Earth Radio Map and Maprisma Radio (SPEC section 6). Entries only for feeds verified live on 2026-12-02 (verified.items = programme count found for verified.checked_day). All URLs are https. Apps must restrict requests to provider.hosts (+ the same-host redirect described in provider.terms).",
+ "_doc": "Shared programme-guide registry for Earth Radio Map and Maprisma Radio (SPEC section 6). Entries only for feeds verified live on 2026-12-02 (verified.items = programme count found for verified.checked_day). Every station carries continent (europe/north_america/south_america/asia/africa/oceania, SPEC 10) derived from country. All URLs are https. Apps must restrict requests to provider.hosts (+ the same-host redirect described in provider.terms).",
  "matching": {
   "_doc": "Station matching (first rule that yields exactly one station wins). Lower-case everything. Use both url and url_resolved of the radio-browser station.",
   "1_stream": "host = URL hostname; a stream_hosts entry starting with '.' is a suffix match (host ends with it), otherwise exact. path = lower-cased URL path (no query) + '/'. Match when host matches AND (stream_path_contains is empty OR one entry is a substring of path). If several stations match, take the one with the longest matching token; if still tied, no match by stream.",
   "2_name": "normalize(name) = NFKD, drop combining marks, lower-case, replace every non [a-z0-9] run with one space, trim, then drop trailing noise tokens repeatedly: mp3 aac aacp opus ogg flac hls hd hq low mid high adaptive stream live https http and tokens matching ^\\d+(k|kbps|kbit|kbits)$ or one of the bare bitrates 24 32 48 56 64 96 112 128 160 192 256 320 (never other bare numbers: 'WDR 5', 'BBC Radio 2'). A station alias matches only when normalize(alias) == normalize(name) (no prefix matching: '1LIVE Dance Hits' or 'Capital Birmingham' are different programmes). Two stations sharing a normalized alias is a registry bug (tests should assert uniqueness per country). If the radio-browser countrycode is set it must equal the registry country (empty registry country = any).",
   "3_homepage": "Host of homepage without a leading 'www.'/'www1.' equals a homepage_hosts entry (or is a subdomain of it) and exactly one registry station lists it.",
   "4_none": "No match: the app may run the on-click SPI probe (SPEC 6.3) or the AzuraCast probe (provider azuracast.probe) on the station's own https host.",
-  "url_placeholders": "{date} = YYYYMMDD, {date_iso} = YYYY-MM-DD; the date is the calendar date in provider.file_timezone."
+  "url_placeholders": "{date} = YYYYMMDD, {date_iso} = YYYY-MM-DD; the date is the calendar date in provider.file_timezone, or in params.timezone when file_timezone is 'station'. abc_au: {network} from params, {from_utc}/{to_utc} = local day start/end (params.timezone) as UTC YYYY-MM-DDTHH:MM:SS, {offset} = paging offset (0, 100, ...)."
  },
  "genre_map": {
   "_doc": "Map remote genre data to the intent genre enum. Apply tva rules by longest matching prefix of the code after 'urn:tva:metadata:cs:ContentCS:<year>:' (2002/2005/2011 share these top codes). Then label keywords (case/accent-folded substring of the genre text, title or ORF ressort). Unknown -> no genre. Codes marked observed were seen in live DLF/Radio Bremen data on 2026-12-02 with the label shown.",
@@ -272,6 +272,39 @@ const String programmeSourcesJson = r'''{
    "days_ahead": 7,
    "terms": "Public but undocumented ORF audio API (no key). No explicit licence. Display only, unaltered, cached, source line 'Programme data: ORF'. One file = one ORF broadcast day (05:00 or 06:00 local to the same time next day): for a calendar day D fetch D-1 and D."
   },
+  "sr_spi": {
+   "type": "spi",
+   "label": "Sveriges Radio",
+   "hosts": [
+    "spi.playsr.com"
+   ],
+   "si_url": "https://spi.playsr.com/radiodns/spi/3.1/SI.xml",
+   "file_timezone": "UTC",
+   "days_ahead": 1,
+   "terms": "Swedish public broadcaster, found via RadioDNS (09050.e201.ee3.fm.radiodns.org -> playsr.com, _radiospi SRV -> spi.playsr.com:443). SI.xml carries NO terms attribute. Display only, unaltered, cached, source line 'Programme data: Sveriges Radio'. PI path is NON-standard: /radiodns/spi/3.1/<serviceIdentifier>/<YYYYMMDD>_PI.xml (the id/<fqdn>/<sid> and bearer forms are 404 S3 errors). Namespace http://www.worlddab.org/schemas/spi/33 (SPI 3.3). One file = one UTC day (scope 00:00Z-23:59Z), programmes NOT sorted; for a local calendar day fetch D-1 and D. Only today and tomorrow are published."
+  },
+  "abc_au": {
+   "type": "abc_au",
+   "label": "ABC (Australia)",
+   "hosts": [
+    "program.abcradio.net.au"
+   ],
+   "url_template": "https://program.abcradio.net.au/api/v1/programitems/search.json?service={network}&from={from_utc}&to={to_utc}&order_by=ppe_date&order=asc&limit=100&offset={offset}",
+   "file_timezone": "station",
+   "days_ahead": 6,
+   "terms": "Undocumented public JSON API used by ABC's own listen site (no key); also used by open-source players (Music Assistant, SqueezeABCListen, i3pystatus). No published licence for third-party apps - needs Uwe's decision like BBC/ORF. Display only, unaltered, cached, source line 'Programme data: ABC'. from/to are UTC instants (YYYY-MM-DDTHH:MM:SS, no zone) = the station's local day (params.timezone) converted to UTC. One query returns items of the whole network incl. state variants; keep only live[] entries whose outlets[].partof_service.service_id == params.service_id. Page with offset while offset+count < total."
+  },
+  "npr_composer": {
+   "type": "npr_composer",
+   "label": "NPR Composer (US public radio)",
+   "hosts": [
+    "api.composer.nprstations.org"
+   ],
+   "url_template": "https://api.composer.nprstations.org/v1/widget/{ucs}/day?date={date_iso}&format=json",
+   "file_timezone": "station",
+   "days_ahead": 6,
+   "terms": "Public widget API behind the schedule widgets that NPR member stations embed on their own sites (no key). No published licence for third-party apps - needs Uwe's decision. Display only, unaltered, cached, source line 'Programme data: <station> via NPR Composer'. The ucs id is per station (found in the station's own schedule page: composer.nprstations.org/widgets/...?station=<ucs>). Times: use date + start_time/end_time as wall clock in params.timezone; IGNORE start_utc/end_utc (their offset label is the server's, e.g. 'GMT-0500 (EST)' for a Colorado station)."
+  },
   "azuracast": {
    "type": "azuracast",
    "label": "AzuraCast",
@@ -316,6 +349,7 @@ const String programmeSourcesJson = r'''{
     "bearer": "dab:de0.10bc.d210.0",
     "pi_url": "https://rdns.deutschlandradio.de/radiodns/spi/3.1/dab/de0/10bc/d210/0/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -350,6 +384,7 @@ const String programmeSourcesJson = r'''{
     "bearer": "dab:de0.10bc.d220.0",
     "pi_url": "https://rdns.deutschlandradio.de/radiodns/spi/3.1/dab/de0/10bc/d220/0/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -384,6 +419,7 @@ const String programmeSourcesJson = r'''{
     "bearer": "dab:de0.10bc.d230.0",
     "pi_url": "https://rdns.deutschlandradio.de/radiodns/spi/3.1/dab/de0/10bc/d230/0/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -426,6 +462,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu403dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu403dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -464,6 +501,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu404dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu404dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -499,6 +537,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu405dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu405dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -538,6 +577,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu406dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu406dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -576,6 +616,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu407dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu407dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -610,6 +651,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu413dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu413dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -645,6 +687,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu414dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu414dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -679,6 +722,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu465dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu465dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -715,6 +759,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu466dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu466dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -750,6 +795,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu467dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu467dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -784,6 +830,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu468dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu468dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -818,6 +865,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu469dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu469dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -857,6 +905,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu408dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu408dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -896,6 +945,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu552dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu552dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -931,6 +981,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu409dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu409dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -965,6 +1016,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu550dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu550dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1000,6 +1052,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu551dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu551dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1035,6 +1088,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu553dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu553dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1069,6 +1123,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu555dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu555dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1104,6 +1159,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu556dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu556dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1139,6 +1195,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu410dewdr",
     "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu410dewdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1171,6 +1228,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu376deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu376deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1202,6 +1260,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu394deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu394deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1233,6 +1292,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu377deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu377deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1264,6 +1324,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu378deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu378deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1298,6 +1359,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu379deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu379deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1327,6 +1389,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu380deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu380deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1359,6 +1422,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu381deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu381deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1388,6 +1452,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu382deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu382deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1418,6 +1483,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu383deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu383deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1448,6 +1514,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu384deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu384deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1477,6 +1544,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu385deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu385deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1507,6 +1575,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu386deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu386deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1537,6 +1606,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu387deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu387deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1566,6 +1636,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu388deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu388deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1597,6 +1668,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu389deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu389deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1626,6 +1698,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu390deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu390deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1655,6 +1728,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu391deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu391deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1684,6 +1758,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu392deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu392deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1713,6 +1788,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu393deswr",
     "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu393deswr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1747,6 +1823,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu354debr",
     "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu354debr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1776,6 +1853,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu364debr",
     "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu364debr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1806,6 +1884,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu365debr",
     "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu365debr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1838,6 +1917,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu366debr",
     "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu366debr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1867,6 +1947,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu367debr",
     "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu367debr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1900,6 +1981,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu355debr",
     "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu355debr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1934,6 +2016,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu357debr",
     "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu357debr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -1970,6 +2053,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu358debr",
     "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu358debr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2003,6 +2087,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu359debr",
     "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu359debr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2032,6 +2117,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu363debr",
     "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu363debr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2067,6 +2153,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu370dehr",
     "pi_url": "https://dehr.radiodns.ard.de/radiodns/spi/3.1/id/dehr.radiodns.ard.de/ebu370dehr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2104,6 +2191,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu374dehr",
     "pi_url": "https://dehr.radiodns.ard.de/radiodns/spi/3.1/id/dehr.radiodns.ard.de/ebu374dehr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2143,6 +2231,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu427demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu427demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2181,6 +2270,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu428demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu428demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2219,6 +2309,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu429demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu429demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2256,6 +2347,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu430demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu430demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2295,6 +2387,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu431demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu431demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2330,6 +2423,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu434demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu434demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2365,6 +2459,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu433demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu433demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2400,6 +2495,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu432demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu432demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2436,6 +2532,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu435demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu435demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2473,6 +2570,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu437demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu437demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2508,6 +2606,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu438demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu438demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2543,6 +2642,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu448demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu448demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2578,6 +2678,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu439demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu439demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2614,6 +2715,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu440demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu440demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2649,6 +2751,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu441demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu441demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2684,6 +2787,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu442demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu442demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2719,6 +2823,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu443demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu443demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2754,6 +2859,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu444demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu444demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2789,6 +2895,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu445demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu445demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2825,6 +2932,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu446demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu446demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2860,6 +2968,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu447demdr",
     "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu447demdr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2893,6 +3002,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu449derbb",
     "pi_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/id/derbb.radiodns.ard.de/ebu449derbb/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2927,6 +3037,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu450derbb",
     "pi_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/id/derbb.radiodns.ard.de/ebu450derbb/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2961,6 +3072,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu451derbb",
     "pi_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/id/derbb.radiodns.ard.de/ebu451derbb/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -2991,6 +3103,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu452derbb",
     "pi_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/id/derbb.radiodns.ard.de/ebu452derbb/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3022,6 +3135,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu453derbb",
     "pi_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/id/derbb.radiodns.ard.de/ebu453derbb/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3053,6 +3167,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu454derbb",
     "pi_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/id/derbb.radiodns.ard.de/ebu454derbb/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3084,6 +3199,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu418desr",
     "pi_url": "https://desr.radiodns.ard.de/radiodns/spi/3.1/id/desr.radiodns.ard.de/ebu418desr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3116,6 +3232,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu419desr",
     "pi_url": "https://desr.radiodns.ard.de/radiodns/spi/3.1/id/desr.radiodns.ard.de/ebu419desr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3147,6 +3264,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu420desr",
     "pi_url": "https://desr.radiodns.ard.de/radiodns/spi/3.1/id/desr.radiodns.ard.de/ebu420desr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3176,6 +3294,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu421desr",
     "pi_url": "https://desr.radiodns.ard.de/radiodns/spi/3.1/id/desr.radiodns.ard.de/ebu421desr/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3208,6 +3327,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu422derb",
     "pi_url": "https://derb.radiodns.ard.de/radiodns/spi/3.1/id/derb.radiodns.ard.de/ebu422derb/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3240,6 +3360,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu423derb",
     "pi_url": "https://derb.radiodns.ard.de/radiodns/spi/3.1/id/derb.radiodns.ard.de/ebu423derb/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3272,6 +3393,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu424derb",
     "pi_url": "https://derb.radiodns.ard.de/radiodns/spi/3.1/id/derb.radiodns.ard.de/ebu424derb/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3303,6 +3425,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "ebu425derb",
     "pi_url": "https://derb.radiodns.ard.de/radiodns/spi/3.1/id/derb.radiodns.ard.de/ebu425derb/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3335,6 +3458,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_radio_one"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3368,6 +3492,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_1xtra"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3399,6 +3524,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_radio_one_dance"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3431,6 +3557,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_radio_two"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3463,6 +3590,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_radio_three"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3496,6 +3624,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_radio_fourfm"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3528,6 +3657,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_radio_four_extra"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3562,6 +3692,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_radio_five_live"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3595,6 +3726,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_radio_five_live_sports_extra"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3629,6 +3761,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_6music"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3660,6 +3793,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_asian_network"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3693,6 +3827,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_world_service"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3724,6 +3859,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_radio_scotland_fm"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3755,6 +3891,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_radio_wales_fm"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3786,6 +3923,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_radio_cymru"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3817,6 +3955,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_radio_ulster"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3849,6 +3988,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "service": "bbc_london"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3883,6 +4023,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "channel": "oe1"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3916,6 +4057,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "channel": "oe3"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3947,6 +4089,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "channel": "fm4"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -3977,6 +4120,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "channel": "wie"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4009,6 +4153,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "channel": "noe"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4039,6 +4184,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "channel": "bgl"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4070,6 +4216,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "channel": "ooe"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4101,6 +4248,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "channel": "sbg"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4131,6 +4279,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "channel": "ktn"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4161,6 +4310,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "channel": "stm"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4192,6 +4342,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "channel": "tir"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4222,6 +4373,7 @@ const String programmeSourcesJson = r'''{
    "params": {
     "channel": "vbg"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4256,6 +4408,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "classicfm",
     "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/classicfm/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4288,6 +4441,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "capitaluk",
     "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/capitaluk/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4318,6 +4472,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "capitallondon",
     "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/capitallondon/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4349,6 +4504,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "capitalxtrauk",
     "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/capitalxtrauk/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4380,6 +4536,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "heartuk",
     "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/heartuk/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4410,6 +4567,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "heartlondon",
     "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/heartlondon/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4443,6 +4601,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "lbcuk",
     "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/lbcuk/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4472,6 +4631,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "lbclondon",
     "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/lbclondon/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4504,6 +4664,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "radioxuk",
     "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/radioxuk/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4533,6 +4694,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "radioxlondon",
     "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/radioxlondon/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4567,6 +4729,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "smoothuk",
     "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/smoothuk/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4597,6 +4760,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "smoothlondon",
     "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/smoothlondon/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4629,6 +4793,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "goldlondon",
     "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/goldlondon/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4661,6 +4826,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "nporadio1",
     "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/nporadio1/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4692,6 +4858,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "nporadio2",
     "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/nporadio2/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4723,6 +4890,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "npo3fm",
     "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/npo3fm/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4755,6 +4923,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "nporadio4",
     "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/nporadio4/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4785,6 +4954,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "nporadio5",
     "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/nporadio5/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4813,6 +4983,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "npoblend",
     "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/npoblend/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4845,6 +5016,7 @@ const String programmeSourcesJson = r'''{
     "service_identifier": "npofunx",
     "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/npofunx/{date}_PI.xml"
    },
+   "continent": "europe",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
@@ -4857,7 +5029,7 @@ const String programmeSourcesJson = r'''{
     "West Coast – G-Funk & Hip-Hop",
     "West Coast"
    ],
-   "country": "",
+   "country": "US",
    "match": {
     "homepage_hosts": [],
     "stream_hosts": [
@@ -4873,10 +5045,11 @@ const String programmeSourcesJson = r'''{
     "shortcode": "west_coast",
     "url": "https://r.bgp.rodeo/api/station/west_coast/schedule"
    },
+   "continent": "north_america",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
-    "items": 5
+    "items": 3
    }
   },
   {
@@ -4885,7 +5058,7 @@ const String programmeSourcesJson = r'''{
     "ISEKOI Radio | Chill Zone",
     "ISEKOI Radio Chill Zone"
    ],
-   "country": "",
+   "country": "FR",
    "match": {
     "homepage_hosts": [],
     "stream_hosts": [
@@ -4901,10 +5074,1978 @@ const String programmeSourcesJson = r'''{
     "shortcode": "chill",
     "url": "https://public.isekoi-radio.com/api/station/chill/schedule"
    },
+   "continent": "europe",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 2
+   }
+  },
+  {
+   "key": "azuracast_oye_radio",
+   "names": [
+    "Oye Radio"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "stream.oye.radio"
+    ],
+    "stream_path_contains": [
+     "/listen/oye_radio/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "stream.oye.radio",
+    "shortcode": "oye_radio",
+    "url": "https://stream.oye.radio/api/station/oye_radio/schedule"
+   },
+   "continent": "oceania",
    "verified": {
     "date": "2026-12-02",
     "checked_day": "2026-12-03",
     "items": 5
+   }
+  },
+  {
+   "key": "azuracast_geracao_sertanejo",
+   "names": [
+    "Geração Sertanejo Universitário | Sertanejona"
+   ],
+   "country": "BR",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "stream.geracaoradios.com.br"
+    ],
+    "stream_path_contains": [
+     "/listen/sertanejouniversitario/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "stream.geracaoradios.com.br",
+    "shortcode": "sertanejouniversitario",
+    "url": "https://stream.geracaoradios.com.br/api/station/sertanejouniversitario/schedule"
+   },
+   "continent": "south_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 2
+   }
+  },
+  {
+   "key": "azuracast_euro_nation",
+   "names": [
+    "Euro Nation"
+   ],
+   "country": "CA",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "azuracast.myautodj.com"
+    ],
+    "stream_path_contains": [
+     "/listen/euro_nation/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "azuracast.myautodj.com",
+    "shortcode": "euro_nation",
+    "url": "https://azuracast.myautodj.com/api/station/euro_nation/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 3
+   }
+  },
+  {
+   "key": "azuracast_worksafe_sounds",
+   "names": [
+    "WorkSafe Sounds Radio"
+   ],
+   "country": "CA",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "radio.worksafesounds.com"
+    ],
+    "stream_path_contains": [
+     "/listen/wss/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "radio.worksafesounds.com",
+    "shortcode": "wss",
+    "url": "https://radio.worksafesounds.com/api/station/wss/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 2
+   }
+  },
+  {
+   "key": "azuracast_kracradio_ambient",
+   "names": [
+    "KracRadio Ambient"
+   ],
+   "country": "CA",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "stream.kracradio.com"
+    ],
+    "stream_path_contains": [
+     "/listen/ambient/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "stream.kracradio.com",
+    "shortcode": "ambient",
+    "url": "https://stream.kracradio.com/api/station/ambient/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 4
+   }
+  },
+  {
+   "key": "azuracast_kracradio_ebm",
+   "names": [
+    "KracRadio EBM Industrial"
+   ],
+   "country": "CA",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "stream.kracradio.com"
+    ],
+    "stream_path_contains": [
+     "/listen/ebm_industrial/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "stream.kracradio.com",
+    "shortcode": "ebm_industrial",
+    "url": "https://stream.kracradio.com/api/station/ebm_industrial/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 4
+   }
+  },
+  {
+   "key": "azuracast_kracradio_franco",
+   "names": [
+    "KracRadio Francophonie"
+   ],
+   "country": "CA",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "stream.kracradio.com"
+    ],
+    "stream_path_contains": [
+     "/listen/franco/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "stream.kracradio.com",
+    "shortcode": "franco",
+    "url": "https://stream.kracradio.com/api/station/franco/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 4
+   }
+  },
+  {
+   "key": "azuracast_kracradio",
+   "names": [
+    "KracRadio"
+   ],
+   "country": "CA",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "stream.kracradio.com"
+    ],
+    "stream_path_contains": [
+     "/listen/kracradio/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "stream.kracradio.com",
+    "shortcode": "kracradio",
+    "url": "https://stream.kracradio.com/api/station/kracradio/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 5
+   }
+  },
+  {
+   "key": "azuracast_rebel_radio",
+   "names": [
+    "Rebel Radio Online"
+   ],
+   "country": "EG",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "azuracast-nuremberg.myautodj.com"
+    ],
+    "stream_path_contains": [
+     "/listen/station_660_1777579648/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "azuracast-nuremberg.myautodj.com",
+    "shortcode": "station_660_1777579648",
+    "url": "https://azuracast-nuremberg.myautodj.com/api/station/station_660_1777579648/schedule"
+   },
+   "continent": "africa",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 3
+   }
+  },
+  {
+   "key": "azuracast_ethioldies",
+   "names": [
+    "EthiOldies"
+   ],
+   "country": "ET",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "www.ethioldies.com"
+    ],
+    "stream_path_contains": [
+     "/listen/ethioldies/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "www.ethioldies.com",
+    "shortcode": "ethioldies",
+    "url": "https://www.ethioldies.com/api/station/ethioldies/schedule"
+   },
+   "continent": "africa",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 1
+   }
+  },
+  {
+   "key": "azuracast_radio_lantau",
+   "names": [
+    "大嶼山廣播電台 RADIO LANTAU",
+    "Radio Lantau"
+   ],
+   "country": "HK",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "radio.dripfeed.net"
+    ],
+    "stream_path_contains": [
+     "/listen/radiolantau/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "radio.dripfeed.net",
+    "shortcode": "radiolantau",
+    "url": "https://radio.dripfeed.net/api/station/radiolantau/schedule"
+   },
+   "continent": "asia",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 5
+   }
+  },
+  {
+   "key": "azuracast_homebrew_radio",
+   "names": [
+    "Homebrew Radio"
+   ],
+   "country": "ID",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "radio.homebrew.my.id"
+    ],
+    "stream_path_contains": [
+     "/listen/homebrew-radio/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "radio.homebrew.my.id",
+    "shortcode": "homebrew-radio",
+    "url": "https://radio.homebrew.my.id/api/station/homebrew-radio/schedule"
+   },
+   "continent": "asia",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 4
+   }
+  },
+  {
+   "key": "azuracast_shripadradio",
+   "names": [
+    "ShripadRadio"
+   ],
+   "country": "IN",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "custom-azura1.asurahosting.com"
+    ],
+    "stream_path_contains": [
+     "/listen/shripadradio/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "custom-azura1.asurahosting.com",
+    "shortcode": "shripadradio",
+    "url": "https://custom-azura1.asurahosting.com/api/station/shripadradio/schedule"
+   },
+   "continent": "asia",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 4
+   }
+  },
+  {
+   "key": "azuracast_shahimsha",
+   "names": [
+    "Shahimsha Online radio"
+   ],
+   "country": "IN",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "radio.shahimsha.com"
+    ],
+    "stream_path_contains": [
+     "/listen/shahimsha/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "radio.shahimsha.com",
+    "shortcode": "shahimsha",
+    "url": "https://radio.shahimsha.com/api/station/shahimsha/schedule"
+   },
+   "continent": "asia",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 3
+   }
+  },
+  {
+   "key": "azuracast_shaiva_lahari",
+   "names": [
+    "Shaiva Lahari"
+   ],
+   "country": "IN",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "radio.shaivam.org"
+    ],
+    "stream_path_contains": [
+     "/listen/shaiva-lahari/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "radio.shaivam.org",
+    "shortcode": "shaiva-lahari",
+    "url": "https://radio.shaivam.org/api/station/shaiva-lahari/schedule"
+   },
+   "continent": "asia",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 3
+   }
+  },
+  {
+   "key": "azuracast_retroko",
+   "names": [
+    "Retro-Ko Radio"
+   ],
+   "country": "JP",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "radio.retroko.com"
+    ],
+    "stream_path_contains": [
+     "/listen/retroko/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "radio.retroko.com",
+    "shortcode": "retroko",
+    "url": "https://radio.retroko.com/api/station/retroko/schedule"
+   },
+   "continent": "asia",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 1
+   }
+  },
+  {
+   "key": "azuracast_vof_sounds_fm",
+   "names": [
+    "VOF SOUNDS FM"
+   ],
+   "country": "KE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "radio.secretoffuture.com"
+    ],
+    "stream_path_contains": [
+     "/listen/vof_sounds_fm/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "radio.secretoffuture.com",
+    "shortcode": "vof_sounds_fm",
+    "url": "https://radio.secretoffuture.com/api/station/vof_sounds_fm/schedule"
+   },
+   "continent": "africa",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 4
+   }
+  },
+  {
+   "key": "azuracast_cumbias_inmortales",
+   "names": [
+    "+Cumbias Inmortales Radio (MTY) - Online - www.cumbiasinmortales.com - Grupo Digital Retroland - Monterrey, Nuevo León",
+    "Cumbias Inmortales Radio"
+   ],
+   "country": "MX",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "panel.retrolandigital.com"
+    ],
+    "stream_path_contains": [
+     "/listen/cumbias_inmortales_radio/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "panel.retrolandigital.com",
+    "shortcode": "cumbias_inmortales_radio",
+    "url": "https://panel.retrolandigital.com/api/station/cumbias_inmortales_radio/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 2
+   }
+  },
+  {
+   "key": "azuracast_latinpop",
+   "names": [
+    "LatinPOP"
+   ],
+   "country": "PE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "music.poprockenlinea.com"
+    ],
+    "stream_path_contains": [
+     "/listen/latin/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "music.poprockenlinea.com",
+    "shortcode": "latin",
+    "url": "https://music.poprockenlinea.com/api/station/latin/schedule"
+   },
+   "continent": "south_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 3
+   }
+  },
+  {
+   "key": "azuracast_dnbradio",
+   "names": [
+    "DNBRadio - 24-7 Live Dj Mixes - All Flavors of DnB via @dnbradio",
+    "DNBRadio"
+   ],
+   "country": "US",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "azura.drmnbss.org"
+    ],
+    "stream_path_contains": [
+     "/listen/dnbradio/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "azura.drmnbss.org",
+    "shortcode": "dnbradio",
+    "url": "https://azura.drmnbss.org/api/station/dnbradio/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 3
+   }
+  },
+  {
+   "key": "azuracast_hack_the_planet",
+   "names": [
+    "Hack The Planet Radio"
+   ],
+   "country": "US",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "hacktheplanetdnb.com"
+    ],
+    "stream_path_contains": [
+     "/listen/hack_the_planet_radio/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "hacktheplanetdnb.com",
+    "shortcode": "hack_the_planet_radio",
+    "url": "https://hacktheplanetdnb.com/api/station/hack_the_planet_radio/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 1
+   }
+  },
+  {
+   "key": "azuracast_radio_chiveo",
+   "names": [
+    "Radio Chiveo"
+   ],
+   "country": "UY",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "comodin.uy"
+    ],
+    "stream_path_contains": [
+     "/listen/chiveo/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "comodin.uy",
+    "shortcode": "chiveo",
+    "url": "https://comodin.uy/api/station/chiveo/schedule"
+   },
+   "continent": "south_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 1
+   }
+  },
+  {
+   "key": "sr_p1",
+   "names": [
+    "Sveriges Radio P1",
+    "Sveriges Radio - P1",
+    "SR P1",
+    "P1 Sveriges Radio"
+   ],
+   "country": "SE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".sr.se",
+     "sverigesradio.se"
+    ],
+    "stream_path_contains": [
+     "/p1-",
+     "/direkt/132-",
+     "/srapi/132-",
+     "/lc/p1/"
+    ]
+   },
+   "provider": "sr_spi",
+   "params": {
+    "si_url": "https://spi.playsr.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "132",
+    "pi_url": "https://spi.playsr.com/radiodns/spi/3.1/132/{date}_PI.xml"
+   },
+   "continent": "europe",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 97
+   }
+  },
+  {
+   "key": "sr_p2",
+   "names": [
+    "Sveriges Radio P2",
+    "SR P2",
+    "P2 Sveriges Radio",
+    "Sveriges radio P2 flac"
+   ],
+   "country": "SE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".sr.se",
+     "sverigesradio.se"
+    ],
+    "stream_path_contains": [
+     "/p2-",
+     "/direkt/2562-",
+     "/srapi/2562-",
+     "/lc/p2/"
+    ]
+   },
+   "provider": "sr_spi",
+   "params": {
+    "si_url": "https://spi.playsr.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "2562",
+    "pi_url": "https://spi.playsr.com/radiodns/spi/3.1/2562/{date}_PI.xml"
+   },
+   "continent": "europe",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 20
+   }
+  },
+  {
+   "key": "sr_p3",
+   "names": [
+    "Sveriges Radio P3",
+    "SR P3",
+    "P3 Sveriges Radio"
+   ],
+   "country": "SE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".sr.se",
+     "sverigesradio.se"
+    ],
+    "stream_path_contains": [
+     "/p3-",
+     "/direkt/164-",
+     "/srapi/164-",
+     "/lc/p3/"
+    ]
+   },
+   "provider": "sr_spi",
+   "params": {
+    "si_url": "https://spi.playsr.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "164",
+    "pi_url": "https://spi.playsr.com/radiodns/spi/3.1/164/{date}_PI.xml"
+   },
+   "continent": "europe",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 52
+   }
+  },
+  {
+   "key": "sr_p3_din_gata",
+   "names": [
+    "P3 Din Gata",
+    "Sveriges Radio P3 Din Gata"
+   ],
+   "country": "SE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".sr.se",
+     "sverigesradio.se"
+    ],
+    "stream_path_contains": [
+     "/p3dingata-",
+     "/direkt/2576-"
+    ]
+   },
+   "provider": "sr_spi",
+   "params": {
+    "si_url": "https://spi.playsr.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "2576",
+    "pi_url": "https://spi.playsr.com/radiodns/spi/3.1/2576/{date}_PI.xml"
+   },
+   "continent": "europe",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 6
+   }
+  },
+  {
+   "key": "sr_p4_stockholm",
+   "names": [
+    "Sveriges Radio P4 Stockholm",
+    "P4 Stockholm",
+    "SR P4 Stockholm"
+   ],
+   "country": "SE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".sr.se",
+     "sverigesradio.se"
+    ],
+    "stream_path_contains": [
+     "/p4sth-",
+     "/direkt/701-"
+    ]
+   },
+   "provider": "sr_spi",
+   "params": {
+    "si_url": "https://spi.playsr.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "701",
+    "pi_url": "https://spi.playsr.com/radiodns/spi/3.1/701/{date}_PI.xml"
+   },
+   "continent": "europe",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 110
+   }
+  },
+  {
+   "key": "sr_p4_goteborg",
+   "names": [
+    "Sveriges Radio P4 Göteborg",
+    "P4 Göteborg",
+    "SR P4 Göteborg"
+   ],
+   "country": "SE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".sr.se",
+     "sverigesradio.se"
+    ],
+    "stream_path_contains": [
+     "/p4gbg-",
+     "/direkt/212-"
+    ]
+   },
+   "provider": "sr_spi",
+   "params": {
+    "si_url": "https://spi.playsr.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "212",
+    "pi_url": "https://spi.playsr.com/radiodns/spi/3.1/212/{date}_PI.xml"
+   },
+   "continent": "europe",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 110
+   }
+  },
+  {
+   "key": "sr_p4_malmohus",
+   "names": [
+    "Sveriges Radio P4 Malmöhus",
+    "Sveiges Radio - P4 Malmöhus",
+    "P4 Malmöhus"
+   ],
+   "country": "SE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".sr.se",
+     "sverigesradio.se"
+    ],
+    "stream_path_contains": [
+     "/p4malm-",
+     "/direkt/207-"
+    ]
+   },
+   "provider": "sr_spi",
+   "params": {
+    "si_url": "https://spi.playsr.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "207",
+    "pi_url": "https://spi.playsr.com/radiodns/spi/3.1/207/{date}_PI.xml"
+   },
+   "continent": "europe",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 110
+   }
+  },
+  {
+   "key": "sr_p4_kristianstad",
+   "names": [
+    "Sveriges Radio P4 Kristianstad",
+    "Sveiges Radio - P4 Kristianstad",
+    "P4 Kristianstad"
+   ],
+   "country": "SE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".sr.se",
+     "sverigesradio.se"
+    ],
+    "stream_path_contains": [
+     "/p4krist-",
+     "/direkt/211-"
+    ]
+   },
+   "provider": "sr_spi",
+   "params": {
+    "si_url": "https://spi.playsr.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "211",
+    "pi_url": "https://spi.playsr.com/radiodns/spi/3.1/211/{date}_PI.xml"
+   },
+   "continent": "europe",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 110
+   }
+  },
+  {
+   "key": "sr_p4_vasterbotten",
+   "names": [
+    "Sveriges Radio P4 Västerbotten",
+    "P4 Västerbotten"
+   ],
+   "country": "SE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".sr.se",
+     "sverigesradio.se"
+    ],
+    "stream_path_contains": [
+     "/p4vbtn-",
+     "/direkt/215-"
+    ]
+   },
+   "provider": "sr_spi",
+   "params": {
+    "si_url": "https://spi.playsr.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "215",
+    "pi_url": "https://spi.playsr.com/radiodns/spi/3.1/215/{date}_PI.xml"
+   },
+   "continent": "europe",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 110
+   }
+  },
+  {
+   "key": "sr_p4_plus",
+   "names": [
+    "P4 Plus",
+    "Sveriges Radio P4 Plus",
+    "P4 Plus Sveriges Radio"
+   ],
+   "country": "SE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".sr.se",
+     "sverigesradio.se"
+    ],
+    "stream_path_contains": [
+     "/p4plus-",
+     "/direkt/4951-"
+    ]
+   },
+   "provider": "sr_spi",
+   "params": {
+    "si_url": "https://spi.playsr.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "4951",
+    "pi_url": "https://spi.playsr.com/radiodns/spi/3.1/4951/{date}_PI.xml"
+   },
+   "continent": "europe",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "sr_p6",
+   "names": [
+    "Sveriges Radio P6",
+    "P6 Sveriges Radio",
+    "SR P6"
+   ],
+   "country": "SE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".sr.se",
+     "sverigesradio.se"
+    ],
+    "stream_path_contains": [
+     "/p6-",
+     "/direkt/166-"
+    ]
+   },
+   "provider": "sr_spi",
+   "params": {
+    "si_url": "https://spi.playsr.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "166",
+    "pi_url": "https://spi.playsr.com/radiodns/spi/3.1/166/{date}_PI.xml"
+   },
+   "continent": "europe",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 27
+   }
+  },
+  {
+   "key": "abc_rn",
+   "names": [
+    "ABC Radio National",
+    "ABC Radio National AAC+",
+    "Radio National",
+    "ABC RN"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/rnnsw.",
+     "/rnnsw/",
+     "/rnvic.",
+     "/rnvic/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "rn",
+    "service_id": "RN",
+    "timezone": "Australia/Sydney"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 33
+   }
+  },
+  {
+   "key": "abc_rn_qld",
+   "names": [
+    "ABC Radio National Queensland",
+    "Radio National Qld"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/rnqld.",
+     "/rnqld/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "rn",
+    "service_id": "RN_qld",
+    "timezone": "Australia/Brisbane"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 31
+   }
+  },
+  {
+   "key": "abc_rn_sa",
+   "names": [
+    "ABC Radio National SA",
+    "Radio National SA"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/rnsa.",
+     "/rnsa/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "rn",
+    "service_id": "RN_sa",
+    "timezone": "Australia/Adelaide"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 32
+   }
+  },
+  {
+   "key": "abc_rn_wa",
+   "names": [
+    "ABC Radio National WA",
+    "Radio National WA"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/rnwa.",
+     "/rnwa/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "rn",
+    "service_id": "RN_wa",
+    "timezone": "Australia/Perth"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 28
+   }
+  },
+  {
+   "key": "abc_rn_nt",
+   "names": [
+    "ABC Radio National NT",
+    "Radio National NT"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/rnnt.",
+     "/rnnt/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "rn",
+    "service_id": "RN_nt",
+    "timezone": "Australia/Darwin"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 30
+   }
+  },
+  {
+   "key": "abc_triplej",
+   "names": [
+    "Triple J",
+    "triple j",
+    "ABC triple j (NSW)",
+    "triple j (NSW)",
+    "ABC Triple J"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/triplejnsw.",
+     "/triplejnsw/",
+     "/triplejvic.",
+     "/triplejvic/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "triplej",
+    "service_id": "triplej",
+    "timezone": "Australia/Sydney"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "abc_triplej_qld",
+   "names": [
+    "ABC Triple J Queensland",
+    "ABC triple j (QLD)",
+    "triple j Brisbane"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/triplejqld.",
+     "/triplejqld/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "triplej",
+    "service_id": "triplej_brisbane",
+    "timezone": "Australia/Brisbane"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "abc_triplej_sa",
+   "names": [
+    "ABC triple j (SA)",
+    "triple j Adelaide"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/triplejsa.",
+     "/triplejsa/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "triplej",
+    "service_id": "triplej_adelaide",
+    "timezone": "Australia/Adelaide"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "abc_triplej_wa",
+   "names": [
+    "ABC triple j (WA)",
+    "triple j Perth"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/triplejwa.",
+     "/triplejwa/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "triplej",
+    "service_id": "triplej_perth",
+    "timezone": "Australia/Perth"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "abc_triplej_nt",
+   "names": [
+    "ABC triple j (NT)",
+    "triple j Darwin"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/triplejnt.",
+     "/triplejnt/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "triplej",
+    "service_id": "triplej_darwin",
+    "timezone": "Australia/Darwin"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "abc_doublej",
+   "names": [
+    "Double J",
+    "ABC Double J"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/doublejnsw.",
+     "/doublejnsw/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "doublej",
+    "service_id": "doublej",
+    "timezone": "Australia/Sydney"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "abc_classic",
+   "names": [
+    "ABC Classic",
+    "ABC Classic FM",
+    "ABC Classic (NSW)",
+    "ABC Classic FM 20220701"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/classicfmnsw.",
+     "/classicfmnsw/",
+     "/classicfmvic.",
+     "/classicfmvic/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "classic",
+    "service_id": "classic",
+    "timezone": "Australia/Sydney"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 11
+   }
+  },
+  {
+   "key": "abc_classic_sa",
+   "names": [
+    "ABC Classic FM (SA)",
+    "ABC Classic Adelaide"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/classicfmsa.",
+     "/classicfmsa/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "classic",
+    "service_id": "classic_adelaide",
+    "timezone": "Australia/Adelaide"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "abc_classic_qld",
+   "names": [
+    "ABC Classic Brisbane",
+    "ABC Classic FM (QLD)"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/classicfmqld.",
+     "/classicfmqld/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "classic",
+    "service_id": "classic_brisbane",
+    "timezone": "Australia/Brisbane"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "abc_classic_wa",
+   "names": [
+    "ABC Classic Perth",
+    "ABC Classic FM (WA)"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/classicfmwa.",
+     "/classicfmwa/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "classic",
+    "service_id": "classic_perth",
+    "timezone": "Australia/Perth"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "abc_jazz",
+   "names": [
+    "ABC Jazz",
+    "ABC Jazz HLS"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/abcjazz.",
+     "/abcjazz/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "jazz",
+    "service_id": "jazz",
+    "timezone": "Australia/Sydney"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "abc_country",
+   "names": [
+    "ABC Country"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/abccountry.",
+     "/abccountry/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "country",
+    "service_id": "country",
+    "timezone": "Australia/Sydney"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 14
+   }
+  },
+  {
+   "key": "abc_newsradio",
+   "names": [
+    "ABC NewsRadio",
+    "ABC News Radio"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/newsradio.",
+     "/newsradio/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "news",
+    "service_id": "news",
+    "timezone": "Australia/Sydney"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 2
+   }
+  },
+  {
+   "key": "abc_radio_australia",
+   "names": [
+    "ABC Radio Australia",
+    "Radio Australia"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [],
+    "stream_path_contains": []
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "ra",
+    "service_id": "ra",
+    "timezone": "Australia/Sydney"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 24
+   }
+  },
+  {
+   "key": "abc_sydney",
+   "names": [
+    "702 ABC Sydney",
+    "ABC Radio Sydney",
+    "ABC 702kHz AM Sydney NSW Local Radio 20220701"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/localsydney.",
+     "/localsydney/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "local_sydney",
+    "service_id": "local_sydney",
+    "timezone": "Australia/Sydney"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 11
+   }
+  },
+  {
+   "key": "abc_melbourne",
+   "names": [
+    "774 ABC Melbourne",
+    "ABC Radio Melbourne"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/localmelbourne.",
+     "/localmelbourne/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "local_melbourne",
+    "service_id": "local_melbourne",
+    "timezone": "Australia/Melbourne"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 11
+   }
+  },
+  {
+   "key": "abc_brisbane",
+   "names": [
+    "612 ABC Brisbane",
+    "ABC Radio Brisbane",
+    "ABC 612kHz AM Brisbane QLD Queensland Local Radio 20220701"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/localbrisbane.",
+     "/localbrisbane/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "local_brisbane",
+    "service_id": "local_brisbane",
+    "timezone": "Australia/Brisbane"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 11
+   }
+  },
+  {
+   "key": "abc_perth",
+   "names": [
+    "102.5 ABC Perth",
+    "ABC Radio Perth"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/localperth.",
+     "/localperth/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "local_perth",
+    "service_id": "local_perth",
+    "timezone": "Australia/Perth"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 13
+   }
+  },
+  {
+   "key": "abc_adelaide",
+   "names": [
+    "891 ABC Adelaide",
+    "ABC Radio Adelaide"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/localadelaide.",
+     "/localadelaide/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "local_adelaide",
+    "service_id": "local_adelaide",
+    "timezone": "Australia/Adelaide"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 14
+   }
+  },
+  {
+   "key": "abc_hobart",
+   "names": [
+    "936 ABC Hobart",
+    "ABC Radio Hobart"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/localhobart.",
+     "/localhobart/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "local_hobart",
+    "service_id": "local_hobart",
+    "timezone": "Australia/Hobart"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 12
+   }
+  },
+  {
+   "key": "abc_canberra",
+   "names": [
+    "666 ABC Canberra",
+    "ABC Radio Canberra"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/localcanberra.",
+     "/localcanberra/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "local_canberra",
+    "service_id": "local_canberra",
+    "timezone": "Australia/Sydney"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "abc_darwin",
+   "names": [
+    "105.7 ABC Darwin",
+    "ABC Radio Darwin"
+   ],
+   "country": "AU",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "streaming.abc-cdn.net.au",
+     "mediaserviceslive.akamaized.net",
+     "abc.streamguys1.com"
+    ],
+    "stream_path_contains": [
+     "/localdarwin.",
+     "/localdarwin/"
+    ]
+   },
+   "provider": "abc_au",
+   "params": {
+    "network": "local_darwin",
+    "service_id": "local_darwin",
+    "timezone": "Australia/Darwin"
+   },
+   "continent": "oceania",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 14
+   }
+  },
+  {
+   "key": "npr_kunc",
+   "names": [
+    "KUNC",
+    "KUNC 91.5",
+    "KUNC Community Radio for Northern Colorado"
+   ],
+   "country": "US",
+   "match": {
+    "homepage_hosts": [
+     "kunc.org"
+    ],
+    "stream_hosts": [
+     "ais-sa1.streamon.fm"
+    ],
+    "stream_path_contains": [
+     "/7891_"
+    ]
+   },
+   "provider": "npr_composer",
+   "params": {
+    "ucs": "50e742a4e1c8e204c0dcca8a",
+    "timezone": "America/Denver"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 12
+   }
+  },
+  {
+   "key": "npr_wusf",
+   "names": [
+    "WUSF",
+    "WUSF NPR",
+    "WUSF Public Radio 89.7 FM",
+    "WUSF 89.7"
+   ],
+   "country": "US",
+   "match": {
+    "homepage_hosts": [
+     "wusf.org"
+    ],
+    "stream_hosts": [
+     "streaming.wusf.fm",
+     "wusf.streamguys1.com"
+    ],
+    "stream_path_contains": []
+   },
+   "provider": "npr_composer",
+   "params": {
+    "ucs": "53a987a7e1c8a9517b2d9b38",
+    "timezone": "America/New_York"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 16
+   }
+  },
+  {
+   "key": "npr_ksut",
+   "names": [
+    "KSUT Four Corners Public Radio Ignacio, CO",
+    "KSUT Four Corners Public Radio"
+   ],
+   "country": "US",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [],
+    "stream_path_contains": []
+   },
+   "provider": "npr_composer",
+   "params": {
+    "ucs": "53a97531e1c8c5a64a07689a",
+    "timezone": "America/Denver"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "npr_wclk",
+   "names": [
+    "WCLK",
+    "WCLK 91.9",
+    "WCLK 91.9 Atlanta, GA",
+    "WCLK Jazz 91.9"
+   ],
+   "country": "US",
+   "match": {
+    "homepage_hosts": [
+     "wclk.com"
+    ],
+    "stream_hosts": [
+     ".live.streamtheworld.com"
+    ],
+    "stream_path_contains": [
+     "/wclkfm"
+    ]
+   },
+   "provider": "npr_composer",
+   "params": {
+    "ucs": "5187f021e1c8f0a1ae100622",
+    "timezone": "America/New_York"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
    }
   }
  ]

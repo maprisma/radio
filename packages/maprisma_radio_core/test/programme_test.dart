@@ -50,8 +50,15 @@ void main() {
       expect(programmeSourcesJson, file);
       final raw = jsonDecode(file) as Map;
       expect(registry.stations.length, (raw['stations'] as List).length);
-      expect(registry.providers.keys, containsAll(['dlr_spi', 'ard_spi', 'bbc_rms', 'orf_audioapi', 'azuracast']));
-      expect(registry.stations.length, 141);
+      expect(registry.providers.keys,
+          containsAll(['dlr_spi', 'ard_spi', 'bbc_rms', 'orf_audioapi', 'azuracast', 'sr_spi', 'abc_au', 'npr_composer']));
+      expect(registry.stations.length, 205);
+      expect(registry.providers.length, 10);
+      // every station carries its continent, and it agrees with the country table
+      for (final s in registry.stations) {
+        expect(s.continent, isNotEmpty, reason: s.key);
+        if (s.country.isNotEmpty) expect(s.continent, countryToContinent[s.country], reason: s.key);
+      }
     });
 
     test('normalized aliases are unique per country', () {
@@ -110,7 +117,7 @@ void main() {
       expect(registry.match(rb('Deutschlandfunk (MP3 128k)', 'https://example.org/a.mp3', cc: 'DE'))?.key, 'dlf');
       expect(registry.match(rb('Deutschlandfunk', 'https://example.org/a.mp3', cc: 'AT')), isNull);
       expect(registry.match(rb('1LIVE Dance Hits', 'https://example.org/a.mp3', cc: 'DE')), isNull);
-      expect(registry.match(rb('ISEKOI Radio Chill Zone', 'https://example.org/a.mp3', cc: 'JP'))?.key,
+      expect(registry.match(rb('ISEKOI Radio Chill Zone', 'https://example.org/a.mp3', cc: 'FR'))?.key,
           'azuracast_isekoi_chill');
     });
 
@@ -393,4 +400,122 @@ void main() {
       expect(ProgrammeCache(path, clock: () => 2).get('a', 'd'), isNull);
     });
   });
+
+  group('phase 2 providers', () {
+    int utc(int y, int m, int d, int h, [int mi = 0]) => DateTime.utc(y, m, d, h, mi).millisecondsSinceEpoch ~/ 1000;
+
+    test('Sveriges Radio: SPI 3.3 namespace, UTC-day files, unsorted', () {
+      final f = parseSpiProgrammes(fixture('spi_PI_sr_p1_20261203.xml'), registry: registry, provider: 'sr_spi');
+      expect(f.status, ProgrammeFileStatus.ok);
+      expect(f.items, hasLength(5));
+      for (var i = 1; i < f.items.length; i++) {
+        expect(f.items[i].startUtc, greaterThanOrEqualTo(f.items[i - 1].startUtc));
+      }
+      // the file is not sorted (it starts with the 23:00Z news); the result is
+      final ekot = f.items.firstWhere((it) => it.title == 'Ekot senaste nytt');
+      expect(ekot.startUtc, utc(2026, 12, 3, 23));
+      final p1 = registry.byKey['sr_p1']!;
+      final src = ProgrammeSource.registry(p1, registry.providers[p1.providerId]!);
+      expect(src.urlFor(DateTime.utc(2026, 12, 3)).toString(), 'https://spi.playsr.com/radiodns/spi/3.1/132/20261203_PI.xml');
+      expect(src.label, 'Sveriges Radio');
+      expect(src.fileZone.offsetSeconds(utc(2026, 12, 3, 0)), 0);
+    });
+
+    test('ABC: the station\'s own airings inside the local day, URL in UTC', () {
+      final rn = registry.byKey['abc_rn']!;
+      final src = ProgrammeSource.registry(rn, registry.providers[rn.providerId]!);
+      final url = src.urlFor(DateTime.utc(2026, 12, 3))!;
+      expect(url.queryParameters['service'], 'rn');
+      expect(url.queryParameters['from'], '2026-12-02T13:00:00'); // Sydney is UTC+11 in December
+      expect(url.queryParameters['to'], '2026-12-03T13:00:00');
+      expect(url.queryParameters['offset'], '0');
+      final f = parseProgrammeResponse(src, ProgrammeHttpResponse(200, fixture('abc_au_rn_20261203.json')),
+          registry: registry, url: url);
+      expect(f.status, ProgrammeFileStatus.ok);
+      expect(f.items, isNotEmpty);
+      for (final it in f.items) {
+        expect(it.startUtc, inInclusiveRange(utc(2026, 12, 2, 13), utc(2026, 12, 3, 13) - 1));
+        expect(it.id, startsWith('abc:'));
+      }
+      expect({for (final it in f.items) '${it.startUtc}|${it.title}'}.length, f.items.length);
+      final speaking = f.items.firstWhere((it) => it.title == 'Speaking Out');
+      expect(speaking.startUtc, utc(2026, 12, 2, 17));
+      expect(speaking.genres, isA<List<String>>());
+      // another state variant gets nothing from RN's own airings
+      final wa = parseAbcAu(fixture('abc_au_rn_20261203.json'),
+          registry: registry, serviceId: 'RN_nowhere', fromUtc: utc(2026, 12, 2, 13), toUtc: utc(2026, 12, 3, 13));
+      expect(wa.items, isEmpty);
+      expect(parseAbcAu('{"total":0,"offset":0,"count":0,"items":[]}',
+          registry: registry, serviceId: 'RN', fromUtc: 0, toUtc: 1).items, isEmpty);
+      expect(parseAbcAu('<!DOCTYPE html>', registry: registry, serviceId: 'RN', fromUtc: 0, toUtc: 1).status,
+          ProgrammeFileStatus.error);
+    });
+
+    test('NPR Composer: wall clock in the station zone, start_utc ignored, midnight end', () {
+      final kunc = registry.byKey['npr_kunc']!;
+      final src = ProgrammeSource.registry(kunc, registry.providers[kunc.providerId]!);
+      final url = src.urlFor(DateTime.utc(2026, 12, 3))!;
+      expect(url.toString(), 'https://api.composer.nprstations.org/v1/widget/50e742a4e1c8e204c0dcca8a/day?date=2026-12-03&format=json');
+      expect(src.label, '${kunc.displayName} via NPR Composer');
+      final f = parseProgrammeResponse(src, ProgrammeHttpResponse(200, fixture('npr_composer_kunc_20261203.json')),
+          registry: registry, url: url);
+      expect(f.status, ProgrammeFileStatus.ok);
+      expect(f.items, hasLength(4));
+      // 00:00 Mountain Standard Time = 07:00 UTC (not 05:00 from the "GMT-0500 (EST)" label)
+      expect(f.items.first.title, 'BBC World Service');
+      expect(f.items.first.startUtc, utc(2026, 12, 3, 7));
+      expect(f.items.first.endUtc, utc(2026, 12, 3, 11));
+      expect(f.items.first.id, startsWith('composer:50e742a4e1c8e204c0dcca8a:'));
+      // the last one ends at 00:00 = the next day
+      expect(f.items.last.endUtc, utc(2026, 12, 4, 7));
+      expect(f.items.first.genres, isA<List<String>>());
+    });
+
+    test('ABC pages through offset until total', () async {
+      final rn = registry.byKey['abc_rn']!;
+      final requests = <Uri>[];
+      final http = _PagedHttp(requests);
+      final svc = ProgrammeService(
+        cache: ProgrammeCache(null),
+        http: http,
+        zone: const FixedOffsetZone(11 * 3600, 'Australia/Sydney'),
+        clock: () => utc(2026, 12, 3, 1),
+      );
+      final st = RadioStation(uuid: 'rn', name: 'ABC Radio National', streamUrl: 'https://example.org/rn', countryCode: 'AU');
+      final src = ProgrammeSource.registry(rn, registry.providers[rn.providerId]!);
+      final g = await svc.load(st, from: DateTime.utc(2026, 12, 3), source: src);
+      expect(requests.map((u) => u.queryParameters['offset']).toSet(), containsAll(['0', '1']));
+      expect(g.items.map((i) => i.title), containsAll(['Page one', 'Page two']));
+    });
+  });
+}
+
+class _PagedHttp implements ProgrammeHttpClient {
+  _PagedHttp(this.requests);
+  final List<Uri> requests;
+
+  @override
+  Future<ProgrammeHttpResponse> get(Uri uri, {required Set<String> allowedHosts}) async {
+    if (!programmeUrlAllowed(uri, allowedHosts)) throw const ProgrammeFetchException('blocked');
+    requests.add(uri);
+    final from = parseIsoInstant(uri.queryParameters['from'])!;
+    final offset = int.parse(uri.queryParameters['offset']!);
+    String item(String title, int start) => jsonEncode({
+      'arid': 'x$offset',
+      'title': title,
+      'live': [
+        {
+          'start': DateTime.fromMillisecondsSinceEpoch(start * 1000, isUtc: true).toIso8601String().replaceFirst('.000Z', '+0000'),
+          'duration_seconds': 1800,
+          'outlets': [
+            {'partof_service': {'service_id': 'RN'}},
+          ],
+        },
+      ],
+    });
+    final body = offset == 0
+        ? '{"total":2,"offset":0,"count":1,"items":[${item('Page one', from + 3600)}]}'
+        : '{"total":2,"offset":1,"count":1,"items":[${item('Page two', from + 7200)}]}';
+    return ProgrammeHttpResponse(200, body);
+  }
 }

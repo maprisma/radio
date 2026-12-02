@@ -37,7 +37,7 @@ class ProgrammeProviderInfo {
     probePathRegex: probePathRegex,
   );
 
-  /// `spi`, `bbc_rms`, `orf_audioapi` or `azuracast`.
+  /// One of [programmeProviderTypes].
   final String type;
   final String label;
 
@@ -150,7 +150,7 @@ class ProgrammeRegistry {
       final p = e.value;
       if (e.key is! String || p is! Map) continue;
       final type = p['type'];
-      if (type is! String || !const {'spi', 'bbc_rms', 'orf_audioapi', 'azuracast'}.contains(type)) {
+      if (type is! String || !programmeProviderTypes.contains(type)) {
         continue;
       }
       final probe = p['probe'];
@@ -403,7 +403,8 @@ String normalizeSearchTextFolded(String text) {
 const int maxRegistryUpdateStations = 2000;
 const int maxRegistryUpdateProviders = 50;
 
-const Set<String> _providerTypes = {'spi', 'bbc_rms', 'orf_audioapi', 'azuracast'};
+/// The provider types the app has parsers for.
+const Set<String> programmeProviderTypes = {'spi', 'bbc_rms', 'orf_audioapi', 'azuracast', 'abc_au', 'npr_composer'};
 const Set<String> _providerFields = {
   'type', 'label', 'hosts', 'file_timezone', 'days_ahead', 'days_back', 'terms', 'si_url', //
   'url_template', 'host_from', 'probe',
@@ -482,7 +483,7 @@ Map<String, Object?> cleanRegistryUpdate(Object? root) {
     if (id is! String || !_idPattern.hasMatch(id) || v is! Map) continue;
     if (!v.keys.every(_providerFields.contains)) continue;
     final type = v['type'];
-    if (type is! String || !_providerTypes.contains(type)) continue;
+    if (type is! String || !programmeProviderTypes.contains(type)) continue;
     final hosts = _cleanList(v['hosts'], 20, 253, ok: isPlainPublicDnsName);
     if (hosts == null || (type != 'azuracast' && hosts.isEmpty)) continue;
     final label = _cleanString(v['label'], 100);
@@ -524,7 +525,7 @@ Map<String, Object?> cleanRegistryUpdate(Object? root) {
     if (key is! String || !_idPattern.hasMatch(key) || !keys.add(key)) continue;
     if (provider is! String || !providers.containsKey(provider) || match is! Map) continue;
     if (!match.keys.every(_matchFields.contains)) continue;
-    final names = _cleanList(s['names'], 20, 100);
+    final names = _cleanList(s['names'], 20, 256);
     if (names == null || names.isEmpty) continue;
     final country = s['country'];
     if (country is! String || !RegExp(r'^([A-Z]{2})?$').hasMatch(country)) continue;

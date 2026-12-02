@@ -521,3 +521,121 @@ ProgrammeFile parseAzuraCastSchedule(String body, {required String host, require
   }
   return ProgrammeFile(ProgrammeFileStatus.ok, finalizeProgrammes(items));
 }
+
+/// ABC Australia `programitems/search.json` (`items[]`, each with every airing in
+/// `live[]`): one programme per airing of [serviceId] that starts in [fromUtc, toUtc),
+/// deduplicated by start and title (fixtures README §7).
+ProgrammeFile parseAbcAu(
+  String body, {
+  required ProgrammeRegistry registry,
+  required String serviceId,
+  required int fromUtc,
+  required int toUtc,
+  String provider = 'abc_au',
+}) {
+  final root = _decodeJson(body);
+  if (root is _BadJson) return const ProgrammeFile(ProgrammeFileStatus.error, [], 'bad JSON');
+  if (root is! Map || root['items'] is! List) return const ProgrammeFile(ProgrammeFileStatus.none);
+  final items = <ProgrammeItem>[];
+  final seen = <String>{};
+  for (final d in (root['items'] as List).take(maxProgrammesPerFile * 2)) {
+    if (d is! Map) continue;
+    final arid = _jStr(d['arid']);
+    final program = d['program'] is Map ? d['program'] as Map : const {};
+    final title = cleanProgrammeText(_jStr(d['title']) ?? _jStr(program['title']) ?? '', maxProgrammeTitle, multiline: false);
+    if (arid == null || title.isEmpty || d['live'] is! List) continue;
+    final programTitle = cleanProgrammeText(_jStr(program['title']) ?? '', maxProgrammeTitle, multiline: false);
+    final desc = _jStr(d['short_synopsis']) ?? _jStr(d['mini_synopsis']) ?? _jStr(program['short_synopsis']);
+    final labels = <String>[
+      if (d['categories'] is List)
+        for (final c in (d['categories'] as List).take(10))
+          if (c is Map) ...[
+            ?_jStr(c['label']),
+            if (c['parent_category'] is Map) ?_jStr((c['parent_category'] as Map)['label']),
+          ],
+    ];
+    for (final live in (d['live'] as List).take(50)) {
+      if (live is! Map || live['outlets'] is! List) continue;
+      final ours = (live['outlets'] as List).any((o) =>
+          o is Map && o['partof_service'] is Map && (o['partof_service'] as Map)['service_id'] == serviceId);
+      if (!ours) continue;
+      final start = parseIsoInstant(_jStr(live['start']));
+      var end = parseIsoInstant(_jStr(live['end']));
+      if (end == null && start != null && live['duration_seconds'] is int) end = start + (live['duration_seconds'] as int);
+      if (start == null || end == null || start < fromUtc || start >= toUtc) continue;
+      if (!seen.add('$start|$title')) continue;
+      items.add(ProgrammeItem(
+        id: 'abc:${cleanProgrammeText(arid, 32, multiline: false)}@$start',
+        stationUuid: '',
+        startUtc: start,
+        endUtc: end,
+        title: title,
+        subtitle: programTitle.isNotEmpty && programTitle != title ? programTitle : null,
+        description: desc == null ? null : _nonEmpty(cleanProgrammeText(desc, maxProgrammeDescription)),
+        genres: programmeGenresFor(registry, labels: labels, title: title),
+        provider: provider,
+      ));
+    }
+  }
+  return ProgrammeFile(ProgrammeFileStatus.ok, finalizeProgrammes(items));
+}
+
+final RegExp _hhmm = RegExp(r'^(\d{2}):(\d{2})$');
+final RegExp _ymd = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
+
+/// NPR Composer widget `…/day?date=D` (`onToday[]`): `date` + `start_time`/`end_time` are
+/// the wall clock in the station's [zone]; `start_utc`/`end_utc` are ignored (their label
+/// is the server's zone). Only entries of [date] (`YYYY-MM-DD`) are kept (README §8).
+ProgrammeFile parseNprComposer(
+  String body, {
+  required ProgrammeRegistry registry,
+  required String ucs,
+  required String date,
+  required LocalZone zone,
+  String provider = 'npr_composer',
+}) {
+  final root = _decodeJson(body);
+  if (root is _BadJson) return const ProgrammeFile(ProgrammeFileStatus.error, [], 'bad JSON');
+  if (root is! Map || root['onToday'] is! List) return const ProgrammeFile(ProgrammeFileStatus.none);
+  final dm = _ymd.firstMatch(date);
+  if (dm == null) return const ProgrammeFile(ProgrammeFileStatus.none);
+  final y = int.parse(dm.group(1)!), mo = int.parse(dm.group(2)!), da = int.parse(dm.group(3)!);
+  final items = <ProgrammeItem>[];
+  for (final d in (root['onToday'] as List).take(maxProgrammesPerFile * 2)) {
+    if (d is! Map || d['date'] != date) continue;
+    final id = _jStr(d['_id']);
+    final s = _hhmm.firstMatch(_jStr(d['start_time']) ?? '');
+    final e = _hhmm.firstMatch(_jStr(d['end_time']) ?? '');
+    final program = d['program'];
+    if (id == null || s == null || e == null || program is! Map) continue;
+    final sh = int.parse(s.group(1)!), sm = int.parse(s.group(2)!);
+    final eh = int.parse(e.group(1)!), em = int.parse(e.group(2)!);
+    if (sh > 23 || sm > 59 || eh > 24 || em > 59) continue;
+    final start = localWallToEpoch(y, mo, da, sh, sm, zone);
+    // an end at or before the start is on the next day (21:00 → 00:00)
+    final nextDay = eh * 60 + em <= sh * 60 + sm;
+    final endDay = DateTime.utc(y, mo, da + (nextDay ? 1 : 0));
+    final end = localWallToEpoch(endDay.year, endDay.month, endDay.day, eh % 24, em, zone) + (eh == 24 ? 86400 : 0);
+    final title = cleanProgrammeText(_jStr(program['name']) ?? '', maxProgrammeTitle, multiline: false);
+    if (title.isEmpty) continue;
+    final hosts = [
+      if (program['hosts'] is List)
+        for (final h in (program['hosts'] as List).take(10))
+          if (h is Map) cleanProgrammeText(_jStr(h['name']) ?? '', 60, multiline: false),
+    ].where((n) => n.isNotEmpty).toList();
+    final format = _jStr(program['program_format']);
+    final desc = _jStr(program['program_desc']);
+    items.add(ProgrammeItem(
+      id: 'composer:${cleanProgrammeText(ucs, 32, multiline: false)}:${cleanProgrammeText(id, 32, multiline: false)}',
+      stationUuid: '',
+      startUtc: start,
+      endUtc: end,
+      title: title,
+      subtitle: hosts.isEmpty ? null : cleanProgrammeText(hosts.join(', '), maxProgrammeTitle, multiline: false),
+      description: desc == null ? null : _nonEmpty(cleanProgrammeText(desc, maxProgrammeDescription)),
+      genres: programmeGenresFor(registry, labels: [?format], title: title),
+      provider: provider,
+    ));
+  }
+  return ProgrammeFile(ProgrammeFileStatus.ok, finalizeProgrammes(items));
+}

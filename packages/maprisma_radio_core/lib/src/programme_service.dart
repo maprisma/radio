@@ -207,6 +207,9 @@ class ProgrammeSource {
       final b = _ardBroadcasters[host.split('.').first];
       if (b != null) return '${provider.label} ($b)';
     }
+    if (provider.type == 'npr_composer' && station != null) {
+      return '${station!.displayName} via NPR Composer';
+    }
     if (provider.type == 'azuracast') {
       final host = probeHost ?? station?.params['host'] ?? '';
       return host.isEmpty ? provider.label : '${provider.label} ($host)';
@@ -241,6 +244,25 @@ class ProgrammeSource {
         final channel = params['channel'];
         if (channel == null || !_safeParam.hasMatch(channel)) return null;
         url = provider.urlTemplate.replaceAll('{channel}', channel).replaceAll('{date}', ymd).replaceAll('{date_iso}', iso);
+      case 'abc_au':
+        final network = params['network'], serviceId = params['service_id'];
+        if (network == null || !_safeParam.hasMatch(network) || serviceId == null || !_safeParam.hasMatch(serviceId)) {
+          return null;
+        }
+        // the station's local day as UTC instants (YYYY-MM-DDTHH:MM:SS, no zone)
+        final z = fileZone;
+        String utc(int e) => DateTime.fromMillisecondsSinceEpoch(e * 1000, isUtc: true).toIso8601String().substring(0, 19);
+        final from = localDayStart(fileDay, z);
+        final to = localDayStart(DateTime.utc(fileDay.year, fileDay.month, fileDay.day + 1), z);
+        url = provider.urlTemplate
+            .replaceAll('{network}', network)
+            .replaceAll('{from_utc}', utc(from))
+            .replaceAll('{to_utc}', utc(to))
+            .replaceAll('{offset}', '0');
+      case 'npr_composer':
+        final ucs = params['ucs'];
+        if (ucs == null || !_safeParam.hasMatch(ucs)) return null;
+        url = provider.urlTemplate.replaceAll('{ucs}', ucs).replaceAll('{date_iso}', iso).replaceAll('{date}', ymd);
       case 'azuracast':
         if (station != null) {
           url = params['url'];
@@ -624,8 +646,25 @@ class ProgrammeService {
     }
     gate.active++;
     try {
-      final res = await http.get(url, allowedHosts: src.allowedHosts);
-      return parseProgrammeResponse(src, res, registry: registry, language: language);
+      var res = await http.get(url, allowedHosts: src.allowedHosts);
+      var file = parseProgrammeResponse(src, res, registry: registry, language: language, url: url);
+      if (src.provider.type == 'abc_au') {
+        // ABC pages with offset while offset + count < total (a few pages at most)
+        var offset = 0;
+        for (var page = 1; page < maxAbcPages && file.status == ProgrammeFileStatus.ok; page++) {
+          final meta = _abcPageMeta(res.body);
+          if (meta == null || meta.count <= 0) break;
+          offset += meta.count;
+          if (offset >= meta.total) break;
+          final next = Uri.parse(url.toString().replaceFirstMapped(RegExp(r'([?&]offset=)\d+'), (m) => '${m[1]}$offset'));
+          if (!programmeUrlAllowed(next, src.allowedHosts)) break;
+          res = await http.get(next, allowedHosts: src.allowedHosts);
+          final more = parseProgrammeResponse(src, res, registry: registry, language: language, url: url);
+          if (more.status != ProgrammeFileStatus.ok) break;
+          file = ProgrammeFile(ProgrammeFileStatus.ok, finalizeProgrammes([...file.items, ...more.items]));
+        }
+      }
+      return file;
     } on ProgrammeFetchException catch (e) {
       return ProgrammeFile(ProgrammeFileStatus.error, const [], e.message);
     } on Object catch (e) {
@@ -644,6 +683,7 @@ ProgrammeFile parseProgrammeResponse(
   ProgrammeHttpResponse res, {
   required ProgrammeRegistry registry,
   String language = 'en',
+  Uri? url,
 }) {
   final s = res.statusCode;
   if (s == 400 || s == 404 || s == 410 || s == 204) return const ProgrammeFile(ProgrammeFileStatus.none);
@@ -655,9 +695,35 @@ ProgrammeFile parseProgrammeResponse(
       return parseBbcRms(res.body, registry: registry, provider: src.providerId);
     case 'orf_audioapi':
       return parseOrfBroadcasts(res.body, registry: registry, provider: src.providerId);
+    case 'abc_au':
+      final q = url?.queryParameters ?? const {};
+      final from = parseIsoInstant(q['from']), to = parseIsoInstant(q['to']);
+      final sid = src.station?.params['service_id'];
+      if (from == null || to == null || sid == null) return const ProgrammeFile(ProgrammeFileStatus.none);
+      return parseAbcAu(res.body, registry: registry, serviceId: sid, fromUtc: from, toUtc: to, provider: src.providerId);
+    case 'npr_composer':
+      final date = url?.queryParameters['date'];
+      final ucs = src.station?.params['ucs'];
+      if (date == null || ucs == null) return const ProgrammeFile(ProgrammeFileStatus.none);
+      return parseNprComposer(res.body, registry: registry, ucs: ucs, date: date, zone: src.fileZone, provider: src.providerId);
     case 'azuracast':
       final host = src.allowedHosts.isEmpty ? '' : src.allowedHosts.first;
       return parseAzuraCastSchedule(res.body, host: host, registry: registry);
   }
   return const ProgrammeFile(ProgrammeFileStatus.none);
+}
+
+/// Most ABC result pages read for one day.
+const int maxAbcPages = 4;
+
+({int total, int count})? _abcPageMeta(String body) {
+  try {
+    final root = jsonDecode(body);
+    if (root is Map && root['total'] is int && root['count'] is int) {
+      return (total: root['total'] as int, count: root['count'] as int);
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
 }
