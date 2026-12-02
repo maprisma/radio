@@ -45,6 +45,7 @@ class RadioPaths {
   String get songsFile => p.join(configDir, 'songs.json');
   String get topicQueueFile => p.join(configDir, 'topic_queue.json');
   String get lastStationFile => p.join(configDir, 'last_station.json');
+  String get schedulesFile => p.join(configDir, 'schedules.json');
   String get stationsCacheFile => p.join(cacheDir, 'stations_cache.json');
   String get topicCacheFile => p.join(cacheDir, 'topic_cache.json');
   String get tilesCacheDir => p.join(cacheDir, 'tiles');
