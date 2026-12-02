@@ -662,6 +662,64 @@ void main() {
     });
   });
 
+  group('agy round 3', () {
+    List<int> id3(int padding) => [
+      0x49, 0x44, 0x33, 3, 0, 0,
+      (padding >> 21) & 0x7f, (padding >> 14) & 0x7f, (padding >> 7) & 0x7f, padding & 0x7f,
+      ...List.filled(padding, 0),
+    ];
+
+    test('attribute lists ffmpeg would read differently are refused (escaped quotes, spaces)', () {
+      String rw(String body) => rewriteHlsPlaylist('#EXTM3U\n$body', Uri.parse('http://hls.example/p.m3u8'), (u, k) => 'http://127.0.0.1:1/T/x/y',
+          relayPrefix: 'http://127.0.0.1:1/T/');
+      for (final tag in ['#EXT-X-KEY:METHOD=AES-128,', '#EXT-X-MAP:', '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="x",']) {
+        for (final payload in [
+          r'FOO="\",BAR=",URI=http://127.0.0.1:9/k,Z="',
+          'FOO=bar URI=http://127.0.0.1:9/k',
+          'FOO=bar\tURI=http://127.0.0.1:9/k',
+          'FOO="a"URI=http://127.0.0.1:9/k',
+          'FOO=a=b,URI="k"',
+          'URI="k" ,X=1',
+        ]) {
+          expect(() => rw('$tag$payload\n#EXTINF:6,\na.ts\n'), throwsA(isA<RelayRefusal>()), reason: '$tag$payload');
+        }
+      }
+      // a quoted value with a URL in a non-URI attribute is refused, too
+      expect(() => rw('#EXT-X-KEY:METHOD=AES-128,URI="k",KEYFORMAT="http://10.0.0.1/"\n'), throwsA(isA<RelayRefusal>()));
+      // a NUL or other control character anywhere refuses the playlist
+      expect(() => rw('#EXTINF:6,\x00\na.ts\n'), throwsA(isA<RelayRefusal>()));
+      // canonical output: keys upper-case, values unchanged, titles dropped
+      final out = rw('#EXT-X-KEY:method=AES-128, uri="k.bin",IV=0x01\n#EXTINF:6.5,Title http://x\na.ts\n');
+      expect(out, '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="http://127.0.0.1:1/T/x/y",IV=0x01\n#EXTINF:6.5,\nhttp://127.0.0.1:1/T/x/y\n');
+      // the last check: a register callback that leaks a foreign URL is caught
+      expect(
+        () => rewriteHlsPlaylist('#EXTM3U\n#EXTINF:6,\na.ts\n', Uri.parse('http://hls.example/p.m3u8'), (u, k) => u.toString(),
+            relayPrefix: 'http://127.0.0.1:1/T/'),
+        throwsA(isA<RelayRefusal>()),
+      );
+    });
+
+    test('any number of leading ID3v2 tags is looked behind; floods are refused', () async {
+      final net = await fakeNet();
+      final pl = utf8.encode('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nhttp://10.0.0.1/secret.ts\n#EXT-X-ENDLIST\n');
+      final five = [for (var i = 0; i < 5; i++) ...id3(0)];
+      expect(classifyBody(Uint8List.fromList([...five, ...pl]), 'audio/mpeg', '/stream'), RelayContentKind.m3u);
+      final flood = [for (var i = 0; i <= maxLeadingId3Tags; i++) ...id3(0)];
+      expect(classifyBody(Uint8List.fromList([...flood, ...fakeAudio(600)]), 'audio/mpeg', '/stream'), RelayContentKind.refused);
+      net.up.routes['radio.example /five'] = media([...five, ...pl], type: 'application/octet-stream');
+      final r = await relayFor('http://radio.example/five');
+      expect((await fetch(r.relay.playUrl)).status, HttpStatus.badGateway);
+      expect(r.refusals, hasLength(1));
+      // a flood inside HLS (a segment) is refused as well
+      net.up.routes['hls.example /p.m3u8'] = text('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nseg.ts\n', type: 'application/vnd.apple.mpegurl');
+      net.up.routes['hls.example /seg.ts'] = media([...flood, ...fakeAudio(600)], type: 'video/mp2t');
+      final h = await relayFor('http://hls.example/p.m3u8');
+      final seg = Uri.parse(const LineSplitter().convert((await fetch(h.relay.playUrl)).text).last);
+      expect((await fetch(seg)).status, HttpStatus.badGateway);
+      expect(h.refusals, [relayMsgManifest]);
+    });
+  });
+
   group('relay access', () {
     test('requests without or with a wrong token get 404, other methods 405', () async {
       final net = await fakeNet();

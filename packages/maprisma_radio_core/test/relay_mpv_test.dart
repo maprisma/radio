@@ -167,6 +167,37 @@ void main() {
     expect(refusals, isNotEmpty);
   }, skip: skip);
 
+  test('HLS attribute tricks through the relay never make mpv connect elsewhere', () async {
+    final net = await fakeNet();
+    final second = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    var hits = 0;
+    second.listen((req) {
+      hits++;
+      req.response.close();
+    });
+    addTearDown(() => second.close(force: true));
+    final dir = '${tmp.path}/hls';
+    final segs = File('$dir/index.m3u8').readAsStringSync();
+    final evil = 'http://127.0.0.1:${second.port}/k';
+    for (final line in [
+      '#EXT-X-KEY:METHOD=AES-128,FOO="\\",BAR=",URI=$evil,Z="',
+      '#EXT-X-KEY:METHOD=AES-128,FOO=bar URI=$evil',
+      '#EXT-X-MAP:FOO=bar URI=$evil',
+    ]) {
+      final body = segs.replaceFirst('#EXTM3U\n', '#EXTM3U\n$line\n');
+      net.up.routes['cdn.example /v/index.m3u8'] = text(body, type: 'application/vnd.apple.mpegurl');
+      for (final f in Directory(dir).listSync().whereType<File>().where((f) => f.path.endsWith('.ts'))) {
+        net.up.routes['cdn.example /v/${f.uri.pathSegments.last}'] = media(f.readAsBytesSync(), type: 'video/mp2t');
+      }
+      final refusals = <String>[];
+      final relay = await StreamRelay.start(Uri.parse('http://cdn.example/v/index.m3u8'), onRefused: refusals.add);
+      addTearDown(relay.close);
+      await runMpv(relay.playUrl.toString(), extra: ['--length=1'], timeout: const Duration(seconds: 20));
+      expect(hits, 0, reason: line);
+      expect(refusals, [relayMsgHlsTag], reason: line);
+    }
+  }, skip: skip);
+
   group('mpv options alone (defence in depth, no relay)', () {
     late HttpServer first;
     late HttpServer second;

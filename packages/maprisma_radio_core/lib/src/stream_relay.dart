@@ -582,11 +582,15 @@ const int relayPeekBytes = 512;
 /// playlist hidden behind a longer tag is never seen by it either.
 const int maxRelayPeekBytes = 2 * 1024 * 1024;
 
-/// End offsets of up to four leading ID3v2 tags (where a demuxer probe looks next).
+/// Leading ID3v2 tags beyond this count make a body refused (ffmpeg's probe skips them all).
+const int maxLeadingId3Tags = 64;
+
+/// End offsets of the leading ID3v2 tags (where a demuxer probe looks next), at most
+/// [maxLeadingId3Tags] + 1 of them and never past [maxRelayPeekBytes].
 List<int> id3TagEnds(Uint8List b) {
   final ends = <int>[];
   var off = 0;
-  for (var i = 0; i < 4; i++) {
+  while (ends.length <= maxLeadingId3Tags && off < maxRelayPeekBytes) {
     if (b.length < off + 10) break;
     if (b[off] != 0x49 || b[off + 1] != 0x44 || b[off + 2] != 0x33) break; // "ID3"
     if (b[off + 3] == 0xff || b[off + 4] == 0xff) break;
@@ -601,7 +605,7 @@ List<int> id3TagEnds(Uint8List b) {
 /// How many bytes [_peek] wants before classifying [head].
 int _peekNeed(Uint8List head) {
   final ends = id3TagEnds(head);
-  if (ends.isEmpty) return relayPeekBytes;
+  if (ends.isEmpty || ends.length > maxLeadingId3Tags) return relayPeekBytes;
   return min(ends.last + relayPeekBytes, maxRelayPeekBytes);
 }
 
@@ -720,8 +724,11 @@ String _baseType(String contentType) => contentType.split(';').first.trim().toLo
 
 /// Classifies a body from its first bytes ([head]), Content-Type and URL path.
 RelayContentKind classifyBody(Uint8List head, String contentType, String path) {
-  // demuxer probes skip a leading ID3v2 tag: a playlist behind one counts as a playlist
-  for (final end in id3TagEnds(head)) {
+  // demuxer probes skip leading ID3v2 tags: a playlist behind them counts as a playlist, and a
+  // flood of tags is refused outright
+  final id3Ends = id3TagEnds(head);
+  if (id3Ends.length > maxLeadingId3Tags) return RelayContentKind.refused;
+  for (final end in id3Ends) {
     if (end >= head.length) break;
     var behind = latin1.decode(Uint8List.sublistView(head, end, min(head.length, end + 64)));
     if (behind.startsWith('\u00ef\u00bb\u00bf')) behind = behind.substring(3);
@@ -852,30 +859,52 @@ const Set<String> _hlsPlainTags = {
   'EXT-X-CUE-OUT-CONT',
 };
 
-final RegExp _attrRe = RegExp(r'\s*([A-Za-z0-9-]+)=("[^"\r\n]*"|[^",\r\n]*)\s*(,|$)');
+// One attribute in the strict form the relay accepts and re-emits: KEY=value or KEY="quoted".
+// Quoted values never hold a quote, a backslash (ffmpeg's parser reads \" as an escape) or a
+// control character; plain values never hold whitespace (ffmpeg ends them there), a comma, a
+// quote, '=' or a backslash. ffmpeg therefore reads the re-emitted line exactly as parsed here.
+final RegExp _strictAttr = RegExp(r'([A-Za-z0-9-]+)=("[^"\\\x00-\x1f\x7f]*"|[^",=\\\s\x00-\x1f\x7f]+)');
 
-/// Parses an HLS attribute list (`KEY=value,KEY="quoted"`); null when it is not one.
+/// Parses an HLS attribute list strictly (see [_strictAttr]); null when it is anything else.
 List<(String, String)>? _parseAttributes(String s) {
   final out = <(String, String)>[];
   var pos = 0;
-  while (pos < s.length) {
-    final m = _attrRe.matchAsPrefix(s, pos);
-    if (m == null || m.end == pos) return null;
-    out.add((m.group(1)!, m.group(2)!));
+  while (true) {
+    final m = _strictAttr.matchAsPrefix(s, pos);
+    if (m == null) return null;
+    out.add((m.group(1)!.toUpperCase(), m.group(2)!));
     pos = m.end;
-    if (m.group(3)!.isEmpty) break;
+    if (pos == s.length) return out;
+    if (s.codeUnitAt(pos) != 0x2c) return null; // ','
+    pos++;
+    while (pos < s.length && (s.codeUnitAt(pos) == 0x20 || s.codeUnitAt(pos) == 0x09)) {
+      pos++;
+    }
+    if (pos == s.length) return out;
   }
-  if (pos < s.length) return null;
-  return out;
 }
 
 String _unquote(String v) => v.length >= 2 && v.startsWith('"') && v.endsWith('"') ? v.substring(1, v.length - 1) : v;
 
+final RegExp _badPlaylistChars = RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\\]');
+final RegExp _extinfDuration = RegExp(r'^\s*(-?[0-9]{1,9}(?:\.[0-9]{1,9})?)');
+
 /// Rewrites an HLS playlist: every URI (variant playlists, segments, keys, init sections,
-/// renditions …), relative or absolute, becomes the relay URL [register] returns for it.
-/// Throws [RelayRefusal] for unknown tags that carry a URI and for URIs that are not plain
-/// public http(s) URLs.
-String rewriteHlsPlaylist(String text, Uri base, String Function(Uri target, HlsUriKind kind) register) {
+/// renditions …), relative or absolute, becomes the relay URL [register] returns for it. Tags
+/// with attributes are re-emitted in a strict canonical form, `#EXTINF` loses its title, plain
+/// comments and unknown URI-free tags are dropped. Throws [RelayRefusal] for unknown tags that
+/// carry a URI, attribute lists outside the strict form, backslashes or control characters, and
+/// URIs that are not plain public http(s) URLs. With [relayPrefix], the result is checked once
+/// more: every `://` in it must start a URL under that prefix.
+String rewriteHlsPlaylist(
+  String text,
+  Uri base,
+  String Function(Uri target, HlsUriKind kind) register, {
+  String? relayPrefix,
+}) {
+  if (_badPlaylistChars.hasMatch(text)) {
+    throw const RelayRefusal(relayMsgHlsTag, 'backslash or control character in the playlist');
+  }
   final out = StringBuffer();
   var nextIsVariant = false;
   var uris = 0;
@@ -890,6 +919,22 @@ String rewriteHlsPlaylist(String text, Uri base, String Function(Uri target, Hls
     if (!isSafeStreamUrl(target.toString())) throw const RelayRefusal(relayMsgBlocked, 'unsafe HLS URI');
     if (++uris > maxHlsUris) throw const RelayRefusal(relayMsgManifest, 'too many HLS URIs');
     return target;
+  }
+
+  List<String> canonical(String tag, String attrs, HlsUriKind? uriKind) {
+    final parsed = _parseAttributes(attrs);
+    if (parsed == null) throw RelayRefusal(relayMsgHlsTag, 'unreadable $tag');
+    final rebuilt = <String>[];
+    for (final (k, v) in parsed) {
+      if (k == 'URI' && uriKind != null) {
+        rebuilt.add('URI="${register(resolve(_unquote(v)), uriKind)}"');
+      } else if (k.endsWith('URI') || v.contains('://')) {
+        throw RelayRefusal(relayMsgHlsTag, '$k in $tag');
+      } else {
+        rebuilt.add('$k=$v');
+      }
+    }
+    return rebuilt;
   }
 
   var first = true;
@@ -909,37 +954,25 @@ String rewriteHlsPlaylist(String text, Uri base, String Function(Uri target, Hls
       final tag = (colon < 0 ? line.substring(1) : line.substring(1, colon)).toUpperCase();
       final attrs = colon < 0 ? '' : line.substring(colon + 1);
       if (tag == 'EXT-X-STREAM-INF') {
-        if (RegExp(r'(^|,)\s*[A-Z0-9-]*URI\s*=', caseSensitive: false).hasMatch(attrs)) {
-          throw const RelayRefusal(relayMsgHlsTag, 'URI in EXT-X-STREAM-INF');
-        }
+        out.write('#$tag:${canonical(tag, attrs, null).join(',')}\n');
         nextIsVariant = true;
-        out.write('$line\n');
         continue;
       }
       final uriKind = _hlsUriTags[tag];
       if (uriKind != null) {
-        final parsed = _parseAttributes(attrs);
-        if (parsed == null) throw RelayRefusal(relayMsgHlsTag, 'unreadable $tag');
-        final rebuilt = <String>[];
-        for (final (k, v) in parsed) {
-          if (k.toUpperCase() == 'URI') {
-            final target = resolve(_unquote(v));
-            rebuilt.add('URI="${register(target, uriKind)}"');
-          } else if (k.toUpperCase().endsWith('URI')) {
-            throw RelayRefusal(relayMsgHlsTag, '$k in $tag');
-          } else {
-            rebuilt.add('$k=$v');
-          }
-        }
-        out.write('#$tag:${rebuilt.join(',')}\n');
+        out.write('#$tag:${canonical(tag, attrs, uriKind).join(',')}\n');
+        continue;
+      }
+      if (tag == 'EXTINF') {
+        out.write('#EXTINF:${_extinfDuration.firstMatch(attrs)?.group(1) ?? '0'},\n');
         continue;
       }
       if (_hlsDroppedTags.contains(tag)) continue;
       if (_hlsPlainTags.contains(tag)) {
-        if (tag != 'EXTINF' && RegExp(r'URI\s*=|://', caseSensitive: false).hasMatch(attrs)) {
+        if (RegExp(r'URI\s*=|://', caseSensitive: false).hasMatch(attrs)) {
           throw RelayRefusal(relayMsgHlsTag, 'URI in $tag');
         }
-        out.write('$line\n');
+        out.write(colon < 0 ? '#$tag\n' : '#$tag:$attrs\n');
         continue;
       }
       // unknown tag: refused when it carries anything that looks like a URI, dropped otherwise
@@ -953,7 +986,23 @@ String rewriteHlsPlaylist(String text, Uri base, String Function(Uri target, Hls
     nextIsVariant = false;
   }
   if (first) throw const RelayRefusal(relayMsgManifest, 'empty playlist');
-  return out.toString();
+  final result = out.toString();
+  if (relayPrefix != null) {
+    // the last word: nothing in the relayed playlist may point anywhere but this relay
+    var i = result.indexOf('://');
+    while (i >= 0) {
+      if (i < 4 || result.substring(i - 4, i) != 'http' || !result.startsWith(relayPrefix, i - 4)) {
+        throw const RelayRefusal(relayMsgHlsTag, 'a URL outside the relay survived the rewrite');
+      }
+      i = result.indexOf('://', i + 3);
+    }
+    for (final l in const LineSplitter().convert(result)) {
+      if (l.isNotEmpty && !l.startsWith('#') && !l.startsWith(relayPrefix)) {
+        throw const RelayRefusal(relayMsgHlsTag, 'a URI outside the relay survived the rewrite');
+      }
+    }
+  }
+  return result;
 }
 
 enum _ResKind { root, hlsPlaylist, raw }
@@ -1337,7 +1386,9 @@ class StreamRelay {
       rethrow;
     }
     var kind = classifyBody(peeked.head, up.headers['content-type'] ?? '', up.url.path);
-    if (!strict && kind == RelayContentKind.refused) kind = RelayContentKind.media;
+    if (!strict && kind == RelayContentKind.refused && id3TagEnds(peeked.head).length <= maxLeadingId3Tags) {
+      kind = RelayContentKind.media;
+    }
     if (requireHls && kind != RelayContentKind.m3u) {
       up.close();
       throw const RelayRefusal(relayMsgManifest, 'not HLS where a playlist was expected');
@@ -1360,10 +1411,15 @@ class StreamRelay {
         }
         if (kind == RelayContentKind.m3u && isHlsText(text)) {
           if (!allowHls) throw const RelayRefusal(relayMsgManifest, 'HLS where media was expected');
-          final rewritten = rewriteHlsPlaylist(text, up.url, (target, k) {
-            final r = _register(target, k == HlsUriKind.playlist ? _ResKind.hlsPlaylist : _ResKind.raw);
-            return _urlFor(r).toString();
-          });
+          final rewritten = rewriteHlsPlaylist(
+            text,
+            up.url,
+            (target, k) {
+              final r = _register(target, k == HlsUriKind.playlist ? _ResKind.hlsPlaylist : _ResKind.raw);
+              return _urlFor(r).toString();
+            },
+            relayPrefix: 'http://127.0.0.1:$port/$_token/',
+          );
           final bytes = utf8.encode(rewritten);
           res.statusCode = HttpStatus.ok;
           res.headers.set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl');
