@@ -496,10 +496,10 @@
   "{0} recent": "{0} récentes",
   "{0} songs": "{0} titres",
   "{0} stations": "{0} stations",
+  "{0} stations in your list · programme guides for {1} stations": "{0} stations dans votre liste · guides des programmes pour {1} stations",
   "{0} stations loaded · {1}": "{0} stations chargées · {1}",
   "{0} stations on globe": "{0} stations sur le globe",
   "{0} stations · {1}": "{0} stations · {1}",
-  "{0} stations · {1} with programme guide": "{0} stations · {1} avec guide des programmes",
   "{0} · Local": "{0} · Local",
   "{0}: stations {1}/{2}…": "{0} : stations {1}/{2}…"
 }

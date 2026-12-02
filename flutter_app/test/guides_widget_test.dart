@@ -173,7 +173,7 @@ void main() {
     }
     expect(rowText(tester, 'europe'), contains('Never updated'));
     final bundledEurope = model.guides.guideCount('europe');
-    expect(rowText(tester, 'europe'), contains('with programme guide'));
+    expect(rowText(tester, 'europe'), contains('stations in your list · programme guides for $bundledEurope stations'));
     expect(bundledEurope, greaterThan(100));
     expect(log, isEmpty, reason: 'nothing is downloaded before a click');
 
@@ -211,7 +211,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('guides-switch-europe')));
     await settle(tester);
     expect(model.programmes.sourceFor(dlf), isNull);
-    expect(rowText(tester, 'europe'), contains('· 0 with programme guide'));
+    expect(rowText(tester, 'europe'), contains('· programme guides for 0 stations'));
     expect(model.services.guides.readState().of('europe').enabled, isFalse);
     final again = RadioModel(makeServices());
     expect(again.programmes.sourceFor(dlf), isNull);

@@ -82,7 +82,7 @@ class GuideUpdatesSection extends StatelessWidget {
       when = tr('Never updated');
     }
     final lines = [
-      trf('{0} stations · {1} with programme guide', [g.stationCount(id), enabled ? g.guideCount(id) : 0]),
+      trf('{0} stations in your list · programme guides for {1} stations', [g.stationCount(id), enabled ? g.guideCount(id) : 0]),
       if (status.busy) status.progress else when,
     ];
     return Column(
