@@ -353,7 +353,8 @@ ProgrammeFile parseSpiProgrammes(
       final baseId = (crid != null && crid.trim().isNotEmpty) ? crid.trim() : (shortId ?? '').trim();
       if (baseId.isEmpty) continue;
       pending.add((
-        id: '${cleanProgrammeText(baseId, 200, multiline: false)}@${formatUtcIso(start)}',
+        // ids stay within the 200 characters a ProgrammeRef keeps
+        id: '${cleanProgrammeText(baseId, 170, multiline: false)}@${formatUtcIso(start)}',
         start: start,
         dur: dur,
         title: title,

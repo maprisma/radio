@@ -20,6 +20,7 @@ const Set<String> _boolSettings = {
   'drawer_open',
   'ai_token_hint',
   'muted',
+  'programme_stop_at_end',
 };
 const Set<String> _numberSettings = {'volume', 'left_width', 'right_width'};
 

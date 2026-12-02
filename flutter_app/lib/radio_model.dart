@@ -1135,6 +1135,56 @@ class RadioModel extends ChangeNotifier {
   ScheduleEntry? scheduleForProgramme(String provider, String id) =>
       services.schedules.byProgramme(provider, id, _schedules);
 
+  // ---------------------------------------------------------------- programme guides
+
+  /// Programme guides in the schedule's zone, with titles in the UI language.
+  ProgrammeService get programmes => services.programmes..language = currentLanguage;
+
+  /// "Stop when the programme ends" (Programme dialog footer; default off).
+  bool get programmeStopAtEnd {
+    try {
+      return services.settings.read()['programme_stop_at_end'] == true;
+    } on Object {
+      return false;
+    }
+  }
+
+  void setProgrammeStopAtEnd(bool value) {
+    try {
+      services.settings.set('programme_stop_at_end', value);
+    } on Object {
+      // not remembered; the dialog still uses the value
+    }
+    notifyListeners();
+  }
+
+  /// A once-start at [item]'s start (source "programme"), stopping at its end when
+  /// [stopAtEnd]; null on failure ([scheduleError] says why).
+  ScheduleEntry? scheduleProgramme(
+    RadioStation station,
+    ProgrammeItem item, {
+    required bool stopAtEnd,
+    ScheduleSource source = ScheduleSource.programme,
+  }) {
+    final minutes = ((item.durationSeconds + 59) ~/ 60).clamp(1, maxScheduleDurationMin);
+    return addSchedule(
+      draftSchedule(
+        station: station,
+        rule: ScheduleRule.once(item.startUtc, zone: scheduleZone),
+        source: source,
+        label: item.title,
+        durationMin: stopAtEnd ? minutes : 0,
+        programme: ProgrammeRef(
+          provider: item.provider,
+          id: item.id,
+          title: item.title,
+          startAt: item.startUtc,
+          endAt: item.endUtc,
+        ),
+      ),
+    );
+  }
+
   /// The dispatcher: fires due starts (from the 15 s check or `--control run-scheduled`).
   Future<ScheduleRunOutcome> runScheduled() async {
     if (_disposed) return ScheduleRunOutcome.nothing;

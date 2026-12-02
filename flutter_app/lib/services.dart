@@ -22,12 +22,15 @@ class RadioServices {
     TopicQueueStore? topicQueue,
     RadioAskRunner? askAi,
     ScheduleStore? schedules,
+    ProgrammeService? programmes,
     this.scheduleTimer,
     this.notifier = const SilentNotifier(),
     this.scheduleRetryDelay = const Duration(seconds: 5),
     this.scheduleStartTimeout = const Duration(seconds: 25),
     this.autoLoadCatalog = true,
   }) : schedules = schedules ?? ScheduleStore(paths.schedulesFile),
+       // ignore: prefer_initializing_formals (a named parameter cannot be private)
+       _programmes = programmes,
        history = history ?? HistoryStore(paths.historyFile),
        songLog = songLog ?? SongLogStore(paths.songsFile),
        topicSearch =
@@ -62,6 +65,19 @@ class RadioServices {
 
   /// Scheduled starts (`schedules.json`).
   final ScheduleStore schedules;
+
+  ProgrammeService? _programmes;
+
+  /// Programme guides (registry, providers, `programme_cache.json`), in the schedule's
+  /// zone and clock. Headless tests ([autoLoadCatalog] false) never reach the network.
+  ProgrammeService get programmes => _programmes ??= ProgrammeService(
+    cache: ProgrammeCache(paths.programmeCacheFile, clock: schedules.clock),
+    http: autoLoadCatalog
+        ? const DefaultProgrammeHttpClient()
+        : const OfflineProgrammeHttpClient(),
+    zone: schedules.zone,
+    clock: schedules.clock,
+  );
 
   /// The systemd user timer that fires starts while the app is closed; null in tests and
   /// when this is not an installed `maprisma-radio` binary (never points into a dev tree).

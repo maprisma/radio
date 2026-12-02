@@ -135,6 +135,15 @@ class DefaultProgrammeHttpClient implements ProgrammeHttpClient {
   }
 }
 
+/// A client that never connects (headless tests, offline mode).
+class OfflineProgrammeHttpClient implements ProgrammeHttpClient {
+  const OfflineProgrammeHttpClient();
+
+  @override
+  Future<ProgrammeHttpResponse> get(Uri uri, {required Set<String> allowedHosts}) async =>
+      throw const ProgrammeFetchException('offline');
+}
+
 // ---------------------------------------------------------------- sources
 
 const Map<String, String> _ardBroadcasters = {

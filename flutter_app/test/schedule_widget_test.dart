@@ -205,7 +205,7 @@ void main() {
     expect(menuTexts(tester).contains('website'), isFalse);
   });
 
-  testWidgets('Programme… placeholder offers a manual start', (tester) async {
+  testWidgets('Programme… without a guide offers a manual start', (tester) async {
     await pumpApp(tester);
     await openDrawerWithJazz(tester);
     await tester.tap(find.byKey(const ValueKey('station-menu-seed-swissjazz-ch')));

@@ -12,6 +12,7 @@ import 'favorites_panel.dart';
 import 'now_playing_bar.dart';
 import 'osm_map.dart';
 import 'radio_model.dart';
+import 'programme_dialog.dart';
 import 'schedule_editor.dart';
 import 'schedule_page.dart';
 import 'settings_page.dart';
@@ -634,19 +635,20 @@ class RadioHomeState extends State<RadioHome> {
       );
   }
 
-  /// Station menu "Programme…". Phase 1: no guide sources yet, so the dialog offers a
-  /// manual start and the station website.
+  /// Station menu "Programme…": the station's guide, or the no-guide state with
+  /// "Schedule a start…" and "Open website".
   Future<void> openProgramme(RadioStation station) async {
-    final choice = await showDialog<String>(
-      context: context,
-      builder: (_) => _ProgrammeDialog(station: station),
-    );
+    final choice = await showProgrammeDialog(context, widget.model, station);
     if (!mounted) return;
     switch (choice) {
-      case 'schedule':
+      case ProgrammeDialogAction.openSchedule:
+        openSchedulePage();
+      case ProgrammeDialogAction.scheduleStart:
         await openScheduleEditor(station: station);
-      case 'website':
+      case ProgrammeDialogAction.openWebsite:
         await _openWebsite(station);
+      case null:
+        break;
     }
   }
 
@@ -2243,63 +2245,6 @@ class _PanelResizeHandleState extends State<_PanelResizeHandle> {
           ),
         ),
       ),
-    );
-  }
-}
-
-/// Programme guide dialog. No guide sources are wired in yet, so it always shows the
-/// "no guide" state with "Schedule a start…" and "Open website".
-class _ProgrammeDialog extends StatelessWidget {
-  const _ProgrammeDialog({required this.station});
-
-  final RadioStation station;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final website = isSafeStreamUrl(station.homepage);
-    return AlertDialog(
-      title: Text(
-        station.displayName,
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-      ),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 360),
-        child: Row(
-          children: [
-            Icon(Icons.view_agenda_outlined, color: scheme.onSurfaceVariant),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                tr('No programme guide found for this station.'),
-                key: const ValueKey('programme-none'),
-                style: theme.textTheme.bodyMedium,
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        if (website)
-          TextButton.icon(
-            key: const ValueKey('programme-website'),
-            onPressed: () => Navigator.pop(context, 'website'),
-            icon: const Icon(Icons.open_in_new_rounded, size: 18),
-            label: Text(tr('Open website')),
-          ),
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(tr('Close')),
-        ),
-        FilledButton.icon(
-          key: const ValueKey('programme-schedule'),
-          onPressed: () => Navigator.pop(context, 'schedule'),
-          icon: const Icon(Icons.alarm_add_rounded, size: 18),
-          label: Text(tr('Schedule a start…')),
-        ),
-      ],
     );
   }
 }
