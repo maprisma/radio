@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.0 — 2026-12-02
+
+Scheduled starts and one station menu:
+
+- **One station menu:** Favorites, Recent and the station list/search results share one menu — Play, Programme…, Schedule start…, Show on map (greyed out without coordinates; "Show on globe" is gone), Open website, Copy stream URL, Add to favorites — and for favorites in any list Rename…, Set group… and Remove from favorites (last, with Undo). The "…" button is always visible, and a right click opens the same menu.
+- **Scheduled starts:** "Schedule start…" opens an editor (station, Once/Daily/Weekdays/Weekends/Weekly with day chips, date and time, stop after 15 min – 12 h or custom, optional label) with a live "Starts Wed, Dec 3, 07:00 — in 18 h 25 min" line, checks and a warning for another start in the same minute.
+- **Schedule page:** header clock button (badge = waiting starts), `--page schedule` and the tray's "Schedule…" open it: Today / Tomorrow / Later / Off & past, enable switches, Edit, Delete with Undo, Pause all.
+- **Starts while the app is closed:** one systemd user timer (`maprisma-radio-schedule.timer` + static `.service`, see README) runs `maprisma-radio --control run-scheduled`, which starts hidden; 10-minute grace, missed/skipped/error states, 3 stream attempts, notifications when hidden, toasts when shown, automatic stop with fade, and the app quits again when it was only started for the schedule. A 15 s check covers starts while the app runs.
+- **Bar icon:** a new clock icon while a start is waiting (idle), "Next: station · Wed 07:00" in the tooltip, and the tray menu shows the next start plus "Schedule…".
+- **Programme…:** the menu entry is in place; no programme guide sources are connected yet, so it offers "Schedule a start…" and "Open website".
+- All new texts in the 8 languages.
+
 ## 0.8.0 — 2026-12-02
 
 Playback through a local relay (marketplace review finding on Earth Radio Map: the public-address check covered only the first host, while mpv opened the URL itself and followed redirects on its own):

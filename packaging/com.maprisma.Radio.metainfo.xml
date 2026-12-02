@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.0" date="2026-12-02">
+      <description>
+        <p>Scheduled starts: start a station once, daily, on weekdays, at weekends or on chosen days, optionally stopping after a set time — also while the app is closed, through one systemd user timer. A new Schedule page lists, pauses, edits and deletes them, and the bar icon shows a clock while a start is waiting. Favorites, Recent and the station list now share one station menu (also on right click).</p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-12-02">
       <description>
         <p>Playback through a local relay: mpv only ever connects to the app itself on 127.0.0.1, and the app checks every connection, redirect, playlist entry and HLS address of a stream against the public-address rule, so no station can make the player reach devices in your home network. PLS/M3U playlists are resolved by the app, HLS works through the relay, DASH and other manifest types are refused with a clear message.</p>
