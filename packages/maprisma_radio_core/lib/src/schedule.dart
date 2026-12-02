@@ -122,6 +122,40 @@ class FixedOffsetZone extends LocalZone {
   int offsetSeconds(int epochSeconds) => offset;
 }
 
+/// A European zone with the EU summer-time rule (last Sunday of March 01:00 UTC to the last
+/// Sunday of October 01:00 UTC, +1 h). Dart has no IANA database; the programme providers'
+/// file zones (Berlin, Vienna, Amsterdam, London) all follow this rule.
+class EuRuleZone extends LocalZone {
+  const EuRuleZone(this.standardOffset, this.name);
+
+  /// Winter offset in seconds (3600 for CET, 0 for GMT).
+  final int standardOffset;
+  @override
+  final String name;
+
+  static int _lastSunday(int year, int month) {
+    final last = DateTime.utc(year, month + 1, 0);
+    return last.day - (last.weekday % 7);
+  }
+
+  @override
+  int offsetSeconds(int epochSeconds) {
+    final t = DateTime.fromMillisecondsSinceEpoch(epochSeconds * 1000, isUtc: true);
+    final start = DateTime.utc(t.year, 3, _lastSunday(t.year, 3), 1);
+    final end = DateTime.utc(t.year, 10, _lastSunday(t.year, 10), 1);
+    final summer = !t.isBefore(start) && t.isBefore(end);
+    return standardOffset + (summer ? 3600 : 0);
+  }
+}
+
+/// The known European file zones by IANA name (null for any other name).
+LocalZone? euZoneByName(String name) => switch (name) {
+  'Europe/Berlin' || 'Europe/Vienna' || 'Europe/Amsterdam' || 'Europe/Paris' ||
+  'Europe/Brussels' || 'Europe/Zurich' => EuRuleZone(3600, name),
+  'Europe/London' || 'Europe/Dublin' || 'Europe/Lisbon' => EuRuleZone(0, name),
+  _ => null,
+};
+
 final RegExp _ianaName = RegExp(r'^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$');
 
 /// Best-effort IANA name of the system zone ("Europe/Berlin"); "UTC" when unknown.
