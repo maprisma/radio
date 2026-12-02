@@ -127,6 +127,9 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
     return null;
   }
 
+  static bool _sameDays(List<int> a, List<int> b) =>
+      a.length == b.length && {...a}.containsAll(b);
+
   ScheduleEntry? _preview() {
     final st = _station;
     if (st == null || _problem != null) return null;
@@ -134,7 +137,15 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
     final base = widget.entry;
     final next = rule.nextAfter(model.scheduleNow, zone);
     if (base != null) {
+      // another station or start time: the start no longer belongs to its programme
+      final b = base.rule;
+      final moved = base.station.uuid != st.uuid ||
+          b.kind != rule.kind ||
+          (b.kind == ScheduleRepeat.once
+              ? b.startAt ~/ 60 != rule.startAt ~/ 60
+              : b.hour != rule.hour || b.minute != rule.minute || !_sameDays(b.daysOfWeek, rule.daysOfWeek));
       return base.copyWith(
+        clearProgramme: moved,
         station: st,
         rule: rule,
         label: _label.text,

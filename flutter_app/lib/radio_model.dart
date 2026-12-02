@@ -15,7 +15,9 @@ enum CatalogSource { seed, cache, live }
 /// remote search augmentation, manageable searchable favorites, last-station persistence,
 /// live runtime playback publishing (for the bar icon), and mpv playback.
 class RadioModel extends ChangeNotifier {
-  RadioModel(this.services) {
+  /// [deferTimerSync]: a cold `--control run-scheduled` start syncs the systemd timer only
+  /// after the dispatcher ran (a forced sync first would arm it for the stale due entry).
+  RadioModel(this.services, {bool deferTimerSync = false}) {
     _favorites = services.favorites..load();
     _history = services.history..load();
     _songLog = services.songLog..load();
@@ -94,7 +96,7 @@ class RadioModel extends ChangeNotifier {
       unawaited(initializeCatalog());
     }
     unawaited(refreshAiHelpers());
-    _startScheduleChecks();
+    _startScheduleChecks(syncTimer: !deferTimerSync);
   }
 
   final RadioServices services;
@@ -447,6 +449,7 @@ class RadioModel extends ChangeNotifier {
     final a = _programmeAnswer;
     if (ask == null || a is! ProgrammeChooseStationAnswer || _aiBusy) return;
     final seq = ++_aiAskSeq;
+    ask.current = () => !_disposed && seq == _aiAskSeq;
     _aiBusy = true;
     notifyListeners();
     await _runProgrammeStep(seq, () => ask.chooseStation(a, station));
@@ -458,6 +461,7 @@ class RadioModel extends ChangeNotifier {
     final a = _programmeAnswer;
     if (ask == null || a is! ProgrammeChooseScheduleAnswer || _aiBusy) return;
     final seq = ++_aiAskSeq;
+    ask.current = () => !_disposed && seq == _aiAskSeq;
     _aiBusy = true;
     notifyListeners();
     await _runProgrammeStep(seq, () => ask.chooseSchedule(a, entry));
@@ -1179,14 +1183,26 @@ class RadioModel extends ChangeNotifier {
   /// Why the last schedule change failed (translated), or null.
   String? get scheduleError => _scheduleError;
 
-  void _startScheduleChecks() {
+  void _startScheduleChecks({required bool syncTimer}) {
     _reloadSchedules(notify: false);
     _scheduleCheck = Timer.periodic(
       const Duration(seconds: 15),
       (_) => unawaited(checkSchedules()),
     );
     final timer = services.scheduleTimer;
-    if (timer != null) unawaited(timer.sync(_schedules, force: true));
+    if (timer != null && syncTimer) unawaited(timer.sync(_schedules, force: true));
+  }
+
+  /// Syncs the timer with the current schedule and waits for every queued sync (bounded):
+  /// before the app quits, and after a cold scheduled run.
+  Future<void> settleScheduleTimer({bool force = false}) async {
+    final timer = services.scheduleTimer;
+    if (timer == null) return;
+    try {
+      await timer.sync(_schedules, force: force).timeout(const Duration(seconds: 10));
+    } on Object {
+      // systemctl hanging never keeps the app alive
+    }
   }
 
   void _reloadSchedules({bool notify = true}) {
@@ -1397,6 +1413,10 @@ class RadioModel extends ChangeNotifier {
         started = true;
         break;
       }
+      // a stream still connecting or buffering is stopped before the next try (and after
+      // the last one), so no late start plays unannounced
+      final snap = services.player.snapshot;
+      if (snap.station?.uuid == st.uuid && !snap.isOnDemand) await stopPlayback();
       if (attempt < 3) await Future<void>.delayed(services.scheduleRetryDelay);
     }
     if (_disposed) return false;
@@ -1428,7 +1448,7 @@ class RadioModel extends ChangeNotifier {
     return true;
   }
 
-  /// true = playing (or the user took over), false = stream error, null never.
+  /// true = playing (or the user took over), false = stream error or no start in time.
   Future<bool> _awaitStreamStart(String uuid) async {
     bool? verdict(PlaybackSnapshot s) {
       if (s.station?.uuid != uuid || s.isOnDemand) return true; // user switched
@@ -1449,10 +1469,13 @@ class RadioModel extends ChangeNotifier {
     try {
       return await done.future.timeout(
         services.scheduleStartTimeout,
-        onTimeout: () => services.player.snapshot.status != PlaybackStatus.error,
+        // still connecting / buffering after the timeout: a failed attempt
+        onTimeout: () => verdict(services.player.snapshot) ?? false,
       );
     } finally {
-      await sub.cancel();
+      // not awaited: a broadcast cancel completes on the root zone's null future, which
+      // never runs under a test's fake clock (and there is nothing to wait for)
+      unawaited(sub.cancel());
     }
   }
 

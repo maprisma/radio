@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_radio/app.dart';
+import 'package:maprisma_radio/home.dart';
 import 'package:maprisma_radio/radio_model.dart';
 import 'package:maprisma_radio/services.dart';
 import 'package:maprisma_radio/settings_store.dart';
@@ -33,6 +34,30 @@ class _FlakyPlayer extends FakeRadioPlayer {
       return;
     }
     await super.play(station);
+  }
+}
+
+/// A player whose first [stalls] stream starts never leave "connecting".
+class _StallingPlayer extends FakeRadioPlayer {
+  _StallingPlayer(this.stalls);
+  int stalls;
+  int stops = 0;
+
+  @override
+  Future<void> play(RadioStation station) async {
+    if (stalls > 0) {
+      stalls--;
+      playedStations.add(station);
+      emitForTest(snapshot.copyWith(status: PlaybackStatus.connecting, station: station, isOnDemand: false));
+      return;
+    }
+    await super.play(station);
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+    await super.stop();
   }
 }
 
@@ -231,6 +256,37 @@ void main() {
     expect(find.text('1'), findsWidgets); // header badge
   });
 
+  testWidgets('editor: keeping the time keeps the programme, another rule clears it', (tester) async {
+    final store = services.schedules;
+    final at = now + 3600;
+    final e = store.add(
+      store.draft(
+        station: dlf,
+        rule: ScheduleRule.once(at, zone: const FixedOffsetZone(0)),
+        source: ScheduleSource.programme,
+        programme: ProgrammeRef(provider: 'dlr_spi', id: 'crid://x@1', title: 'Musikforum', startAt: at, endAt: at + 3300),
+      ),
+    );
+    await pumpApp(tester);
+    final home = tester.state<RadioHomeState>(find.byType(RadioHome));
+    unawaited(home.openScheduleEditor(entry: e));
+    await pumpUi(tester);
+    await tester.tap(find.byKey(const ValueKey('schedule-save')));
+    await pumpUi(tester);
+    expect(store.read().byId(e.id)!.programme?.title, 'Musikforum');
+
+    unawaited(home.openScheduleEditor(entry: store.read().byId(e.id)));
+    await pumpUi(tester);
+    await tester.tap(find.byKey(const ValueKey('repeat-daily')));
+    await pumpUi(tester);
+    await tester.tap(find.byKey(const ValueKey('schedule-save')));
+    await pumpUi(tester);
+    final saved = store.read().byId(e.id)!;
+    expect(saved.rule.kind, ScheduleRepeat.daily);
+    expect(saved.programme, isNull);
+    expect(modelOf(tester).scheduleForProgramme('dlr_spi', 'crid://x@1'), isNull);
+  });
+
   testWidgets('editor: weekly needs a day, stop after, label, conflict warning', (tester) async {
     addDue(dlf, at: now + 3600);
     await pumpApp(tester);
@@ -345,6 +401,30 @@ void main() {
     expect(find.text('Scheduled start failed: Radio Swiss Jazz'), findsOneWidget);
   });
 
+  testWidgets('a stream still connecting at the timeout is a failed attempt and is stopped', (tester) async {
+    final stalling = _StallingPlayer(3);
+    player = stalling;
+    services = makeServices(player);
+    await pumpApp(tester);
+    final e = addDue(jazz);
+    now += 60;
+    var done = false;
+    ScheduleRunOutcome? outcome;
+    unawaited(modelOf(tester).runScheduled().then((o) {
+      outcome = o;
+      done = true;
+    }));
+    for (var i = 0; i < 40 && !done; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+    expect(outcome, ScheduleRunOutcome.failed);
+    expect(player.playedStations, hasLength(3));
+    expect(stalling.stops, greaterThanOrEqualTo(3));
+    expect(player.snapshot.status, isNot(PlaybackStatus.connecting));
+    expect(services.schedules.read().byId(e.id)!.lastStatus, ScheduleStatus.error);
+    expect(find.text('Scheduled start: Radio Swiss Jazz'), findsNothing);
+  });
+
   testWidgets('second attempt succeeds', (tester) async {
     player = _FlakyPlayer(1);
     services = makeServices(player);
@@ -401,6 +481,60 @@ void main() {
       await tester.pump(const Duration(milliseconds: 20));
     }
     expect(windowCalls, contains('close'));
+  });
+
+  testWidgets('cold run-scheduled: no forced sync for the stale due entry; quits after the timer sync', (tester) async {
+    final log = <String>[];
+    final armed = <String>[];
+    final unitDir = p.join(tmp.path, 'systemd', 'user');
+    services = RadioServices(
+      paths: paths,
+      settings: SettingsStore(paths.settingsFile),
+      favorites: FavoritesStore(paths.favoritesFile),
+      lastStation: LastStationStore(paths.lastStationFile),
+      playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
+      client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
+      player: player,
+      readLook: () async => const {},
+      autoLoadCatalog: false,
+      notifier: notifier,
+      schedules: ScheduleStore(paths.schedulesFile, zone: const FixedOffsetZone(0), clock: () => now),
+      scheduleTimer: ScheduleTimerSync(
+        unitDir: unitDir,
+        executable: '/opt/maprisma-radio/maprisma-radio',
+        runner: (args) async {
+          await Future<void>.delayed(const Duration(milliseconds: 100)); // systemctl is slow
+          log.add('systemctl ${args.join(' ')}');
+          if (args.first == 'restart') {
+            armed.add(
+              File(p.join(unitDir, scheduleTimerName)).readAsLinesSync().firstWhere((l) => l.startsWith('OnCalendar=')),
+            );
+          }
+          return 0;
+        },
+        clock: () => now,
+      ),
+    );
+    // daily 12:30 UTC; the PC slept until 15:00 → missed, next is tomorrow 12:30
+    final store = services.schedules;
+    store.add(store.draft(station: jazz, rule: ScheduleRule.repeating(ScheduleRepeat.daily, 12, 30, zone: const FixedOffsetZone(0))));
+    now += 3 * 3600;
+    await pumpApp(tester, words: const ['--control', 'run-scheduled']);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('maprisma-radio/window'),
+      (call) async {
+        log.add('window ${call.method}');
+        return null;
+      },
+    );
+    for (var i = 0; i < 40 && !log.contains('window close'); i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(player.playedStations, isEmpty);
+    expect(armed, isNotEmpty);
+    expect(armed, everyElement('OnCalendar=2026-12-04 12:30:00 UTC'));
+    expect(log, contains('window close'));
+    expect(log.lastIndexOf('systemctl restart $scheduleTimerName'), lessThan(log.indexOf('window close')));
   });
 
   testWidgets('timer sync uses the injected runner only', (tester) async {

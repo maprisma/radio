@@ -262,8 +262,9 @@ int? parseIsoDuration(String? raw) {
   return g(1) * 86400 + g(2) * 3600 + g(3) * 60 + g(4);
 }
 
-/// Sorts by start, drops invalid items (end ≤ start, > 24 h) and duplicate ids.
-List<ProgrammeItem> finalizeProgrammes(Iterable<ProgrammeItem> items) {
+/// Sorts by start, drops invalid items (end ≤ start, > 24 h) and duplicate ids; keeps at
+/// most [maxItems].
+List<ProgrammeItem> finalizeProgrammes(Iterable<ProgrammeItem> items, {int maxItems = maxProgrammesPerFile}) {
   final seen = <String>{};
   final out = <ProgrammeItem>[];
   final sorted = items.toList()..sort((a, b) => a.startUtc.compareTo(b.startUtc));
@@ -271,7 +272,7 @@ List<ProgrammeItem> finalizeProgrammes(Iterable<ProgrammeItem> items) {
     if (it.endUtc <= it.startUtc || it.endUtc - it.startUtc > maxProgrammeSeconds) continue;
     if (!seen.add(it.id)) continue;
     out.add(it);
-    if (out.length >= maxProgrammesPerFile) break;
+    if (out.length >= maxItems) break;
   }
   return out;
 }

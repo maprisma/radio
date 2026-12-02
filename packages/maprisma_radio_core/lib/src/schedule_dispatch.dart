@@ -100,7 +100,8 @@ bool scheduleStillWorthFiring(ScheduleEntry entry, int now) {
     }
     final verdict = verdicts[e.id];
     final repeats = e.rule.kind.repeats;
-    final advanced = repeats ? e.rule.nextAfter(now, zone) : 0;
+    // from the due time when it lies ahead (fired inside the 30 s lookahead), else from now
+    final advanced = repeats ? e.rule.nextAfter(now >= e.nextFireEpoch ? now : e.nextFireEpoch, zone) : 0;
     var updated = e.copyWith(
       enabled: repeats && advanced > 0 ? true : false,
       nextFireEpoch: advanced,

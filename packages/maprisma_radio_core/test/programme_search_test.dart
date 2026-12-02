@@ -86,6 +86,48 @@ void main() {
     expect(res.incomplete, isTrue);
   });
 
+  test('7-day search keeps the last days of a station with 80 programmes a day', () async {
+    // 18-minute programmes all day, D−1 .. D+6 (8 files, 640 items)
+    String day(int y, int m, int d) {
+      final b = StringBuffer('<?xml version="1.0" encoding="UTF-8"?><epg xmlns="http://www.worlddab.org/schemas/spi/31"><schedule>');
+      final start = DateTime.utc(y, m, d).subtract(const Duration(hours: 1));
+      for (var i = 0; i < 80; i++) {
+        final t = start.add(Duration(minutes: 18 * i));
+        final iso = '${t.toIso8601String().substring(0, 19)}Z';
+        b.write('<programme id="crid://x/$y$m$d-$i" shortId="$i"><mediumName><![CDATA[Jazz $d.$m. $i]]></mediumName>'
+            '<location><time time="$iso" duration="PT18M"/></location></programme>');
+      }
+      b.write('</schedule></epg>');
+      return b.toString();
+    }
+
+    final routes = <String, String>{};
+    for (var i = -1; i <= 6; i++) {
+      final d = DateTime.utc(2026, 12, 2 + i);
+      final key = '${d.year}${d.month.toString().padLeft(2, '0')}${d.day.toString().padLeft(2, '0')}';
+      routes['$dlf${key}_PI.xml'] = day(d.year, d.month, d.day);
+    }
+    final http = RouteHttp(routes);
+    final st = buildSeedStations().firstWhere((s) => s.uuid == 'seed-dlf-de');
+    final g = await service(http).load(st, from: DateTime.utc(2026, 12, 2), to: DateTime.utc(2026, 12, 8));
+    // Deutschlandradio publishes 5 days ahead: D−1 .. D+5 = 7 files, 560 programmes
+    expect(http.requests, hasLength(7));
+    expect(g.items.length, greaterThan(maxProgrammesPerFile));
+    expect(localDayOf(g.items.last.startUtc, berlin), DateTime.utc(2026, 12, 7));
+    expect(g.items.first.endUtc, greaterThan(localDayStart(DateTime.utc(2026, 12, 2), berlin)));
+  });
+
+  test('a station named twice is searched once', () {
+    final r = req('Was läuft heute Abend im Deutschlandfunk oder im DLF?');
+    final twice = ResolvedProgrammeRequest(intent: r.intent, stationMatches: [
+      for (final k in known)
+        if (k.key == 'dlf') [k],
+      for (final k in known)
+        if (k.key == 'dlf') [k],
+    ]);
+    expect(programmeSearchScope(twice, known, userCountry: 'DE').map((k) => k.key), ['dlf']);
+  });
+
   test('night window crosses midnight once', () {
     final r = req('Was läuft heute Nacht im Deutschlandfunk?');
     final iv = programmeSearchIntervals(r, dayFrom: r.dayFrom!, dayTo: r.dayTo!, zone: berlin);

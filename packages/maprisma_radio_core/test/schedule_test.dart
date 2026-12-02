@@ -273,6 +273,9 @@ void main() {
       expect(store.conflictsWith(b).single.id, a.id);
       expect(store.byProgramme('spi', 'x1')!.id, a.id);
       expect(store.byProgramme('spi', 'x2'), isNull);
+      // a switched-off start no longer counts as "scheduled" for its programme
+      store.setEnabled(a.id, false);
+      expect(store.byProgramme('spi', 'x1'), isNull);
     });
   });
 
@@ -341,6 +344,16 @@ void main() {
       final (n2, d2) = planScheduleDispatch(again, t0 + 5, berlin);
       expect(d2.isEmpty, isTrue);
       expect(n2.entries.single.nextFireEpoch, t0 + 86400);
+    });
+
+    test('a repeat fired inside the 30 s lookahead advances to the next day', () {
+      final daily = ScheduleRule.repeating(ScheduleRepeat.daily, 7, 0, zone: berlin);
+      final book = ScheduleBook(entries: [entry('sched-00000000000a', t0, rule: daily)]);
+      final (next, d) = planScheduleDispatch(book, t0 - 15, berlin);
+      expect(d.fire, isNotNull);
+      expect(next.entries.single.nextFireEpoch, t0 + 86400);
+      // and the next run, after the start time, has nothing to do
+      expect(planScheduleDispatch(next, t0 + 100, berlin).$2.isEmpty, isTrue);
     });
 
     test('runs against the store under the lock', () {

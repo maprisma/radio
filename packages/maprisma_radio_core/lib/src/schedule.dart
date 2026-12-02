@@ -875,7 +875,7 @@ class ScheduleStore {
   ScheduleEntry? byProgramme(String provider, String id, [ScheduleBook? book]) {
     for (final e in (book ?? read()).entries) {
       final p = e.programme;
-      if (p != null && p.provider == provider && p.id == id) return e;
+      if (e.enabled && p != null && p.provider == provider && p.id == id) return e;
     }
     return null;
   }

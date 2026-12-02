@@ -48,7 +48,10 @@ class RadioApp extends StatefulWidget {
 class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   late Map<String, dynamic> settings = widget.services.settings.read();
   late Map<String, dynamic> look = widget.look;
-  late final RadioModel model = RadioModel(widget.services);
+  late final RadioModel model = RadioModel(
+    widget.services,
+    deferTimerSync: _extractControlArg(widget.words)?.trim().toLowerCase() == 'run-scheduled',
+  );
   final _navigator = GlobalKey<NavigatorState>();
   final _messenger = GlobalKey<ScaffoldMessengerState>();
   final home = GlobalKey<RadioHomeState>();
@@ -131,6 +134,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
           return;
         }
         await model.cancelAndCleanupAskAi();
+        await model.settleScheduleTimer();
         await AppWindow.busy(false);
         widget.services.playbackPublisher.clear();
         await model.player.dispose();
@@ -172,6 +176,9 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   /// plays (nothing due, missed, or the stream failed) and the window was never shown.
   Future<void> _runColdSchedule() async {
     final outcome = await model.runScheduled();
+    // the timer sync skipped at start-up, now with the advanced entries; awaited, so the
+    // next start is armed (or the units removed) before the app quits
+    await model.settleScheduleTimer(force: true);
     if (outcome != ScheduleRunOutcome.fired && !_everShown && mounted) {
       await _quitCleanly();
     }
@@ -197,6 +204,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     await _windowSize.flush();
     await model.cancelAndCleanupAskAi();
     await model.stopPlayback();
+    await model.settleScheduleTimer();
     await AppWindow.busy(false);
     widget.services.playbackPublisher.clear();
     await model.player.dispose();

@@ -232,10 +232,14 @@ void main() {
     await ask(tester, "What's on Radio 3 tomorrow?");
     expect(model.programmeAnswer, isA<ProgrammeChooseStationAnswer>());
     expect(find.byKey(const ValueKey('programme-pick-station-1')), findsOneWidget);
+    final before = http.requests.length;
     await tester.tap(find.byKey(const ValueKey('programme-pick-station-0')));
     await settle(tester);
     expect(ai.rawCalls, hasLength(1));
     expect(model.programmeAnswer, isA<ProgrammeSearchAnswer>());
+    // the picked station's guide is really loaded (the follow-up is not treated as cancelled)
+    expect(http.requests.length, greaterThan(before));
+    expect((model.programmeAnswer! as ProgrammeSearchAnswer).result.stationCount, 1);
   });
 
   testWidgets('unknown station: message and Schedule a start…', (tester) async {
@@ -285,14 +289,36 @@ void main() {
       'schedule_ref': '07:00',
     });
     await ask(tester, 'Move the 7:00 Deutschlandfunk start to 8:30');
-    expect(model.programmeAnswer, isA<ProgrammeChooseScheduleAnswer>());
-    await tester.tap(find.byKey(const ValueKey('programme-pick-schedule-0')));
-    await settle(tester);
+    // the reference "07:00" picks the 07:00 start among the two Deutschlandfunk starts
     expect(model.programmeAnswer, isA<ProgrammeModifiedAnswer>());
     expect(model.scheduleEntries.map((e) => '${e.rule.hour}:${e.rule.minute}').toSet(), {'8:30', '9:0'});
     await tester.tap(find.byKey(const ValueKey('programme-answer-undo')));
     await pumpUi(tester);
     expect(model.scheduleEntries.map((e) => '${e.rule.hour}:${e.rule.minute}').toSet(), {'7:0', '9:0'});
+  });
+
+  testWidgets('an unmatched schedule_ref deletes nothing; a bare delete asks first', (tester) async {
+    final model = await pumpAskAi(tester);
+    model.addSchedule(
+      model.draftSchedule(station: dlf, rule: ScheduleRule.repeating(ScheduleRepeat.daily, 7, 0, zone: berlin)),
+    );
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async => intentJson({
+      'intent': 'delete_schedule',
+      'schedule_ref': 'Jazz',
+    });
+    await ask(tester, 'Delete my Jazz start');
+    expect(model.programmeAnswer, isA<ProgrammeNoScheduleAnswer>());
+    expect(model.scheduleEntries, hasLength(1));
+
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async => intentJson({'intent': 'modify_schedule', 'schedule_ref': 'Jazz', 'time_from': '08:00'});
+    await ask(tester, 'Move my Jazz start to 8');
+    expect(model.programmeAnswer, isA<ProgrammeNoScheduleAnswer>());
+    expect(model.scheduleEntries.single.rule.hour, 7);
+
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async => intentJson({'intent': 'delete_schedule'});
+    await ask(tester, 'Delete a start');
+    expect(model.programmeAnswer, isA<ProgrammeChooseScheduleAnswer>());
+    expect(model.scheduleEntries, hasLength(1));
   });
 
   testWidgets('past time: message, the editor opens prefilled', (tester) async {

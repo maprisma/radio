@@ -178,8 +178,9 @@ class ProgrammeAsk {
   final String prompt;
   final String language;
 
-  /// False once the request was cancelled or replaced.
-  final bool Function() current;
+  /// False once the request was cancelled or replaced; renewed for every follow-up step
+  /// (pick chips) by the model.
+  bool Function() current;
   final ProgrammeRegistry registry;
   late final List<KnownStation> known;
   late final ProgrammeStationIndex index;
@@ -242,6 +243,10 @@ class ProgrammeAsk {
         return ProgrammeListAnswer(entries: _listFor(r), ruleParser: ruleParser);
       case ProgrammeIntentKind.deleteSchedule:
         final matches = _schedulesFor(r, useTime: true);
+        if (!_hasSelector(r, useTime: true) && matches.isNotEmpty) {
+          // nothing said about which start: never delete at once, let the user pick
+          return ProgrammeChooseScheduleAnswer(candidates: matches, request: r, ruleParser: ruleParser);
+        }
         if (matches.isEmpty) return ProgrammeNoScheduleAnswer(ruleParser: ruleParser);
         if (matches.length > 1) {
           return ProgrammeChooseScheduleAnswer(candidates: matches, request: r, ruleParser: ruleParser);
@@ -249,6 +254,9 @@ class ProgrammeAsk {
         return deleteEntries(matches, ruleParser: ruleParser);
       case ProgrammeIntentKind.modifySchedule:
         final matches = _schedulesFor(r, useTime: false);
+        if (!_hasSelector(r, useTime: false) && matches.isNotEmpty) {
+          return ProgrammeChooseScheduleAnswer(candidates: matches, request: r, ruleParser: ruleParser);
+        }
         if (matches.isEmpty) return ProgrammeNoScheduleAnswer(ruleParser: ruleParser);
         if (matches.length > 1) {
           return ProgrammeChooseScheduleAnswer(candidates: matches, request: r, ruleParser: ruleParser);
@@ -395,6 +403,13 @@ class ProgrammeAsk {
 
   static bool _inDays(DateTime d, DateTime from, DateTime to) => !d.isBefore(from) && !d.isAfter(to);
 
+  /// Whether the request names a station, or (for delete) a day or time.
+  static bool _hasSelector(ResolvedProgrammeRequest r, {required bool useTime}) =>
+      r.stationMatches.isNotEmpty ||
+      r.stationNames.isNotEmpty ||
+      (r.scheduleRef?.trim().isNotEmpty ?? false) ||
+      (useTime && (r.dayFrom != null || r.timeFrom != null));
+
   List<ScheduleEntry> _schedulesFor(ResolvedProgrammeRequest r, {required bool useTime}) {
     var list = matchSchedulesForRequest(model.scheduleEntries, r, registry: registry, zone: zone, useTime: useTime);
     final ref = r.scheduleRef;
@@ -402,11 +417,27 @@ class ProgrammeAsk {
       final f = normalizeSearchTextFolded(ref);
       final narrowed = [
         for (final e in list)
-          if (normalizeSearchTextFolded('${e.label} ${e.station.displayName} ${e.programme?.title ?? ''}').contains(f)) e,
+          if (normalizeSearchTextFolded(
+            '${e.label} ${e.station.displayName} ${e.programme?.title ?? ''} ${_localTime(e)}',
+          ).contains(f))
+            e,
       ];
-      if (narrowed.isNotEmpty) list = narrowed;
+      // a reference that matches nothing only falls back to what a station / day / time
+      // already picked; on its own it never selects every start
+      final otherSelector = r.stationMatches.isNotEmpty ||
+          r.stationNames.isNotEmpty ||
+          (useTime && (r.dayFrom != null || r.timeFrom != null));
+      if (narrowed.isNotEmpty || !otherSelector) list = narrowed;
     }
     return list;
+  }
+
+  /// "07:00" of an entry (its next start, else its rule time).
+  String _localTime(ScheduleEntry e) {
+    if (e.nextFireEpoch > 0) return formatLocalHm(e.nextFireEpoch, zone);
+    final h = e.rule.hour.toString().padLeft(2, '0');
+    final m = e.rule.minute.toString().padLeft(2, '0');
+    return '$h:$m';
   }
 
   /// Deletes [entries] at once (Undo restores them).

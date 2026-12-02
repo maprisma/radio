@@ -414,7 +414,10 @@ String buildProgrammeRankPrompt({
     ..writeln('<request>${_promptSafe(userPrompt, 500)}</request>')
     ..writeln('<epg_data>');
   for (final c in candidates.take(40)) {
-    b.writeln('${c.id}|${_promptSafe(c.line, 300)}');
+    // ids are the caller's handles: only identifier characters may reach the prompt
+    final id = c.id.replaceAll(RegExp(r'[^A-Za-z0-9_.:@-]'), '');
+    if (id.isEmpty) continue;
+    b.writeln('${id.length > 64 ? id.substring(0, 64) : id}|${_promptSafe(c.line, 300)}');
   }
   b.writeln('</epg_data>');
   return b.toString();

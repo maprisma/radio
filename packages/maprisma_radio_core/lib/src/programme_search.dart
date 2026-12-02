@@ -57,7 +57,12 @@ List<KnownStation> programmeSearchScope(
   List<KnownStation> known, {
   required String userCountry,
 }) {
-  final named = [for (final m in request.stationMatches) ...m];
+  final seen = <String>{};
+  final named = [
+    for (final m in request.stationMatches)
+      for (final k in m)
+        if (seen.add(k.key)) k,
+  ];
   if (named.isNotEmpty) return named;
   final countries = <String>{
     if (userCountry.isNotEmpty) userCountry.toUpperCase(),

@@ -561,9 +561,14 @@ class ProgrammeService {
     ]);
     cache.flush();
 
+    // the asked range first, then the cap (one file's worth per day): a cap over all days
+    // from D−1 on would drop the last days of busy stations
     final items = [
-      for (final it in finalizeProgrammes(all))
-        if (it.endUtc > startEpoch && it.startUtc < endEpoch) it.withStation(st.uuid),
+      for (final it in finalizeProgrammes(
+        all.where((it) => it.endUtc > startEpoch && it.startUtc < endEpoch),
+        maxItems: files.length * maxProgrammesPerFile,
+      ))
+        it.withStation(st.uuid),
     ];
     if (items.isEmpty && errors > 0 && errors + skipped >= files.length) {
       return ProgrammeGuide(state: ProgrammeGuideState.error, source: src, error: lastError ?? 'error');
