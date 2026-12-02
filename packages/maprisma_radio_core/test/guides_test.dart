@@ -388,12 +388,13 @@ void main() {
       );
       expect(asked.length, continentCountries('europe').length);
       expect(asked.length, lessThanOrEqualTo(maxRefreshCountries));
-      expect(asked.every((a) => a.$2 >= 10 && a.$2 <= 200), isTrue);
+      expect(asked.every((a) => a.$2 == stationsPerCountry), isTrue);
       expect(progress.last, (asked.length, asked.length));
       expect(r.failed, 1);
       expect(r.stations, 2);
       final (cached, _) = client.loadCache();
       expect(cached.map((s) => s.uuid).toSet(), {'new-de', 'at-1', 'us-1', 'jp-1'});
+      expect(stationsPerCountry, greaterThanOrEqualTo(200)); // large countries are not starved
       expect((jsonDecode(File(client.cacheFilePath).readAsStringSync()) as Map)['fetchedAtMs'], stamp);
     });
 
@@ -419,6 +420,207 @@ void main() {
       );
       expect(calls, 3);
       expect(client.loadCache().$1.single.uuid, 'old-de');
+    });
+    test('agy r2 #3: a failed country keeps its cached stations', () async {
+      client.saveCache([st('old-de', 'DE', 5), st('old-fr', 'FR', 4), st('us-1', 'US', 9)]);
+      await refreshContinentStations(
+        continent: 'europe',
+        client: client,
+        fetchCountry: (cc, limit) async {
+          if (cc == 'FR') throw const SocketException('timeout');
+          return cc == 'DE' ? [st('new-de', 'DE', 50)] : const [];
+        },
+      );
+      expect(client.loadCache().$1.map((s) => s.uuid).toSet(), {'new-de', 'old-fr', 'us-1'});
+    });
+
+    test('Russia: asked for Asia too, split at 60°E', () async {
+      expect(continentCountries('asia'), contains('RU'));
+      expect(continentCountries('europe'), contains('RU'));
+      RadioStation ru(String id, double lon) => RadioStation(
+        uuid: id, name: id, streamUrl: 'https://s.example.org/$id', countryCode: 'RU', lat: 55, lon: lon);
+      client.saveCache([ru('ru-west-old', 37), ru('ru-east-old', 82)]);
+      await refreshContinentStations(
+        continent: 'asia',
+        client: client,
+        fetchCountry: (cc, l) async => cc == 'RU' ? [ru('ru-east-new', 104), ru('ru-west-new', 30)] : const [],
+      );
+      // Asia replaced its Russian stations east of 60°E only; Europe's are untouched
+      expect(client.loadCache().$1.map((s) => s.uuid).toSet(), {'ru-east-new', 'ru-west-old'});
+    });
+
+    test('a full cache: the updated continent gets its stations, the largest others give way', () async {
+      client.saveCache([
+        for (var i = 0; i < 5000; i++) st('de-$i', 'DE', 5000 - i),
+        for (var i = 0; i < 1000; i++) st('us-$i', 'US', 1000 - i),
+      ]);
+      final r = await refreshContinentStations(
+        continent: 'oceania',
+        client: client,
+        fetchCountry: (cc, l) async => cc == 'AU' ? [for (var i = 0; i < 200; i++) st('au-$i', 'AU', 1)] : const [],
+      );
+      expect(r.stations, 200);
+      final cached = client.loadCache().$1;
+      expect(cached.length, maxCachedStations);
+      expect(cached.where((s) => s.countryCode == 'AU').length, 200);
+      expect(cached.where((s) => s.countryCode == 'US').length, 1000); // the small one stays
+      expect(cached.where((s) => s.countryCode == 'DE').length, 4800);
+      expect(cached.any((s) => s.uuid == 'de-0'), isTrue); // the least voted went
+      expect(cached.any((s) => s.uuid == 'de-4999'), isFalse);
+    });
+  });
+
+  group('agy round 2', () {
+    test('#1 an installed list cannot change bundled or other continents\' providers', () {
+      final bundled = ProgrammeRegistry.builtIn;
+      final asia = ProgrammeRegistry.parseUpdate(jsonEncode({
+        'continent': 'asia',
+        'providers': {
+          'bbc_rms': {
+            'type': 'bbc_rms', 'hosts': ['other.example.net'], 'file_timezone': 'UTC', //
+            'url_template': 'https://other.example.net/{service}/{date_iso}',
+          },
+          'azuracast': {
+            'type': 'azuracast', 'hosts': [], 'file_timezone': 'station',
+            'url_template': 'https://{host}/api/x/{shortcode}',
+          },
+        },
+        'stations': [
+          {
+            'key': 'jp_test', 'names': ['JP Test'], 'country': 'JP', 'provider': 'bbc_rms', //
+            'match': {'homepage_hosts': [], 'stream_hosts': ['jp.example.org'], 'stream_path_contains': []},
+            'params': {'service': 'jp_test'},
+          },
+        ],
+      }));
+      final europe = parseContinentGuide(continentFile('europe', {'DE'}), 'europe');
+      final state = GuideState(continents: {
+        'asia': GuideContinentState(sha256: 'a' * 64),
+        'europe': GuideContinentState(sha256: 'b' * 64),
+      });
+      final eff = effectiveProgrammeRegistry(bundled, {'asia': asia, 'europe': europe}, state);
+      for (final id in bundled.providers.keys) {
+        expect(identical(eff.providers[id], bundled.providers[id]), isTrue, reason: id);
+      }
+      expect(eff.providers['azuracast']!.urlTemplate, bundled.providers['azuracast']!.urlTemplate);
+      expect(eff.providers.keys.where((k) => k.startsWith('asia:')), ['asia:bbc_rms']); // only what its stations use
+      expect(eff.byKey['jp_test']!.providerId, 'asia:bbc_rms');
+      final wdr = eff.byKey['wdr_5']!;
+      expect(wdr.providerId, 'europe:ard_spi');
+      final src = ProgrammeSource.registry(wdr, eff.providers[wdr.providerId]!);
+      expect(src.label, 'ARD (WDR)');
+    });
+
+    test('#2 any IANA file_timezone is kept and resolved from the tz database', () {
+      final doc = continentFile('north_america', const {}, edit: (d) {
+        d['providers'] = {
+          'us_test': {
+            'type': 'bbc_rms', 'hosts': ['epg.example.org'], 'file_timezone': 'America/Denver', //
+            'url_template': 'https://epg.example.org/{service}/{date_iso}',
+          },
+        };
+        d['stations'] = [
+          {
+            'key': 'us_test', 'names': ['US Test'], 'country': 'US', 'provider': 'us_test', //
+            'match': {'homepage_hosts': [], 'stream_hosts': ['us.example.org'], 'stream_path_contains': []},
+            'params': {'service': 'kxyz'},
+          },
+        ];
+      });
+      final reg = parseContinentGuide(doc, 'north_america');
+      final prov = reg.providers['us_test']!;
+      expect(prov.fileTimezone, 'America/Denver');
+      final dec = DateTime.utc(2026, 12, 3, 12).millisecondsSinceEpoch ~/ 1000;
+      final jul = DateTime.utc(2026, 7, 3, 12).millisecondsSinceEpoch ~/ 1000;
+      expect(prov.fileZone.offsetSeconds(dec), -7 * 3600);
+      expect(prov.fileZone.offsetSeconds(jul), -6 * 3600);
+      expect(reg.byKey['us_test'], isNotNull);
+      // a malformed zone name still drops the provider
+      expect(parseContinentGuide(doc.replaceFirst('America/Denver', '../../etc/passwd'), 'north_america').providers, isEmpty);
+    });
+
+    test('#4 IPv4 spellings, upper-case schemes and foreign AzuraCast hosts are refused', () {
+      expect(isPlainPublicDnsName('127.0.0.0x1'), isFalse);
+      expect(isPlainPublicDnsName('0x7f.0.0.1'), isFalse);
+      expect(isPlainPublicDnsName('nas.home.arpa'), isFalse);
+      expect(isPlainPublicDnsName('radio.localhost'), isFalse);
+      expect(isPlainPublicDnsName('xn--rdio-bra.example.org'), isTrue);
+      String az(Map<String, Object?> station) => continentFile('europe', {'DE'}, edit: (doc) {
+        (doc['providers'] as Map)['azuracast'] = (jsonDecode(programmeSourcesJson)['providers'] as Map)['azuracast'];
+        (doc['stations'] as List).add({
+          'key': 'az_test', 'names': ['Az Test'], 'country': 'DE', 'provider': 'azuracast', //
+          'match': {'homepage_hosts': [], 'stream_hosts': ['radio.example.org'], 'stream_path_contains': []},
+          ...station,
+        });
+      });
+      expect(parseContinentGuide(az({'params': {'host': 'radio.example.org', 'shortcode': 'a'}}), 'europe').byKey['az_test'], isNotNull);
+      expect(parseContinentGuide(az({'params': {'host': 'other.example.org', 'shortcode': 'a'}}), 'europe').byKey['az_test'], isNull);
+      expect(
+        parseContinentGuide(az({'params': {'host': 'radio.example.org', 'url': 'HTTPS://other.example.org/api/station/a/schedule'}}), 'europe').byKey['az_test'],
+        isNull,
+      );
+    });
+
+    test('ERM #1 placeholders in the authority of a template or URL are refused', () {
+      int providers(String template) => parseContinentGuide(continentFile('europe', {'GB'}, edit: (doc) {
+        final bbc = Map<String, dynamic>.from((doc['providers'] as Map)['bbc_rms'] as Map);
+        bbc['hosts'] = ['rms.api.bbc.co.uk', 'rms.api.bbc.co.ukx'];
+        bbc['url_template'] = template;
+        (doc['providers'] as Map)['bbc_rms'] = bbc;
+      }), 'europe').providers.length;
+      final ok = providers('https://rms.api.bbc.co.uk/v2/broadcasts/schedules/{service}/{date_iso}');
+      expect(providers('https://rms.api.bbc.co.uk{p}/v2/{service}/{date_iso}'), ok - 1);
+      expect(providers('https://{service}.api.bbc.co.uk/v2/{date_iso}'), ok - 1);
+      expect(providers('https://rms.api.bbc.co.uk/v2/{a-b}/{date_iso}'), ok - 1);
+      expect(providers('https://rms.api.bbc.co.uk:8443/v2/{service}/{date_iso}'), ok - 1);
+    });
+
+    test('ERM #8 out-of-range timestamps in state.json read as never', () {
+      final s = GuideState.fromJson({
+        'index_version': 3,
+        'continents': {
+          'europe': {'sha256': 'a' * 64, 'updated_at': 99999999999999999, 'stations_updated_at': -5, 'enabled': true},
+          'asia': {'updated_at': true},
+        },
+      });
+      expect(s.of('europe').updatedAt, 0);
+      expect(s.of('europe').stationsUpdatedAt, 0);
+      expect(s.of('asia').updatedAt, 0);
+    });
+  });
+
+  group('IANA zones from the tz database', () {
+    int at(int y, int m, int d, [int h = 12]) => DateTime.utc(y, m, d, h).millisecondsSinceEpoch ~/ 1000;
+
+    test('offsets, DST and dates past the last transition', () {
+      final sydney = ianaZoneByName('Australia/Sydney')!;
+      expect(sydney.offsetSeconds(at(2026, 12, 3)), 11 * 3600);
+      expect(sydney.offsetSeconds(at(2026, 7, 3)), 10 * 3600);
+      expect(sydney.offsetSeconds(at(2045, 1, 10)), 11 * 3600); // POSIX footer
+      expect(sydney.offsetSeconds(at(2045, 7, 10)), 10 * 3600);
+      expect(ianaZoneByName('Asia/Kolkata')!.offsetSeconds(at(2026, 12, 3)), 19800);
+      expect(ianaZoneByName('America/New_York')!.offsetSeconds(at(2050, 7, 1)), -4 * 3600);
+      expect(ianaZoneByName('Etc/GMT+5')!.offsetSeconds(at(2026, 1, 1)), -5 * 3600);
+      expect(ianaZoneByName('Nowhere/Atlantis'), isNull);
+      expect(ianaZoneByName('../../etc/passwd'), isNull);
+      expect(programmeZoneByName('Nowhere/Atlantis').offsetSeconds(0), 0);
+    });
+
+    test('POSIX rules: exact transitions in both hemispheres', () {
+      final au = PosixTzRule.tryParse('AEST-10AEDT,M10.1.0,M4.1.0/3')!;
+      // first Sunday of October 2026 = 4 Oct, 02:00 AEST = 3 Oct 16:00 UTC
+      final start = DateTime.utc(2026, 10, 3, 16).millisecondsSinceEpoch ~/ 1000;
+      expect(au.offsetAt(start - 1), 36000);
+      expect(au.offsetAt(start), 39600);
+      // first Sunday of April 2026 = 5 Apr, 03:00 AEDT = 4 Apr 16:00 UTC
+      final end = DateTime.utc(2026, 4, 4, 16).millisecondsSinceEpoch ~/ 1000;
+      expect(au.offsetAt(end - 1), 39600);
+      expect(au.offsetAt(end), 36000);
+      final us = PosixTzRule.tryParse('MST7MDT,M3.2.0,M11.1.0')!;
+      expect(us.offsetAt(DateTime.utc(2026, 3, 8, 9).millisecondsSinceEpoch ~/ 1000), -6 * 3600);
+      expect(us.offsetAt(DateTime.utc(2026, 3, 8, 8, 59).millisecondsSinceEpoch ~/ 1000), -7 * 3600);
+      expect(PosixTzRule.tryParse('<+0530>-5:30')!.offsetAt(0), 19800);
+      expect(PosixTzRule.tryParse('garbage,,'), isNull);
     });
   });
 }

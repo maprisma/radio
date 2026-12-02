@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:maprisma_core_kit/files.dart';
 
 import 'continents.dart';
+import 'iana_zone.dart';
 import 'programme.dart';
 import 'programme_registry.dart';
 import 'safe_net.dart';
@@ -191,9 +192,17 @@ class ProgrammeSource {
 
   String get providerId => provider.id;
 
+  /// The zone the files are dated in: the provider's `file_timezone`, or for `station`
+  /// the station's own `timezone` (tz database; UTC when unknown).
+  LocalZone get fileZone {
+    final tz = station?.params['timezone'];
+    if (provider.fileTimezone == 'station' && tz != null) return programmeZoneByName(tz);
+    return provider.fileZone;
+  }
+
   /// For the source line: "ARD (WDR)", "BBC", "AzuraCast (radio.example)".
   String get label {
-    if (provider.id == 'ard_spi') {
+    if (provider.baseId == 'ard_spi') {
       final host = Uri.tryParse(station?.params['pi_url'] ?? '')?.host ?? '';
       final b = _ardBroadcasters[host.split('.').first];
       if (b != null) return '${provider.label} ($b)';
@@ -516,7 +525,7 @@ class ProgrammeService {
 
     final files = <(String, Uri, bool)>[]; // file key, url, is-today
     if (src.dated) {
-      final fz = src.provider.fileZone;
+      final fz = src.fileZone;
       final todayFile = localDayOf(clock(), fz);
       final first = localDayOf(startEpoch, fz).subtract(const Duration(days: 1));
       final lastFile = localDayOf(endEpoch - 1, fz);

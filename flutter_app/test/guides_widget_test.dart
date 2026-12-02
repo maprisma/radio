@@ -257,4 +257,35 @@ void main() {
     expect(model.services.client.loadCache().$1.map((s) => s.uuid), ['old-de']);
     expect(model.services.guides.readState().of('europe').stationsUpdatedAt, 0);
   });
+
+  testWidgets('agy r2 #5: a successful update clears the old check error', (tester) async {
+    await pumpSection(tester);
+    publish(3, europeAustriaOnly());
+    files['index.json.sig'] = signer.sign('other');
+    await tester.tap(find.byKey(const ValueKey('guides-check')));
+    await settle(tester);
+    expect(find.text('The list signature is invalid. Nothing was changed.'), findsOneWidget);
+    publish(3, europeAustriaOnly());
+    await tester.tap(find.byKey(const ValueKey('guides-update-europe')));
+    await settle(tester);
+    expect(model.guides.checkError, isNull);
+    expect(find.text('The list signature is invalid. Nothing was changed.'), findsNothing);
+  });
+
+  testWidgets('ERM #7: Update all reads the index once and stops when the directory is offline', (tester) async {
+    publish(3, europeAustriaOnly());
+    fetchCountry = (cc, limit) async => throw const SocketException('offline');
+    await pumpSection(tester);
+    await tester.tap(find.byKey(const ValueKey('guides-update-all')));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(log.where((u) => u.pathSegments.last == 'index.json').length, 1);
+    // Europe tried every country once; the other continents were not tried
+    expect(askedCountries.toSet(), continentCountries('europe').toSet());
+    for (final id in guideContinents) {
+      expect(find.byKey(ValueKey('guides-error-$id')), findsOneWidget, reason: id);
+    }
+    expect(model.guides.updatingAll, isFalse);
+  });
 }

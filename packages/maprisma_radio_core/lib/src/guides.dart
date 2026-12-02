@@ -44,6 +44,12 @@ const List<String> guideContinents = ['europe', 'north_america', 'south_america'
 const int maxRefreshCountries = 60;
 const int maxContinentStations = 1500;
 
+/// Stations asked per country (the continent cap keeps the most voted overall).
+const int stationsPerCountry = 250;
+
+/// Latest timestamp accepted from `state.json` (1 Jan 2100).
+const int maxStateEpoch = 4102444800;
+
 // ---------------------------------------------------------------------------- errors
 
 enum GuideErrorKind { notConfigured, offline, signature, rollback, hash, invalid, cancelled }
@@ -146,7 +152,8 @@ class GuideContinentState {
 
   static GuideContinentState fromJson(Object? raw) {
     if (raw is! Map) return const GuideContinentState();
-    int n(Object? v) => v is int && v >= 0 ? v : 0;
+    // epoch seconds up to 2100 (a huge value would break date formatting)
+    int n(Object? v) => v is int && v >= 0 && v <= maxStateEpoch ? v : 0;
     final sha = raw['sha256'];
     return GuideContinentState(
       sha256: sha is String && RegExp(r'^[0-9a-f]{64}$').hasMatch(sha) ? sha : '',
@@ -332,13 +339,17 @@ ProgrammeRegistry parseContinentGuide(String text, String continent) {
   }
 }
 
-/// Continent of a registry station (its country; no country: none).
-String? registryContinent(RegistryStation s) =>
-    s.country.isEmpty ? null : countryToContinent[s.country];
+/// Continent of a registry station: its `continent` field, else its country.
+String? registryContinent(RegistryStation s) {
+  if (s.continent.isNotEmpty) return s.continent;
+  return s.country.isEmpty ? null : countryToContinent[s.country];
+}
 
 /// The registry the app uses: the bundled entries, each installed (and enabled) continent
 /// replacing the bundled entries of that continent, and a switched-off continent
-/// contributing no guides at all (SPEC §10.1).
+/// contributing no guides at all (SPEC §10.1). The providers of an installed list are
+/// namespaced (`<continent>:<id>`) and only those its own stations use are kept, so a list
+/// can never change the bundled providers (or the AzuraCast probe) or another continent's.
 ProgrammeRegistry effectiveProgrammeRegistry(
   ProgrammeRegistry bundled,
   Map<String, ProgrammeRegistry> installed,
@@ -355,11 +366,15 @@ ProgrammeRegistry effectiveProgrammeRegistry(
   final keys = {for (final s in stations) s.key};
   for (final e in installed.entries) {
     if (disabled.contains(e.key)) continue;
-    providers.addAll(e.value.providers);
     for (final s in e.value.stations) {
       // a list only speaks for its own continent
-      if (registryContinent(s) != e.key || !keys.add(s.key)) continue;
-      stations.add(s);
+      if (registryContinent(s) != e.key || keys.contains(s.key)) continue;
+      final provider = e.value.providers[s.providerId];
+      if (provider == null) continue;
+      final id = '${e.key}:${s.providerId}';
+      providers[id] ??= provider.withId(id);
+      keys.add(s.key);
+      stations.add(s.withProvider(id));
     }
   }
   return ProgrammeRegistry.compose(bundled, providers: providers, stations: stations);
@@ -367,11 +382,13 @@ ProgrammeRegistry effectiveProgrammeRegistry(
 
 // ---------------------------------------------------------------------------- stations
 
-/// Countries of [continent] asked by a station refresh (sorted, at most 60).
+/// Countries of [continent] asked by a station refresh (sorted, at most 60). Russia is
+/// asked for Europe and Asia: its stations are split at 60°E ([continentForStation]).
 List<String> continentCountries(String continent) {
   final out = [
     for (final e in countryToContinent.entries)
       if (e.value == continent) e.key,
+    if (continent == 'asia') 'RU',
   ]..sort();
   return out.take(maxRefreshCountries).toList();
 }
@@ -387,7 +404,9 @@ class ContinentStationsResult {
 
 /// Refreshes the stations of [continent] country by country ([fetchCountry], the app's
 /// directory client) and merges them into the station cache: that continent's entries are
-/// replaced, the others kept. Nothing is written when every country failed.
+/// replaced — except those of countries that failed, which are kept — and the others kept.
+/// Nothing is written when every country failed. The cache stays within
+/// [maxCachedStations]; when it is full, the largest other continents give way first.
 Future<ContinentStationsResult> refreshContinentStations({
   required String continent,
   required RadioBrowserClient client,
@@ -396,33 +415,53 @@ Future<ContinentStationsResult> refreshContinentStations({
   bool Function()? cancelled,
 }) async {
   final countries = continentCountries(continent);
-  final perCountry = (maxContinentStations / (countries.isEmpty ? 1 : countries.length)).ceil().clamp(10, 200);
   final fetched = <String, RadioStation>{};
-  var failed = 0;
+  final failedCountries = <String>{};
   onProgress?.call(0, countries.length);
   for (var i = 0; i < countries.length; i++) {
     if (cancelled?.call() == true) throw const GuideUpdateException(GuideErrorKind.cancelled);
     try {
-      for (final st in (await fetchCountry(countries[i], perCountry)).take(perCountry)) {
+      for (final st in (await fetchCountry(countries[i], stationsPerCountry)).take(stationsPerCountry)) {
+        // Russia east of 60°E belongs to Asia and the rest to Europe
+        if (continentForStation(st.countryCode, st.lat, st.lon) != continent) continue;
         fetched.putIfAbsent(st.uuid, () => st);
       }
     } on Object {
-      failed++;
+      failedCountries.add(countries[i]);
     }
     onProgress?.call(i + 1, countries.length);
   }
   if (cancelled?.call() == true) throw const GuideUpdateException(GuideErrorKind.cancelled);
-  if (countries.isNotEmpty && failed == countries.length) {
+  if (countries.isNotEmpty && failedCountries.length == countries.length) {
     throw const GuideUpdateException(GuideErrorKind.offline, 'station directory not reachable');
   }
-  final mine = fetched.values.toList()..sort((a, b) => b.votes.compareTo(a.votes));
-  final kept = mine.take(maxContinentStations).toList();
   final (cached, _) = client.loadCache();
-  final others = [
-    for (final s in cached)
-      if (continentForStation(s.countryCode, s.lat, s.lon) != continent && !fetched.containsKey(s.uuid)) s,
-  ]..sort((a, b) => b.votes.compareTo(a.votes));
+  // a country that failed keeps what the cache had for it
+  for (final s in cached) {
+    if (failedCountries.contains(s.countryCode.toUpperCase()) &&
+        continentForStation(s.countryCode, s.lat, s.lon) == continent) {
+      fetched.putIfAbsent(s.uuid, () => s);
+    }
+  }
+  final kept = (fetched.values.toList()..sort((a, b) => b.votes.compareTo(a.votes))).take(maxContinentStations).toList();
+  final keptIds = {for (final s in kept) s.uuid};
+  final byContinent = <String, List<RadioStation>>{};
+  for (final s in cached) {
+    final c = continentForStation(s.countryCode, s.lat, s.lon);
+    if (c == continent || keptIds.contains(s.uuid)) continue;
+    byContinent.putIfAbsent(c, () => []).add(s);
+  }
+  for (final l in byContinent.values) {
+    l.sort((a, b) => b.votes.compareTo(a.votes));
+  }
   final room = maxCachedStations - kept.length;
-  client.saveCache([...kept, ...others.take(room < 0 ? 0 : room)], keepStamp: true);
-  return ContinentStationsResult(stations: kept.length, countries: countries.length, failed: failed);
+  var total = byContinent.values.fold<int>(0, (n, l) => n + l.length);
+  while (total > room) {
+    // trim the largest other continent (its least voted station) first
+    final largest = byContinent.values.reduce((a, b) => a.length >= b.length ? a : b);
+    largest.removeLast();
+    total--;
+  }
+  client.saveCache([...kept, for (final l in byContinent.values) ...l], keepStamp: true);
+  return ContinentStationsResult(stations: kept.length, countries: countries.length, failed: failedCountries.length);
 }

@@ -135,10 +135,30 @@ class GuideUpdates extends ChangeNotifier {
     _updatingAll = true;
     notifyListeners();
     try {
-      for (final id in guideContinents) {
-        if (_disposed) return;
-        await update(id);
+      // the signed index once for all continents
+      GuideIndex? index;
+      var skipList = !store.configured;
+      if (!skipList) {
+        try {
+          index = _index = await store.checkIndex();
+          _checkError = null;
+        } on Object catch (e) {
+          _checkError = guideErrorText(e);
+          skipList = true;
+        }
+        if (!_disposed) notifyListeners();
+      }
+      for (var i = 0; i < guideContinents.length; i++) {
+        if (_disposed || _cancelled.remove('*')) break;
+        final stations = await update(guideContinents[i], known: index, skipList: skipList);
         if (_cancelled.remove('*')) break;
+        if (stations == GuideErrorKind.offline) {
+          // the station directory is not reachable: do not try the other continents
+          for (final rest in guideContinents.skip(i + 1)) {
+            _set(rest, GuideRowStatus(error: guideErrorText(const GuideUpdateException(GuideErrorKind.offline))));
+          }
+          break;
+        }
       }
     } finally {
       _updatingAll = false;
@@ -157,17 +177,19 @@ class GuideUpdates extends ChangeNotifier {
   /// Update of one continent: its signed guide list (when the index has one), then its
   /// stations from the station directory. A failed list step is reported but does not
   /// stop the station refresh (the previous list stays).
-  Future<void> update(String continent) async {
-    if (row(continent).busy) return;
+  /// Returns the failure of the station step (null: stations updated).
+  Future<GuideErrorKind?> update(String continent, {GuideIndex? known, bool skipList = false}) async {
+    if (row(continent).busy) return null;
     _cancelled.remove(continent);
     final name = tr(viewTabFromId(continent).labelKey);
     bool stop() => _disposed || _cancelled.contains(continent);
     _set(continent, GuideRowStatus(busy: true, progress: tr('Checking the signed list…')));
     String? listError;
     try {
-      if (store.configured) {
+      if (store.configured && !skipList) {
         try {
-          final index = _index = await store.checkIndex();
+          final index = _index = known ?? await store.checkIndex();
+          _checkError = null;
           if (stop()) throw const GuideUpdateException(GuideErrorKind.cancelled);
           if (index.continents.containsKey(continent)) {
             _set(continent, GuideRowStatus(busy: true, progress: tr('Downloading the programme guide list…')));
@@ -193,11 +215,13 @@ class GuideUpdates extends ChangeNotifier {
       _state = store.readState();
       model.reloadStationCache();
       _set(continent, GuideRowStatus(error: listError));
+      return null;
     } on Object catch (e) {
       _state = store.readState();
       final text = guideErrorText(e);
       final alone = listError == null || listError == text || stop();
       _set(continent, GuideRowStatus(error: alone ? text : '$listError $text'));
+      return e is GuideUpdateException ? e.kind : GuideErrorKind.invalid;
     } finally {
       _cancelled.remove(continent);
     }

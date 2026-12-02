@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'iana_zone.dart';
 import 'programme_sources_data.dart';
 import 'schedule.dart';
 import 'station.dart';
@@ -18,7 +19,23 @@ class ProgrammeProviderInfo {
     this.probePathRegex,
   });
 
+  /// The id in the registry (`<continent>:<id>` for an installed list's provider).
   final String id;
+
+  /// The id without a continent prefix (`ard_spi`).
+  String get baseId => id.contains(':') ? id.substring(id.indexOf(':') + 1) : id;
+
+  ProgrammeProviderInfo withId(String newId) => ProgrammeProviderInfo(
+    id: newId,
+    type: type,
+    label: label,
+    hosts: hosts,
+    urlTemplate: urlTemplate,
+    fileTimezone: fileTimezone,
+    daysAhead: daysAhead,
+    daysBack: daysBack,
+    probePathRegex: probePathRegex,
+  );
 
   /// `spi`, `bbc_rms`, `orf_audioapi` or `azuracast`.
   final String type;
@@ -36,7 +53,8 @@ class ProgrammeProviderInfo {
   /// AzuraCast probe: shortcode from the stream path.
   final RegExp? probePathRegex;
 
-  LocalZone get fileZone => euZoneByName(fileTimezone) ?? const FixedOffsetZone(0);
+  /// The file zone (EU rule, else the system tz database, else UTC).
+  LocalZone get fileZone => programmeZoneByName(fileTimezone);
 }
 
 /// One registry station (`programme_sources.json → stations[]`).
@@ -50,6 +68,7 @@ class RegistryStation {
     required this.streamPathContains,
     required this.providerId,
     required this.params,
+    this.continent = '',
   });
 
   final String key;
@@ -60,6 +79,21 @@ class RegistryStation {
   final List<String> streamPathContains;
   final String providerId;
   final Map<String, String> params;
+
+  /// The registry's `continent` field (empty: derive it from the country).
+  final String continent;
+
+  RegistryStation withProvider(String id) => RegistryStation(
+    key: key,
+    names: names,
+    country: country,
+    homepageHosts: homepageHosts,
+    streamHosts: streamHosts,
+    streamPathContains: streamPathContains,
+    providerId: id,
+    params: params,
+    continent: continent,
+  );
 
   /// The canonical display name.
   String get displayName => names.isEmpty ? key : names.first;
@@ -164,6 +198,7 @@ class ProgrammeRegistry {
         streamPathContains: [for (final h in strList(match['stream_path_contains'])) h.toLowerCase()],
         providerId: provider,
         params: params,
+        continent: _continents.contains(s['continent']) ? s['continent'] as String : '',
       ));
     }
 
@@ -373,8 +408,9 @@ const Set<String> _providerFields = {
   'type', 'label', 'hosts', 'file_timezone', 'days_ahead', 'days_back', 'terms', 'si_url', //
   'url_template', 'host_from', 'probe',
 };
-const Set<String> _stationFields = {'key', 'names', 'country', 'match', 'provider', 'params', 'verified'};
+const Set<String> _stationFields = {'key', 'names', 'country', 'continent', 'match', 'provider', 'params', 'verified'};
 const Set<String> _matchFields = {'homepage_hosts', 'stream_hosts', 'stream_path_contains'};
+const Set<String> _continents = {'europe', 'north_america', 'south_america', 'asia', 'africa', 'oceania'};
 final RegExp _idPattern = RegExp(r'^[a-z0-9_]{1,64}$');
 final RegExp _paramName = RegExp(r'^[a-z_]{1,32}$');
 final RegExp _dnsLabel = RegExp(r'^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$');
@@ -388,18 +424,28 @@ bool isPlainPublicDnsName(String host, {bool allowLeadingDot = false}) {
   final labels = h.split('.');
   if (labels.length < 2 || !labels.every(_dnsLabel.hasMatch)) return false;
   if (RegExp(r'^[0-9]+$').hasMatch(labels.last)) return false; // IPv4 and numeric TLDs
+  // other IPv4 spellings (`127.0.0.0x1`, `0x7f.0.0.1`)
+  if (labels.every(RegExp(r'^(0x[0-9a-f]*|[0-9]+)$').hasMatch)) return false;
   const local = {'localhost', 'local', 'internal', 'lan', 'home', 'arpa', 'test', 'invalid', 'example', 'onion'};
   return !local.contains(labels.last);
 }
 
-/// https on [hosts] (or exactly [ownHost]), port 443 at most, no user info; `{…}`
-/// placeholders count as plain text.
-bool _registryUrlOk(String url, {Set<String> hosts = const {}, String? ownHost}) {
+final RegExp _placeholder = RegExp(r'\{[a-z_]{1,32}\}');
+
+/// https on [hosts] (or exactly [ownHost]), port 443 at most, no user info. `{name}`
+/// placeholders only in the path and query — never in the scheme or the authority, so a
+/// filled-in value can never change the host or the port; [azuraTemplate]: the authority is
+/// exactly `{host}` (the station's own host, checked when the URL is built).
+bool _registryUrlOk(String url, {Set<String> hosts = const {}, String? ownHost, bool azuraTemplate = false}) {
   if (url.length > 400) return false;
-  final filled = url.replaceAll(RegExp(r'\{[a-z_]{1,32}\}'), 'x');
-  final u = Uri.tryParse(filled);
+  final m = RegExp(r'^https://([^/?#]*)([/?#].*)?$').firstMatch(url);
+  if (m == null) return false;
+  final authority = m.group(1)!, rest = m.group(2) ?? '';
+  if (azuraTemplate ? authority != '{host}' : (authority.contains('{') || authority.contains('}'))) return false;
+  if (rest.replaceAll(_placeholder, '').contains(RegExp('[{}]'))) return false;
+  final u = Uri.tryParse('https://${azuraTemplate ? 'x.example.org' : authority}${rest.replaceAll(_placeholder, 'x')}');
   if (u == null || u.scheme != 'https' || u.userInfo.isNotEmpty || (u.hasPort && u.port != 443)) return false;
-  if (u.host == 'x' && url.startsWith('https://{host}/')) return ownHost == null; // AzuraCast template
+  if (azuraTemplate) return true;
   return ownHost != null ? u.host == ownHost : hosts.contains(u.host);
 }
 
@@ -441,13 +487,13 @@ Map<String, Object?> cleanRegistryUpdate(Object? root) {
     if (hosts == null || (type != 'azuracast' && hosts.isEmpty)) continue;
     final label = _cleanString(v['label'], 100);
     final tz = v['file_timezone'];
-    if (tz is! String || (tz != 'station' && tz != 'UTC' && euZoneByName(tz) == null)) continue;
+    // any IANA name: resolved from the system tz database (UTC when it is missing)
+    if (tz is! String || (tz != 'station' && tz != 'UTC' && !isIanaZoneName(tz))) continue;
     final template = v['url_template'];
     if (template != null) {
       if (template is! String) continue;
       // AzuraCast: only the station's own host ({host}); the others: their listed hosts
-      final own = template.startsWith('https://{host}/');
-      if (own != (type == 'azuracast') || !_registryUrlOk(template, hosts: hosts.toSet())) continue;
+      if (!_registryUrlOk(template, hosts: hosts.toSet(), azuraTemplate: type == 'azuracast')) continue;
     }
     final si = v['si_url'];
     if (si != null && (si is! String || !_registryUrlOk(si, hosts: hosts.toSet()))) continue;
@@ -501,18 +547,26 @@ Map<String, Object?> cleanRegistryUpdate(Object? root) {
       params[name] = value;
     }
     if (!ok) continue;
+    final tzParam = params['timezone'];
+    if (tzParam != null && !isIanaZoneName(tzParam)) continue;
+    bool isUrl(String v) => v.contains('://');
     if (p['type'] == 'azuracast') {
+      // the station's own host, which must also be one of its stream hosts
       final host = params['host'];
       if (host == null || !isPlainPublicDnsName(host)) continue;
+      if (!stream.any((h) => h == host || (h.startsWith('.') && host.endsWith(h)))) continue;
       if (params.containsKey('shortcode') && !RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(params['shortcode']!)) continue;
-      if (params.entries.any((e) => e.value.startsWith('http') && !_registryUrlOk(e.value, ownHost: host))) continue;
-    } else if (params.values.any((v) => v.contains('://') && !_registryUrlOk(v, hosts: hosts))) {
+      if (params.values.any((v) => isUrl(v) && !_registryUrlOk(v, ownHost: host))) continue;
+    } else if (params.values.any((v) => isUrl(v) && !_registryUrlOk(v, hosts: hosts))) {
       continue;
     }
+    final continent = s['continent'];
+    if (continent != null && (continent is! String || !_continents.contains(continent))) continue;
     stations.add({
       'key': key,
       'names': names,
       'country': country,
+      'continent': ?continent,
       'match': {'homepage_hosts': homepage, 'stream_hosts': stream, 'stream_path_contains': paths},
       'provider': provider,
       'params': params,
