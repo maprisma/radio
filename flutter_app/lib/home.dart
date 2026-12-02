@@ -554,11 +554,21 @@ class RadioHomeState extends State<RadioHome> {
     onToggleFavorite: _toggleFavoriteWithUndo,
     onOpenWebsite: (st) => unawaited(_openWebsite(st)),
     onCopyStreamUrl: (st) => unawaited(_copyStreamUrl(st)),
-    onRename: (st) =>
-        unawaited(showRenameFavoriteDialog(context, widget.model, st)),
-    onSetGroup: (st) =>
-        unawaited(showSetGroupDialog(context, widget.model, st)),
+    // from the station list the favorite's own snapshot (nickname, group) is edited
+    onRename: (st) => unawaited(
+      showRenameFavoriteDialog(context, widget.model, _favoriteSnapshot(st)),
+    ),
+    onSetGroup: (st) => unawaited(
+      showSetGroupDialog(context, widget.model, _favoriteSnapshot(st)),
+    ),
   );
+
+  RadioStation _favoriteSnapshot(RadioStation st) {
+    for (final f in widget.model.favorites) {
+      if (f.uuid == st.uuid) return f;
+    }
+    return st;
+  }
 
   /// Opens the Schedule side page (header clock, `--page schedule`, Programme dialog).
   void openSchedulePage() {
