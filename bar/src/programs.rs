@@ -79,6 +79,10 @@ impl Programs {
     pub fn settings(&self) -> Command {
         self.window_with(&["--page", "settings"])
     }
+
+    pub fn schedule(&self) -> Command {
+        self.window_with(&["--page", "schedule"])
+    }
 }
 
 #[cfg(test)]
@@ -95,5 +99,6 @@ mod tests {
         assert_eq!(args(p.pause()), ("w".into(), "--control pause".into()));
         assert_eq!(args(p.stop()), ("w".into(), "--control stop".into()));
         assert_eq!(args(p.settings()), ("w".into(), "--page settings".into()));
+        assert_eq!(args(p.schedule()), ("w".into(), "--page schedule".into()));
     }
 }

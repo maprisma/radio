@@ -109,7 +109,11 @@ def main():
         put(pack / f'{APP_ID}.metainfo.xml', share / f'metainfo/{APP_ID}.metainfo.xml')
         put(pack / f'{APP_ID}.svg', share / f'icons/hicolor/scalable/apps/{APP_ID}.svg')
         put(pack / f'{APP_ID}-symbolic.svg', share / f'icons/hicolor/symbolic/apps/{APP_ID}-symbolic.svg')
-        for icon in (f'{APPLET_ID}-symbolic.svg', f'{APPLET_ID}-active-symbolic.svg'):
+        for icon in (
+            f'{APPLET_ID}-symbolic.svg',
+            f'{APPLET_ID}-active-symbolic.svg',
+            f'{APPLET_ID}-scheduled-symbolic.svg',
+        ):
             put(pack / f'bar/{icon}', share / f'icons/hicolor/scalable/apps/{icon}')
         shutil.copy2(src / 'LICENSE', top / 'LICENSE')
 

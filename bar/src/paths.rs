@@ -67,6 +67,11 @@ impl Paths {
         self.config.join("last_station.json")
     }
 
+    /// The app's scheduled starts (read directly, the app may be closed).
+    pub fn schedules_file(&self) -> PathBuf {
+        self.config.join("schedules.json")
+    }
+
     pub fn language(&self) -> String {
         read_regular_file(&self.settings(), MAX_SETTINGS_BYTES)
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -89,6 +94,7 @@ mod tests {
         });
         assert_eq!(p.settings(), PathBuf::from("/home/u/.config/maprisma-radio/settings.json"));
         assert_eq!(p.last_station_file(), PathBuf::from("/home/u/.config/maprisma-radio/last_station.json"));
+        assert_eq!(p.schedules_file(), PathBuf::from("/home/u/.config/maprisma-radio/schedules.json"));
         assert_eq!(p.pid_file(), Some(PathBuf::from("/run/user/1000/maprisma-radio/window.pid")));
         assert_eq!(p.playback_file(), Some(PathBuf::from("/run/user/1000/maprisma-radio/playback.json")));
         let none = Paths::from(|k| if k == "XDG_RUNTIME_DIR" { Some("run".into()) } else { None });

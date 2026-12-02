@@ -2,7 +2,7 @@
 use radio_bar::i18n::tr;
 use radio_bar::paths::Paths;
 use radio_bar::programs::Programs;
-use radio_bar::state::{self, Look, PlaybackState, PlaybackStatus};
+use radio_bar::state::{self, Look, PlaybackState, PlaybackStatus, ScheduleReader, ScheduleSummary};
 use radio_bar::{SNI_ID, TRAY_NAME, toggle};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc};
@@ -24,6 +24,7 @@ enum Action {
     Pause,
     Stop,
     Settings,
+    Schedule,
     Quit,
 }
 
@@ -43,7 +44,7 @@ impl Item {
     }
 }
 
-fn menu(shown: bool, playback: &PlaybackState) -> Item {
+fn menu(shown: bool, playback: &PlaybackState, schedule: &ScheduleSummary) -> Item {
     let item = |id, label: String, enabled, action| Item {
         id,
         label,
@@ -78,6 +79,13 @@ fn menu(shown: bool, playback: &PlaybackState) -> Item {
     children.push(item(11, tr("Pause"), can_pause, Some(Action::Pause)));
     children.push(item(12, tr("Stop"), can_stop, Some(Action::Stop)));
     children.push(sep(13));
+    if let Some((epoch, station)) = &schedule.next {
+        // the station name is one clean line from the app's file; '_' doubled (mnemonics)
+        let safe = state::clean_label(station).replace('_', "__");
+        let more = if schedule.pending > 1 { format!(" (+{})", schedule.pending - 1) } else { String::new() };
+        children.push(item(14, format!("⏰ {} · {safe}{more}", state::local_weekday_time(*epoch)), false, None));
+    }
+    children.push(item(15, tr("Schedule…"), true, Some(Action::Schedule)));
     if shown {
         children.push(item(1, tr("Hide Maprisma Radio"), true, Some(Action::Toggle)));
     } else {
@@ -92,6 +100,7 @@ fn menu(shown: bool, playback: &PlaybackState) -> Item {
 struct State {
     shown: bool,
     playback: PlaybackState,
+    schedule: ScheduleSummary,
     menu: Item,
     revision: u32,
 }
@@ -247,7 +256,8 @@ impl Tray {
     }
     #[zbus(property)]
     async fn icon_name(&self) -> &str {
-        state::icon(state::look(&self.state.lock().await.playback))
+        let s = self.state.lock().await;
+        state::icon(state::look_with(&s.playback, &s.schedule))
     }
     #[zbus(property)]
     fn icon_pixmap(&self) -> Pixmaps {
@@ -280,12 +290,16 @@ impl Tray {
     #[zbus(property)]
     async fn tool_tip(&self) -> (String, Pixmaps, String, String) {
         let s = self.state.lock().await;
+        let mut text = state::status_line(s.shown, &s.playback);
+        if let Some(next) = state::schedule_line(&s.schedule) {
+            text = format!("{text}  ·  {next}");
+        }
         (
-            state::icon(state::look(&s.playback)).into(),
+            state::icon(state::look_with(&s.playback, &s.schedule)).into(),
             vec![],
             tr("Maprisma Radio"),
             // station names and ICY titles come from the network: never markup in the tooltip
-            state::tooltip_markup_safe(&state::status_line(s.shown, &s.playback)),
+            state::tooltip_markup_safe(&text),
         )
     }
     #[zbus(property)]
@@ -312,12 +326,18 @@ impl Tray {
     async fn new_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
-async fn refresh(state: &Shared, connection: &Connection, shown: bool, playback: PlaybackState) -> zbus::Result<()> {
+async fn refresh(
+    state: &Shared,
+    connection: &Connection,
+    shown: bool,
+    playback: PlaybackState,
+    schedule: ScheduleSummary,
+) -> zbus::Result<()> {
     let mut s = state.lock().await;
-    let next_menu = menu(shown, &playback);
+    let next_menu = menu(shown, &playback, &schedule);
     let menu_changed = s.menu != next_menu;
-    let icon_changed = state::look(&s.playback) != state::look(&playback);
-    let state_changed = s.shown != shown || s.playback != playback;
+    let icon_changed = state::look_with(&s.playback, &s.schedule) != state::look_with(&playback, &schedule);
+    let state_changed = s.shown != shown || s.playback != playback || s.schedule != schedule;
     let revision = if menu_changed {
         s.menu = next_menu;
         s.revision += 1;
@@ -327,6 +347,7 @@ async fn refresh(state: &Shared, connection: &Connection, shown: bool, playback:
     };
     s.shown = shown;
     s.playback = playback;
+    s.schedule = schedule;
     drop(s);
     if let Some(rev) = revision {
         Menu::layout_updated(&SignalEmitter::new(connection, "/MenuBar")?, rev, 0).await?;
@@ -349,10 +370,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let proc = std::path::Path::new("/proc");
     let initial_shown = state::shown(&paths, proc);
     let initial_playback = state::playback(&paths, proc);
+    let mut schedules = ScheduleReader::default();
+    let initial_schedule = schedules.summary(&paths, state::now_epoch());
     let state = Arc::new(Mutex::new(State {
-        menu: menu(initial_shown, &initial_playback),
+        menu: menu(initial_shown, &initial_playback, &initial_schedule),
         shown: initial_shown,
         playback: initial_playback,
+        schedule: initial_schedule,
         revision: 1,
     }));
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -403,7 +427,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::select! {
             _ = tick.tick() => {
                 radio_bar::i18n::set_language(&paths.language());
-                refresh(&state, &connection, state::shown(&paths, proc), state::playback(&paths, proc)).await?;
+                let schedule = schedules.summary(&paths, state::now_epoch());
+                refresh(&state, &connection, state::shown(&paths, proc), state::playback(&paths, proc), schedule).await?;
             }
             Some(action) = rx.recv() => {
                 match action {
@@ -413,6 +438,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Action::Pause => programs.pause().spawn_logged(),
                     Action::Stop => programs.stop().spawn_logged(),
                     Action::Settings => programs.settings().spawn_logged(),
+                    Action::Schedule => programs.schedule().spawn_logged(),
                     Action::Quit => return Ok(()),
                 }
             }
@@ -431,9 +457,11 @@ mod tests {
     fn menu_stopped_without_station() {
         let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         radio_bar::i18n::set_language("en");
-        let m = menu(false, &PlaybackState::default());
+        let m = menu(false, &PlaybackState::default(), &ScheduleSummary::default());
         let ids: Vec<i32> = m.children.iter().map(|c| c.id).collect();
-        assert_eq!(ids, [10, 11, 12, 13, 1, 4, 5, 6]);
+        assert_eq!(ids, [10, 11, 12, 13, 15, 1, 4, 5, 6]);
+        assert_eq!(m.find(15).unwrap().action, Some(Action::Schedule));
+        assert!(m.find(14).is_none());
         assert!(m.find(9).is_none());
         assert!(!m.find(10).unwrap().enabled);
         assert!(!m.find(11).unwrap().enabled);
@@ -452,7 +480,7 @@ mod tests {
             title: None,
             has_station: true,
         };
-        let m = menu(true, &pb);
+        let m = menu(true, &pb, &ScheduleSummary::default());
         assert!(m.find(9).is_none());
         assert!(m.find(10).unwrap().enabled);
         assert!(!m.find(11).unwrap().enabled);
@@ -471,9 +499,9 @@ mod tests {
             title: Some("Song".into()),
             has_station: true,
         };
-        let m = menu(false, &playing);
+        let m = menu(false, &playing, &ScheduleSummary::default());
         let ids: Vec<i32> = m.children.iter().map(|c| c.id).collect();
-        assert_eq!(ids, [9, 10, 11, 12, 13, 1, 4, 5, 6]);
+        assert_eq!(ids, [9, 10, 11, 12, 13, 15, 1, 4, 5, 6]);
         let header = m.find(9).unwrap();
         assert_eq!(header.label, "♫ Radio Paradise");
         assert!(!header.enabled);
@@ -489,7 +517,7 @@ mod tests {
             station: Some(format!("Bad\u{0}_FM\n\u{85}{}", "x".repeat(400))),
             ..playing.clone()
         };
-        let label = menu(false, &hostile).find(9).unwrap().label.clone();
+        let label = menu(false, &hostile, &ScheduleSummary::default()).find(9).unwrap().label.clone();
         assert!(label.starts_with("♫ Bad __FM x"));
         assert!(!label.chars().any(char::is_control));
         assert!(label.chars().count() <= 2 + state::MAX_LABEL_CHARS + 1);
@@ -500,7 +528,7 @@ mod tests {
             title: None,
             has_station: true,
         };
-        let m_paused = menu(false, &paused);
+        let m_paused = menu(false, &paused, &ScheduleSummary::default());
         assert_eq!(m_paused.find(9).unwrap().label, "⏸ Radio Paradise");
         assert!(!m_paused.find(9).unwrap().enabled);
         assert!(m_paused.find(10).unwrap().enabled);
@@ -508,8 +536,18 @@ mod tests {
         assert!(m_paused.find(12).unwrap().enabled);
         assert_ne!(m, m_paused);
 
+        let waiting = ScheduleSummary { pending: 2, next: Some((1_796_212_800, "Evil_FM\n".into())) };
+        let m_sched = menu(false, &PlaybackState::default(), &waiting);
+        let ids: Vec<i32> = m_sched.children.iter().map(|c| c.id).collect();
+        assert_eq!(ids, [10, 11, 12, 13, 14, 15, 1, 4, 5, 6]);
+        let info = m_sched.find(14).unwrap();
+        assert!(!info.enabled);
+        assert_eq!(info.action, None);
+        assert!(info.label.starts_with("⏰ "));
+        assert!(info.label.ends_with(" · Evil__FM (+1)"), "{}", info.label);
+
         radio_bar::i18n::set_language("de");
-        let m_de = menu(false, &PlaybackState::default());
+        let m_de = menu(false, &PlaybackState::default(), &ScheduleSummary::default());
         assert_eq!(m_de.find(1).unwrap().label, "Maprisma Radio öffnen");
         assert_eq!(m_de.find(10).unwrap().label, "Abspielen");
         assert_eq!(m_de.find(11).unwrap().label, "Pausieren");

@@ -1,7 +1,7 @@
 //! maprisma-radio-applet: COSMIC panel applet for Maprisma Radio.
 use radio_bar::APP_ID;
 use radio_bar::paths::Paths;
-use radio_bar::state::{self, Look, PlaybackState};
+use radio_bar::state::{self, Look, PlaybackState, ScheduleReader, ScheduleSummary};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -23,12 +23,13 @@ struct Applet {
     core: Core,
     shown: bool,
     playback: PlaybackState,
+    schedule: ScheduleSummary,
 }
 
 #[derive(Debug, Clone)]
 enum Message {
     Toggle,
-    State(bool, PlaybackState),
+    State(bool, PlaybackState, ScheduleSummary),
 }
 
 fn watch() -> Subscription<Message> {
@@ -38,11 +39,13 @@ fn watch() -> Subscription<Message> {
             |mut output: cosmic::iced::futures::channel::mpsc::Sender<Message>| async move {
                 let paths = Paths::session();
                 let proc = std::path::Path::new("/proc");
+                let mut schedules = ScheduleReader::default();
                 loop {
                     radio_bar::i18n::set_language(&paths.language());
                     let shown = state::shown(&paths, proc);
                     let playback = state::playback(&paths, proc);
-                    let _ = output.try_send(Message::State(shown, playback));
+                    let schedule = schedules.summary(&paths, state::now_epoch());
+                    let _ = output.try_send(Message::State(shown, playback, schedule));
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
             },
@@ -75,9 +78,10 @@ impl cosmic::Application for Applet {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Toggle => radio_bar::toggle::click_session(),
-            Message::State(shown, playback) => {
+            Message::State(shown, playback, schedule) => {
                 self.shown = shown;
                 self.playback = playback;
+                self.schedule = schedule;
             }
         }
         Task::none()
@@ -87,7 +91,7 @@ impl cosmic::Application for Applet {
         let horizontal = matches!(self.core.applet.anchor, PanelAnchor::Top | PanelAnchor::Bottom);
         let padding = self.core.applet.suggested_padding(true).0;
         let size = self.core.applet.suggested_size(true).0;
-        let look = state::look(&self.playback);
+        let look = state::look_with(&self.playback, &self.schedule);
         let mut bar_icon = icon::from_name(state::icon(look)).size(size).symbolic(true).icon();
         if look == Look::Playing {
             bar_icon = bar_icon.class(theme::Svg::custom(|theme: &cosmic::Theme| iced_svg::Style {
@@ -107,7 +111,10 @@ impl cosmic::Application for Applet {
         autosize::autosize(
             cosmic::widget::tooltip(
                 button,
-                text::body(state::status_line(self.shown, &self.playback)),
+                text::body(match state::schedule_line(&self.schedule) {
+                    Some(next) => format!("{}\n{next}", state::status_line(self.shown, &self.playback)),
+                    None => state::status_line(self.shown, &self.playback),
+                }),
                 tooltip_pos,
             ),
             AUTOSIZE_ID.clone(),

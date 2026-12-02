@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><defs><style type="text/css" id="current-color-scheme">.ColorScheme-Text { color:#232629; } .ColorScheme-NeutralText { color:#f67400; }</style></defs>
+  <g class="ColorScheme-Text" fill="none" stroke="currentColor" stroke-linecap="round">
+    <circle cx="6.6" cy="9.5" r="4.8" stroke-width="1.35"/>
+    <ellipse cx="6.6" cy="9.5" rx="2.2" ry="4.8" stroke-width="1.05" opacity=".75"/>
+    <line x1="1.9" y1="9.5" x2="11.3" y2="9.5" stroke-width="1.05" opacity=".75"/>
+  </g>
+  <g class="ColorScheme-NeutralText" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="4" r="3.3" stroke-width="1.25"/>
+    <path d="M12 2.3V4l1.2 0.9" stroke-width="1.1"/>
+  </g>
+</svg>
