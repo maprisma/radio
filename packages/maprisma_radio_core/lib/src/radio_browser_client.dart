@@ -68,14 +68,25 @@ class RadioBrowserClient {
     }
   }
 
-  /// Atomically writes [stations] to the disk cache.
-  void saveCache(List<RadioStation> stations) {
+  /// Atomically writes [stations] to the disk cache. [keepStamp]: keep the age of the
+  /// cache (a continent refresh must not make the whole catalog look fresh).
+  void saveCache(List<RadioStation> stations, {bool keepStamp = false}) {
     try {
       final parent = File(cacheFilePath).parent.path;
       makePrivateFolder(parent);
+      var stamp = DateTime.now().millisecondsSinceEpoch;
+      if (keepStamp) {
+        try {
+          final old = jsonDecode(readRegularNoFollow(cacheFilePath, maxBytes: 16 * 1024 * 1024));
+          final ts = old is Map ? old['fetchedAtMs'] : null;
+          stamp = ts is int ? ts : 0;
+        } on Object {
+          stamp = 0;
+        }
+      }
       final payload = jsonEncode({
         'version': 1,
-        'fetchedAtMs': DateTime.now().millisecondsSinceEpoch,
+        'fetchedAtMs': stamp,
         'stations': [for (final s in stations) s.toJson()],
       });
       atomicPrivateWrite(cacheFilePath, payload);
@@ -252,6 +263,27 @@ class RadioBrowserClient {
       saveCache(stations);
     }
     return stations;
+  }
+
+  /// The working stations of one country (ISO code), most voted first (continent refresh).
+  Future<List<RadioStation>> fetchCountryStations(String countryCode, {int limit = 100}) async {
+    final cc = countryCode.trim().toUpperCase();
+    if (!RegExp(r'^[A-Z]{2}$').hasMatch(cc)) return const [];
+    final n = limit.clamp(1, 500);
+    final raw = await _getJson(
+      '/json/stations/bycountrycodeexact/$cc?hidebroken=true&order=votes&reverse=true&limit=$n',
+      timeout: const Duration(seconds: 15),
+    );
+    final out = <RadioStation>[];
+    if (raw is List) {
+      for (final item in raw.take(n)) {
+        if (item is Map) {
+          final st = RadioStation.fromRadioBrowserJson(Map<String, dynamic>.from(item));
+          if (st != null) out.add(st);
+        }
+      }
+    }
+    return out;
   }
 
   /// Live remote search against Radio Browser for obscure stations not in the local cache.

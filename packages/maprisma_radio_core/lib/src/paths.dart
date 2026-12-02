@@ -46,6 +46,9 @@ class RadioPaths {
   String get topicQueueFile => p.join(configDir, 'topic_queue.json');
   String get lastStationFile => p.join(configDir, 'last_station.json');
   String get schedulesFile => p.join(configDir, 'schedules.json');
+
+  /// Signed per-continent guide lists and their `state.json` (SPEC §10.1).
+  String get guidesDir => p.join(configDir, 'guides');
   String get stationsCacheFile => p.join(cacheDir, 'stations_cache.json');
   String get topicCacheFile => p.join(cacheDir, 'topic_cache.json');
   String get programmeCacheFile => p.join(cacheDir, 'programme_cache.json');

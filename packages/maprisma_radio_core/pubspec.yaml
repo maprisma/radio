@@ -12,6 +12,7 @@ dependencies:
       url: https://github.com/maprisma/maprisma-kit.git
       ref: 1e783299ddd5642ef5c1047d1355f77490dd9819 # v0.3.0
       path: packages/maprisma_core_kit
+  crypto: ^3.0.6
   path: ^1.9.1
 
 dev_dependencies:

@@ -88,6 +88,20 @@ class ProgrammeRegistry {
   /// The registry shipped with the app (`data/programme_sources.json`).
   static ProgrammeRegistry get builtIn => _builtIn ??= ProgrammeRegistry.parse(programmeSourcesJson);
 
+  /// The bundled genre maps with other [providers] and [stations] (guide updates).
+  factory ProgrammeRegistry.compose(
+    ProgrammeRegistry base, {
+    required Map<String, ProgrammeProviderInfo> providers,
+    required List<RegistryStation> stations,
+  }) => ProgrammeRegistry._(providers, stations, base.tvaGenres, base.orfRessorts, base.labelKeywords);
+
+  /// Parses a downloaded guide list strictly (SPEC §10.1): the document is cleaned by
+  /// [cleanRegistryUpdate] first (unknown provider types or fields, bad hosts or URLs drop
+  /// that provider / station), then parsed like the bundled registry. Throws
+  /// [FormatException] for a broken document or one over the caps.
+  factory ProgrammeRegistry.parseUpdate(String text) =>
+      ProgrammeRegistry.parse(jsonEncode(cleanRegistryUpdate(jsonDecode(text))));
+
   /// Parses a registry document. Throws [FormatException] for a broken document; entries
   /// with missing fields or unknown providers are skipped.
   factory ProgrammeRegistry.parse(String text) {
@@ -345,4 +359,164 @@ String normalizeSearchTextFolded(String text) {
     }
   }
   return out.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
+
+// ---------------------------------------------------------------------------- strict update
+
+/// Caps of one downloaded guide list.
+const int maxRegistryUpdateStations = 2000;
+const int maxRegistryUpdateProviders = 50;
+
+const Set<String> _providerTypes = {'spi', 'bbc_rms', 'orf_audioapi', 'azuracast'};
+const Set<String> _providerFields = {
+  'type', 'label', 'hosts', 'file_timezone', 'days_ahead', 'days_back', 'terms', 'si_url', //
+  'url_template', 'host_from', 'probe',
+};
+const Set<String> _stationFields = {'key', 'names', 'country', 'match', 'provider', 'params', 'verified'};
+const Set<String> _matchFields = {'homepage_hosts', 'stream_hosts', 'stream_path_contains'};
+final RegExp _idPattern = RegExp(r'^[a-z0-9_]{1,64}$');
+final RegExp _paramName = RegExp(r'^[a-z_]{1,32}$');
+final RegExp _dnsLabel = RegExp(r'^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$');
+
+/// A plain public DNS name: lower-case labels, at least two, no IP address, no port, no
+/// local-only suffix (punycode `xn--` is fine). [allowLeadingDot] for suffix entries.
+bool isPlainPublicDnsName(String host, {bool allowLeadingDot = false}) {
+  var h = host;
+  if (allowLeadingDot && h.startsWith('.')) h = h.substring(1);
+  if (h.isEmpty || h.length > 253 || h != h.toLowerCase()) return false;
+  final labels = h.split('.');
+  if (labels.length < 2 || !labels.every(_dnsLabel.hasMatch)) return false;
+  if (RegExp(r'^[0-9]+$').hasMatch(labels.last)) return false; // IPv4 and numeric TLDs
+  const local = {'localhost', 'local', 'internal', 'lan', 'home', 'arpa', 'test', 'invalid', 'example', 'onion'};
+  return !local.contains(labels.last);
+}
+
+/// https on [hosts] (or exactly [ownHost]), port 443 at most, no user info; `{…}`
+/// placeholders count as plain text.
+bool _registryUrlOk(String url, {Set<String> hosts = const {}, String? ownHost}) {
+  if (url.length > 400) return false;
+  final filled = url.replaceAll(RegExp(r'\{[a-z_]{1,32}\}'), 'x');
+  final u = Uri.tryParse(filled);
+  if (u == null || u.scheme != 'https' || u.userInfo.isNotEmpty || (u.hasPort && u.port != 443)) return false;
+  if (u.host == 'x' && url.startsWith('https://{host}/')) return ownHost == null; // AzuraCast template
+  return ownHost != null ? u.host == ownHost : hosts.contains(u.host);
+}
+
+String? _cleanString(Object? v, int max) => v is String && v.length <= max && !v.contains(RegExp(r'[\x00-\x1f\x7f]')) ? v : null;
+
+List<String>? _cleanList(Object? v, int maxItems, int maxLen, {bool Function(String)? ok}) {
+  if (v is! List || v.length > maxItems) return null;
+  final out = <String>[];
+  for (final x in v) {
+    final s = _cleanString(x, maxLen);
+    if (s == null || (ok != null && !ok(s))) return null;
+    out.add(s);
+  }
+  return out;
+}
+
+/// The strict check of a downloaded registry document; returns the cleaned document.
+/// Throws [FormatException] when it is broken or over the caps.
+Map<String, Object?> cleanRegistryUpdate(Object? root) {
+  if (root is! Map) throw const FormatException('registry: not an object');
+  final rawProviders = root['providers'];
+  final rawStations = root['stations'];
+  if (rawProviders is! Map || rawStations is! List) throw const FormatException('registry: no providers or stations');
+  if (rawProviders.length > maxRegistryUpdateProviders) throw const FormatException('registry: too many providers');
+  if (rawStations.length > maxRegistryUpdateStations) throw const FormatException('registry: too many stations');
+  final bundledProbe = ProgrammeRegistry.builtIn.providers.values
+      .where((p) => p.type == 'azuracast')
+      .map((p) => p.probePathRegex?.pattern)
+      .firstOrNull;
+
+  final providers = <String, Object?>{};
+  for (final e in rawProviders.entries) {
+    final id = e.key, v = e.value;
+    if (id is! String || !_idPattern.hasMatch(id) || v is! Map) continue;
+    if (!v.keys.every(_providerFields.contains)) continue;
+    final type = v['type'];
+    if (type is! String || !_providerTypes.contains(type)) continue;
+    final hosts = _cleanList(v['hosts'], 20, 253, ok: isPlainPublicDnsName);
+    if (hosts == null || (type != 'azuracast' && hosts.isEmpty)) continue;
+    final label = _cleanString(v['label'], 100);
+    final tz = v['file_timezone'];
+    if (tz is! String || (tz != 'station' && tz != 'UTC' && euZoneByName(tz) == null)) continue;
+    final template = v['url_template'];
+    if (template != null) {
+      if (template is! String) continue;
+      // AzuraCast: only the station's own host ({host}); the others: their listed hosts
+      final own = template.startsWith('https://{host}/');
+      if (own != (type == 'azuracast') || !_registryUrlOk(template, hosts: hosts.toSet())) continue;
+    }
+    final si = v['si_url'];
+    if (si != null && (si is! String || !_registryUrlOk(si, hosts: hosts.toSet()))) continue;
+    final probe = v['probe'];
+    if (probe != null) {
+      // remote regular expressions are never compiled: only the bundled probe is accepted
+      if (type != 'azuracast' || probe is! Map || probe['stream_path_regex'] != bundledProbe) continue;
+    }
+    bool dayOk(Object? d) => d == null || (d is int && d >= 0 && d <= 30);
+    if (!dayOk(v['days_ahead']) || !dayOk(v['days_back'])) continue;
+    providers[id] = {
+      'type': type,
+      'label': ?label,
+      'hosts': hosts,
+      'file_timezone': tz,
+      'days_ahead': ?v['days_ahead'],
+      'days_back': ?v['days_back'],
+      'url_template': ?template,
+      'probe': ?probe,
+    };
+  }
+
+  final stations = <Object?>[];
+  final keys = <String>{};
+  for (final s in rawStations) {
+    if (s is! Map || !s.keys.every(_stationFields.contains)) continue;
+    final key = s['key'], provider = s['provider'], match = s['match'];
+    if (key is! String || !_idPattern.hasMatch(key) || !keys.add(key)) continue;
+    if (provider is! String || !providers.containsKey(provider) || match is! Map) continue;
+    if (!match.keys.every(_matchFields.contains)) continue;
+    final names = _cleanList(s['names'], 20, 100);
+    if (names == null || names.isEmpty) continue;
+    final country = s['country'];
+    if (country is! String || !RegExp(r'^([A-Z]{2})?$').hasMatch(country)) continue;
+    final homepage = _cleanList(match['homepage_hosts'] ?? const [], 20, 253, ok: isPlainPublicDnsName);
+    final stream = _cleanList(match['stream_hosts'] ?? const [], 20, 254, ok: (h) => isPlainPublicDnsName(h, allowLeadingDot: true));
+    final paths = _cleanList(match['stream_path_contains'] ?? const [], 20, 100);
+    if (homepage == null || stream == null || paths == null) continue;
+    final p = providers[provider]! as Map;
+    final hosts = (p['hosts']! as List).cast<String>().toSet();
+    final rawParams = s['params'] ?? const {};
+    if (rawParams is! Map || rawParams.length > 12) continue;
+    final params = <String, String>{};
+    var ok = true;
+    for (final e in rawParams.entries) {
+      final name = e.key, value = _cleanString(e.value, 400);
+      if (name is! String || !_paramName.hasMatch(name) || value == null) {
+        ok = false;
+        break;
+      }
+      params[name] = value;
+    }
+    if (!ok) continue;
+    if (p['type'] == 'azuracast') {
+      final host = params['host'];
+      if (host == null || !isPlainPublicDnsName(host)) continue;
+      if (params.containsKey('shortcode') && !RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(params['shortcode']!)) continue;
+      if (params.entries.any((e) => e.value.startsWith('http') && !_registryUrlOk(e.value, ownHost: host))) continue;
+    } else if (params.values.any((v) => v.contains('://') && !_registryUrlOk(v, hosts: hosts))) {
+      continue;
+    }
+    stations.add({
+      'key': key,
+      'names': names,
+      'country': country,
+      'match': {'homepage_hosts': homepage, 'stream_hosts': stream, 'stream_path_contains': paths},
+      'provider': provider,
+      'params': params,
+    });
+  }
+  return {'version': root['version'], 'providers': providers, 'stations': stations};
 }

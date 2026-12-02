@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:maprisma_core_kit/files.dart';
 
+import 'continents.dart';
 import 'programme.dart';
 import 'programme_registry.dart';
 import 'safe_net.dart';
@@ -451,7 +452,11 @@ class ProgrammeService {
        http = http ?? const DefaultProgrammeHttpClient(),
        clock = clock ?? epochNow;
 
-  final ProgrammeRegistry registry;
+  /// The bundled registry, or the effective one after guide updates (SPEC §10.1).
+  ProgrammeRegistry registry;
+
+  /// Continents switched off in Settings: no guides at all there (not even AzuraCast).
+  Set<String> disabledContinents = const {};
   final ProgrammeCache cache;
   final ProgrammeHttpClient http;
   final LocalZone zone;
@@ -464,6 +469,10 @@ class ProgrammeService {
   /// The station's source: registry match, else the AzuraCast probe on its own https
   /// stream host (`/listen/<shortcode>/…`), else null (no guide).
   ProgrammeSource? sourceFor(RadioStation st) {
+    if (disabledContinents.isNotEmpty &&
+        disabledContinents.contains(continentForStation(st.countryCode, st.lat, st.lon))) {
+      return null;
+    }
     final hit = registry.match(st);
     if (hit != null) {
       final p = registry.providers[hit.providerId];
