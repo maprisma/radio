@@ -112,8 +112,10 @@ class SongLogStore {
 
   bool record(RadioStation station, String title) {
     final clipped = cleanLabelText(title, maxLength: 180);
+    // the station name is clipped the same way: a long name sent as the ICY title is no song
     if (clipped.isEmpty ||
-        clipped.toLowerCase() == station.displayName.toLowerCase()) {
+        clipped.toLowerCase() ==
+            cleanLabelText(station.displayName, maxLength: 180).toLowerCase()) {
       return false;
     }
     if (_items.isNotEmpty &&

@@ -3216,7 +3216,7 @@ dependencies = [
 
 [[package]]
 name = "maprisma-radio-bar"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "libc",
  "libcosmic",

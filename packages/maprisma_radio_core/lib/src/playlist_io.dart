@@ -44,10 +44,10 @@ RadioStation? createCustomStation({
     name: cleanName.isEmpty ? cleanLabelText(url) : cleanName,
     streamUrl: url,
     homepage: isSafeStreamUrl(homepage) ? homepage.trim() : '',
-    country: country.trim(),
-    countryCode: countryCode.trim().toUpperCase(),
-    state: state.trim(),
-    tags: tags,
+    country: cleanMetaField(country, maxPlaceLabelLength),
+    countryCode: cleanMetaField(countryCode, maxCountryCodeLength).toUpperCase(),
+    state: cleanMetaField(state, maxPlaceLabelLength),
+    tags: cleanTagList(tags),
     group: (cleanGroup != null && cleanGroup.isNotEmpty) ? cleanGroup : null,
   );
 }

@@ -3,6 +3,43 @@ import 'dart:io';
 
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
+/// Keys read with a fixed type; a value of another type is dropped so the default applies.
+const Set<String> _stringSettings = {
+  'language',
+  'appearance',
+  'corners',
+  'map_skin',
+  'last_view',
+};
+const Set<String> _boolSettings = {
+  'show_borders',
+  'auto_rotate',
+  'day_night',
+  'screenshot_key',
+  'favorites_open',
+  'drawer_open',
+  'ai_token_hint',
+  'muted',
+};
+const Set<String> _numberSettings = {'volume', 'left_width', 'right_width'};
+
+/// Type-tolerant settings: string keys only, known fields of the wrong type (or non-finite
+/// numbers) removed, so a hand-edited or damaged `settings.json` falls back to defaults
+/// instead of throwing at start-up or while a widget is built.
+Map<String, dynamic> sanitizeSettings(Map<dynamic, dynamic> raw) {
+  final out = <String, dynamic>{};
+  raw.forEach((key, value) {
+    if (key is! String) return;
+    if (_stringSettings.contains(key) && value is! String) return;
+    if (_boolSettings.contains(key) && value is! bool) return;
+    if (_numberSettings.contains(key) && !(value is num && value.isFinite)) {
+      return;
+    }
+    out[key] = value;
+  });
+  return out;
+}
+
 /// Persistent settings store at `~/.config/maprisma-radio/settings.json`.
 class SettingsStore {
   SettingsStore(this.filePath);
@@ -14,7 +51,7 @@ class SettingsStore {
       final raw = readRegularNoFollow(filePath);
       if (raw.trim().isEmpty) return {};
       final decoded = jsonDecode(raw);
-      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      if (decoded is Map) return sanitizeSettings(decoded);
     } on Object {
       // Missing or invalid settings default to empty map.
     }

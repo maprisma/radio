@@ -36,6 +36,33 @@ String cleanLabelText(String raw, {int maxLength = maxStationLabelLength}) {
   return clean;
 }
 
+/// Longest country, region or language label that is kept.
+const int maxPlaceLabelLength = 80;
+
+/// Longest country code kept (ISO codes have 2 letters; a few sources send 3).
+const int maxCountryCodeLength = 8;
+
+/// Longest codec label kept (e.g. "AAC+", "MP3").
+const int maxCodecLength = 16;
+
+/// Longest single tag kept.
+const int maxTagLength = 100;
+
+/// A country / region / language / codec field: one clean line, capped at [maxLength].
+String cleanMetaField(String? raw, int maxLength) =>
+    cleanLabelText(raw ?? '', maxLength: maxLength);
+
+/// Tags: each one cleaned and capped, empty ones dropped, at most [maxCount] kept.
+List<String> cleanTagList(Iterable<String> raw, {int maxCount = 32}) {
+  final out = <String>[];
+  for (final t in raw.take(maxCount * 4)) {
+    final clean = cleanLabelText(t, maxLength: maxTagLength);
+    if (clean.isNotEmpty) out.add(clean);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
 /// A JSON number as a bounded int; 0 for anything else (huge numbers decode to Infinity).
 int _jInt(Object? v) =>
     v is num && v.isFinite ? v.clamp(-0x7fffffff, 0x7fffffff).toInt() : 0;
@@ -253,12 +280,10 @@ class RadioStation {
 
     final tagText = _jStr(json['tags']) ?? '';
     // only the first 4 KiB of tags are looked at (12 are kept): a huge tag list costs nothing
-    final rawTags = (tagText.length > 4096 ? tagText.substring(0, 4096) : tagText)
-        .split(',')
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .take(12)
-        .toList();
+    final rawTags = cleanTagList(
+      (tagText.length > 4096 ? tagText.substring(0, 4096) : tagText).split(','),
+      maxCount: 12,
+    );
 
     double? parseCoord(Object? v) {
       if (v is num) return v.toDouble();
@@ -279,9 +304,10 @@ class RadioStation {
         rawLon <= 180 &&
         !(rawLat.abs() < 0.0001 && rawLon.abs() < 0.0001);
 
-    final countryCode = (_jStr(json['countrycode']) ?? '')
-        .trim()
-        .toUpperCase();
+    final countryCode = cleanMetaField(
+      _jStr(json['countrycode']),
+      maxCountryCodeLength,
+    ).toUpperCase();
     double? finalLat = validGeo ? rawLat : null;
     double? finalLon = validGeo ? rawLon : null;
     var estimatedGeo = false;
@@ -304,11 +330,11 @@ class RadioStation {
       homepage: isSafeStreamUrl(homepage) ? homepage : '',
       favicon: isSafeStreamUrl(favicon) ? favicon : '',
       tags: rawTags,
-      country: _cleanCountry(_jStr(json['country']) ?? ''),
+      country: _cleanCountry(cleanMetaField(_jStr(json['country']), maxPlaceLabelLength)),
       countryCode: countryCode,
-      state: (_jStr(json['state']) ?? '').trim(),
-      language: (_jStr(json['language']) ?? '').trim(),
-      codec: (_jStr(json['codec']) ?? '').trim().toUpperCase(),
+      state: cleanMetaField(_jStr(json['state']), maxPlaceLabelLength),
+      language: cleanMetaField(_jStr(json['language']), maxPlaceLabelLength),
+      codec: cleanMetaField(_jStr(json['codec']), maxCodecLength).toUpperCase(),
       bitrate: _jInt(json['bitrate']),
       votes: _jInt(json['votes']),
       clickCount: _jInt(json['clickcount']),
@@ -342,12 +368,12 @@ class RadioStation {
     }
     final rawTags = json['tags'];
     final tags = rawTags is List
-        ? rawTags.take(32).whereType<String>().map((t) => t.length > 200 ? t.substring(0, 200) : t).toList()
+        ? cleanTagList(rawTags.take(128).whereType<String>())
         : const <String>[];
-    final cc =
-        (_jStr(json['countryCode']) ?? _jStr(json['country_code']) ?? '')
-            .trim()
-            .toUpperCase();
+    final cc = cleanMetaField(
+      _jStr(json['countryCode']) ?? _jStr(json['country_code']),
+      maxCountryCodeLength,
+    ).toUpperCase();
     var lat = _jDouble(json['lat']);
     var lon = _jDouble(json['lon']);
     var estimatedGeo =
@@ -371,11 +397,11 @@ class RadioStation {
       homepage: _safeUrlOrEmpty(_jStr(json['homepage'])),
       favicon: _safeUrlOrEmpty(_jStr(json['favicon'])),
       tags: tags,
-      country: _jStr(json['country']) ?? '',
+      country: cleanMetaField(_jStr(json['country']), maxPlaceLabelLength),
       countryCode: cc,
-      state: _jStr(json['state']) ?? '',
-      language: _jStr(json['language']) ?? '',
-      codec: _jStr(json['codec']) ?? '',
+      state: cleanMetaField(_jStr(json['state']), maxPlaceLabelLength),
+      language: cleanMetaField(_jStr(json['language']), maxPlaceLabelLength),
+      codec: cleanMetaField(_jStr(json['codec']), maxCodecLength),
       bitrate: _jInt(json['bitrate']),
       votes: _jInt(json['votes']),
       clickCount:

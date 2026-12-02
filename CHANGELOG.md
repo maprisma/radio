@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.3 — 2026-12-02
+
+Low findings left from the 0.7.2 review:
+
+- **Songs:** a station whose long name (181–256 characters) arrives as the stream title is no longer logged as a song.
+- **Nicknames:** a nickname made only of control characters clears the nickname (favorites, history, the playing station) instead of leaving an empty name.
+- **Favorites:** a write error (read-only or full config folder) no longer escapes into the window; the list in memory stays current, like history and songs.
+- **Station details:** country, region, country code, language, codec and tags from Radio Browser, the cache, favorites and imports lose control characters and line breaks and are capped.
+- **Settings:** a `settings.json` field of the wrong type (for example a number for the language) falls back to its default instead of failing at start-up or while the window is drawn.
+- **Topic Search:** episode titles, show titles and broadcasters from ARD Audiothek, the public radio feeds, iTunes and the cache or queue are cleaned and capped like station names; summaries lose control characters and are cut without splitting emoji.
+
 ## 0.7.2 — 2026-12-01
 
 Low findings from the second review round:

@@ -37,11 +37,14 @@ String asciiLower(String text) {
 /// Items taken from one provider answer (like the RSS parser's cap).
 const int maxProviderItems = 120;
 
+/// Longest episode summary kept (provider summaries are cut at this length with "…").
+const int maxSummaryLength = 400;
+
 /// Longest episode duration accepted (one week).
 const int maxDurationSeconds = 7 * 86400;
 
 // No URL in this agent: some broadcaster CDNs (CBC/Akamai) stall requests whose agent holds a URL.
-const String topicUserAgent = 'MaprismaRadio/0.7.2 (Maprisma app)';
+const String topicUserAgent = 'MaprismaRadio/0.7.3 (Maprisma app)';
 const int maxTopicResponseBytes = 2 * 1024 * 1024; // 2 MiB hard cap
 
 /// Validates that [url] is a safe, non-local `https://` URL.
@@ -107,13 +110,10 @@ class AudioContribution {
     streamUrl: audioUrl,
     homepage: isSafeHttpsUrl(webUrl) ? webUrl : '',
     favicon: isSafeStreamUrl(coverUrl) ? coverUrl : '',
-    country: broadcaster,
-    state: showTitle,
-    language: language,
-    tags: [
-      if (broadcaster.isNotEmpty) broadcaster,
-      if (showTitle.isNotEmpty) showTitle,
-    ],
+    country: cleanMetaField(broadcaster, maxPlaceLabelLength),
+    state: cleanMetaField(showTitle, maxPlaceLabelLength),
+    language: cleanMetaField(language, maxPlaceLabelLength),
+    tags: cleanTagList([broadcaster, showTitle]),
   );
 
   Map<String, dynamic> toJson() => {
@@ -133,7 +133,8 @@ class AudioContribution {
 
   static AudioContribution? fromJson(Map<String, dynamic> json) {
     final id = (_tStr(json['id']) ?? '').trim();
-    final title = (_tStr(json['title']) ?? '').trim();
+    // cached and queued episodes are cleaned like fresh provider results
+    final title = cleanLabelText(_tStr(json['title']) ?? '');
     final audioUrl = (_tStr(json['audioUrl']) ?? '').trim();
     final providerId = (_tStr(json['providerId']) ?? '').trim();
     if (id.isEmpty ||
@@ -148,12 +149,12 @@ class AudioContribution {
     return AudioContribution(
       id: id,
       title: title,
-      broadcaster: (_tStr(json['broadcaster']) ?? '').trim(),
-      showTitle: (_tStr(json['showTitle']) ?? '').trim(),
-      summary: (_tStr(json['summary']) ?? '').trim(),
-      publishedAt: (_tStr(json['publishedAt']) ?? '').trim(),
+      broadcaster: cleanLabelText(_tStr(json['broadcaster']) ?? ''),
+      showTitle: cleanLabelText(_tStr(json['showTitle']) ?? ''),
+      summary: cleanLabelText(_tStr(json['summary']) ?? '', maxLength: maxSummaryLength),
+      publishedAt: cleanLabelText(_tStr(json['publishedAt']) ?? '', maxLength: 64),
       durationSec: rawDuration < 0 ? 0 : rawDuration,
-      language: (_tStr(json['language']) ?? '').trim().toLowerCase(),
+      language: cleanMetaField(_tStr(json['language']), 16).toLowerCase(),
       audioUrl: audioUrl,
       coverUrl: isSafeStreamUrl(cover) ? cover : '',
       webUrl: isSafeStreamUrl(web) ? web : '',
@@ -573,7 +574,7 @@ class ArdAudiothekProvider implements TopicSearchProvider {
     for (final raw in nodes.take(maxProviderItems)) {
       if (raw is! Map) continue;
       final id = '${raw['id'] ?? ''}'.trim();
-      final title = _cleanWhitespace('${raw['title'] ?? ''}');
+      final title = cleanLabelText('${raw['title'] ?? ''}');
       if (id.isEmpty || title.isEmpty) continue;
 
       final audios = raw['audios'];
@@ -597,13 +598,13 @@ class ArdAudiothekProvider implements TopicSearchProvider {
 
       final programSet = raw['programSet'];
       final showTitle = programSet is Map
-          ? _cleanWhitespace('${programSet['title'] ?? ''}')
+          ? cleanLabelText('${programSet['title'] ?? ''}')
           : '';
       final pubService = programSet is Map
           ? programSet['publicationService']
           : null;
       final serviceTitle = pubService is Map
-          ? _cleanWhitespace('${pubService['title'] ?? ''}')
+          ? cleanLabelText('${pubService['title'] ?? ''}')
           : '';
       final broadcaster = _classifyArdBroadcaster(serviceTitle, showTitle);
 
@@ -1012,7 +1013,7 @@ class PublicRadioRssProvider implements TopicSearchProvider {
     required CuratedRssFeed feed,
     required String fallbackCover,
   }) {
-    final title = _cleanWhitespace(
+    final title = cleanLabelText(
       _decodeXmlEntities(
         _stripCdata(_extractTagText(block, blockLower, 'title')),
       ),
@@ -1259,10 +1260,10 @@ class ItunesPodcastProvider implements TopicSearchProvider {
     for (final raw in results.take(maxProviderItems)) {
       if (raw is! Map) continue;
       final audioUrl = (_tStr(raw['episodeUrl']) ?? '').trim();
-      final title = _cleanWhitespace('${raw['trackName'] ?? ''}');
+      final title = cleanLabelText('${raw['trackName'] ?? ''}');
       if (title.isEmpty || !isSafeStreamUrl(audioUrl)) continue;
 
-      final showTitle = _cleanWhitespace('${raw['collectionName'] ?? ''}');
+      final showTitle = cleanLabelText('${raw['collectionName'] ?? ''}');
       final rawDesc =
           (_tStr(raw['description'])) ??
           (_tStr(raw['shortDescription'])) ??
@@ -1664,9 +1665,6 @@ String _shortHash(String input) {
   return h.toRadixString(16).padLeft(8, '0');
 }
 
-String _cleanWhitespace(String raw) =>
-    raw.replaceAll(RegExp(r'\s+'), ' ').trim();
-
 String _stripCdata(String raw) {
   final trimmed = raw.trim();
   if (trimmed.startsWith('<![CDATA[') && trimmed.endsWith(']]>')) {
@@ -1675,12 +1673,15 @@ String _stripCdata(String raw) {
   return raw;
 }
 
-String _stripHtmlAndCollapse(String raw, {int maxChars = 400}) {
+String _stripHtmlAndCollapse(String raw, {int maxChars = maxSummaryLength}) {
   if (raw.isEmpty) return '';
   final noTags = raw.replaceAll(RegExp(r'<[^>]*>'), ' ');
-  final cleaned = _cleanWhitespace(_decodeXmlEntities(noTags));
+  // one line: control characters and whitespace runs become single spaces
+  final decoded = _decodeXmlEntities(noTags);
+  final cleaned = cleanLabelText(decoded, maxLength: decoded.length + 1);
   if (cleaned.length <= maxChars) return cleaned;
-  return '${cleaned.substring(0, maxChars - 1)}…';
+  // cut without splitting a surrogate pair (emoji)
+  return '${cleanLabelText(cleaned, maxLength: maxChars - 1)}…';
 }
 
 bool _isValidUnicodeScalar(int? code) =>

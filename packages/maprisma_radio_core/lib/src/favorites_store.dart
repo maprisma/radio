@@ -64,16 +64,22 @@ class FavoritesStore {
   }
 
   /// Saves current favorites atomically with a file lock.
+  /// Write errors (read-only or full config folder) are swallowed like in the other stores,
+  /// so they never escape the UI callbacks; the in-memory list stays current.
   void save() {
-    final parent = File(filePath).parent.path;
-    makePrivateFolder(parent);
-    final payload = jsonEncode({
-      'version': 1,
-      'favorites': [for (final s in _items) s.toJson()],
-    });
-    withFileLock('$filePath.lock', () {
-      atomicPrivateWrite(filePath, payload);
-    });
+    try {
+      final parent = File(filePath).parent.path;
+      makePrivateFolder(parent);
+      final payload = jsonEncode({
+        'version': 1,
+        'favorites': [for (final s in _items) s.toJson()],
+      });
+      withFileLock('$filePath.lock', () {
+        atomicPrivateWrite(filePath, payload);
+      });
+    } on Object {
+      // Favorites write failure must not break the UI.
+    }
   }
 
   /// Adds [station] to favorites if not present. Returns true if added.
@@ -127,10 +133,11 @@ class FavoritesStore {
   bool rename(String uuid, String? customName) {
     final idx = indexOf(uuid);
     if (idx < 0) return false;
-    final trimmed = customName?.trim() ?? '';
+    // cleaned before the empty check: a nickname of only control characters clears it
+    final clean = cleanLabelText(customName ?? '');
     _items[idx] = _items[idx].copyWith(
-      customName: trimmed.isEmpty ? null : trimmed,
-      clearCustomName: trimmed.isEmpty,
+      customName: clean.isEmpty ? null : clean,
+      clearCustomName: clean.isEmpty,
     );
     save();
     return true;

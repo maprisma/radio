@@ -279,12 +279,12 @@ class MpvRadioPlayer implements RadioPlayer {
     if (_disposed) return;
     final st = _snapshot.station;
     if (st == null || st.uuid != uuid) return;
-    final trimmed = customName?.trim() ?? '';
+    final clean = cleanLabelText(customName ?? '');
     _emit(
       _snapshot.copyWith(
         station: st.copyWith(
-          customName: trimmed.isEmpty ? null : trimmed,
-          clearCustomName: trimmed.isEmpty,
+          customName: clean.isEmpty ? null : clean,
+          clearCustomName: clean.isEmpty,
         ),
       ),
     );
@@ -351,7 +351,7 @@ class MpvRadioPlayer implements RadioPlayer {
         '--demuxer-max-bytes=4MiB',
         '--demuxer-readahead-secs=5',
         '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1',
-        '--user-agent=MaprismaRadio/0.7.2',
+        '--user-agent=MaprismaRadio/0.7.3',
         '--volume=${_snapshot.volume.round()}',
         if (_snapshot.muted) '--mute=yes',
         '--input-ipc-server=$socketPath',
@@ -1048,12 +1048,12 @@ class FakeRadioPlayer implements RadioPlayer {
   void updateStationLabel(String uuid, String? customName) {
     final st = _snapshot.station;
     if (st == null || st.uuid != uuid) return;
-    final trimmed = customName?.trim() ?? '';
+    final clean = cleanLabelText(customName ?? '');
     emitForTest(
       _snapshot.copyWith(
         station: st.copyWith(
-          customName: trimmed.isEmpty ? null : trimmed,
-          clearCustomName: trimmed.isEmpty,
+          customName: clean.isEmpty ? null : clean,
+          clearCustomName: clean.isEmpty,
         ),
       ),
     );

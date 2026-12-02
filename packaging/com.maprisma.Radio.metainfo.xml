@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.7.3" date="2026-12-02">
+      <description>
+        <p>Cleaner labels and sturdier settings: country, region, codec, tags and episode titles are cleaned of control characters and capped, a nickname of only control characters clears it, favorites write errors no longer break the window, and a damaged settings file falls back to defaults.</p>
+      </description>
+    </release>
     <release version="0.7.2" date="2026-12-01">
       <description>
         <p>Sturdier local data: a bad entry in the history or song log no longer empties the list, large favorites exports import again, station names are cleaned of control characters and capped, and the bar icon reads its settings with a size limit.</p>

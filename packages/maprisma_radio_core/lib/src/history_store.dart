@@ -150,11 +150,11 @@ class HistoryStore {
   bool renameStation(String uuid, String? customName) {
     final idx = _items.indexWhere((e) => e.station.uuid == uuid);
     if (idx < 0) return false;
-    final trimmed = customName?.trim() ?? '';
+    final clean = cleanLabelText(customName ?? '');
     _items[idx] = _items[idx].copyWith(
       station: _items[idx].station.copyWith(
-        customName: trimmed.isEmpty ? null : trimmed,
-        clearCustomName: trimmed.isEmpty,
+        customName: clean.isEmpty ? null : clean,
+        clearCustomName: clean.isEmpty,
       ),
     );
     save();
