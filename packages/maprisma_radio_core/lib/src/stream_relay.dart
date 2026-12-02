@@ -41,8 +41,10 @@ const int maxUpstreamHeaderLines = 128;
 const int maxManifestBytes = 1024 * 1024;
 
 /// Cap for the URIs of one HLS playlist and for the resources one relay remembers.
-const int maxHlsUris = 5000;
-const int maxRelayResources = 4096;
+/// The resource cap is twice the per-playlist cap, so one rewritten playlist never evicts its own
+/// entries; eviction is least-recently-used, segments before playlists, never the root.
+const int maxHlsUris = 4000;
+const int maxRelayResources = 8192;
 
 /// Cap for a forwarded header value (icy-name, content-type …).
 const int maxForwardedHeaderValue = 256;
@@ -1105,11 +1107,15 @@ class StreamRelay {
   _Resource _register(Uri url, _ResKind kind) {
     final key = '${kind.index} $url';
     final known = _byUrl[key];
-    if (known != null && _resources.containsKey(known)) return _resources[known]!;
+    if (known != null && _resources.containsKey(known)) return _touch(known);
     while (_resources.length >= maxRelayResources) {
-      final oldest = _resources.keys.firstWhere((k) => _resources[k]!.kind != _ResKind.root, orElse: () => '');
-      if (oldest.isEmpty) break;
-      final r = _resources.remove(oldest)!;
+      // least recently used first: old segments before playlists; the root stays
+      var victim = _resources.keys.firstWhere((k) => _resources[k]!.kind == _ResKind.raw, orElse: () => '');
+      if (victim.isEmpty) {
+        victim = _resources.keys.firstWhere((k) => _resources[k]!.kind == _ResKind.hlsPlaylist, orElse: () => '');
+      }
+      if (victim.isEmpty) break;
+      final r = _resources.remove(victim)!;
       _byUrl.remove('${r.kind.index} ${r.url}');
     }
     final name = switch (kind) {
@@ -1120,6 +1126,13 @@ class StreamRelay {
     final r = _Resource(_randomToken(), url, kind, name);
     _resources[r.id] = r;
     _byUrl[key] = r.id;
+    return r;
+  }
+
+  /// Marks a resource as just used (moves it to the end of the eviction order).
+  _Resource _touch(String id) {
+    final r = _resources.remove(id)!;
+    _resources[id] = r;
     return r;
   }
 
@@ -1153,7 +1166,7 @@ class StreamRelay {
         await res.close();
         return;
       }
-      final resource = _resources[parts[2]];
+      final resource = _resources.containsKey(parts[2]) ? _touch(parts[2]) : null;
       if (resource == null) {
         res.statusCode = HttpStatus.notFound;
         await res.close();

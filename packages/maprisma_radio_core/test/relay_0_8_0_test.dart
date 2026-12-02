@@ -613,6 +613,55 @@ void main() {
     });
   });
 
+  group('agy round 2', () {
+    test('a long-running live HLS stream keeps its variant playlist (LRU, segments evicted first)', () async {
+      final net = await fakeNet();
+      var refresh = 0;
+      net.up.routes['hls.example /m.m3u8'] = text(
+        '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlive.m3u8\n',
+        type: 'application/vnd.apple.mpegurl',
+      );
+      net.up.routes['hls.example /live.m3u8'] = (req, s) async {
+        // every refresh brings 1500 new segments (a long day of radio in a few refreshes)
+        final first = refresh++ * 1500;
+        final body = StringBuffer('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:$first\n#EXT-X-MAP:URI="init.mp4"\n');
+        for (var i = first; i < first + 1500; i++) {
+          body.write('#EXTINF:6,\nseg$i.m4s\n');
+        }
+        await text(body.toString(), type: 'application/vnd.apple.mpegurl')(req, s);
+      };
+      net.up.routes['hls.example /init.mp4'] = media(fakeAudio(100), type: 'audio/mp4');
+      final r = await relayFor('http://hls.example/m.m3u8');
+      final variant = Uri.parse(const LineSplitter().convert((await fetch(r.relay.playUrl)).text).last);
+      Uri? init;
+      for (var round = 0; round < 8; round++) {
+        final got = await fetch(variant);
+        expect(got.status, 200, reason: 'refresh $round');
+        final lines = const LineSplitter().convert(got.text);
+        init = Uri.parse(RegExp(r'URI="([^"]+)"').firstMatch(got.text)!.group(1)!);
+        expect((await fetch(init)).status, 200, reason: 'init after refresh $round');
+        expect((await fetch(Uri.parse(lines[lines.indexWhere((l) => l.startsWith('#EXTINF')) + 1]))).status, isNot(404));
+      }
+      expect(r.refusals, isEmpty);
+    });
+
+    test('one VOD playlist at the URI cap keeps all of its own entries', () async {
+      final net = await fakeNet();
+      final body = StringBuffer('#EXTM3U\n#EXT-X-TARGETDURATION:6\n');
+      for (var i = 0; i < maxHlsUris; i++) {
+        body.write('#EXTINF:6,\ns$i.ts\n');
+      }
+      body.write('#EXT-X-ENDLIST\n');
+      net.up.routes['hls.example /vod.m3u8'] = text(body.toString(), type: 'application/vnd.apple.mpegurl');
+      net.up.routes['hls.example /s0.ts'] = media(fakeAudio(500), type: 'video/mp2t');
+      final r = await relayFor('http://hls.example/vod.m3u8');
+      final lines = const LineSplitter().convert((await fetch(r.relay.playUrl)).text);
+      final first = Uri.parse(lines[lines.indexWhere((l) => l.startsWith('#EXTINF')) + 1]);
+      expect((await fetch(first)).status, 200);
+      expect(maxRelayResources, greaterThan(maxHlsUris + 1));
+    });
+  });
+
   group('relay access', () {
     test('requests without or with a wrong token get 404, other methods 405', () async {
       final net = await fakeNet();
