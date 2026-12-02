@@ -325,6 +325,39 @@ void main() {
     });
   });
 
+  test('lists made by tools/guides/mkguides.py install with every station', () async {
+    final mk = File('../../tools/guides/mkguides.py');
+    final py = Process.runSync('python3', ['--version']);
+    if (!mk.existsSync() || py.exitCode != 0) {
+      markTestSkipped('python3 or mkguides.py missing');
+      return;
+    }
+    final tmp = Directory.systemTemp.createTempSync('radio-mkguides-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final out = p.join(tmp.path, 'guides');
+    final r = Process.runSync('python3', ['-I', mk.path, '../../data/programme_sources.json', out, '--version', '7', '--date', '2026-12-02']);
+    expect(r.exitCode, 0, reason: '${r.stderr}');
+    final signer = TestSigner(tmp.path);
+    final files = <String, String>{
+      for (final f in Directory(out).listSync().whereType<File>()) p.basename(f.path): f.readAsStringSync(),
+    };
+    files['index.json.sig'] = signer.sign(files['index.json']!);
+    final store = GuideStore(p.join(tmp.path, 'installed'),
+        clientFor: (max) => FakeGuideHttp(files, max, []), publicKey: signer.publicKey);
+    final index = await store.checkIndex();
+    expect(index.version, 7);
+    var total = 0;
+    for (final id in guideContinents) {
+      final reg = await store.installContinent(id, index);
+      expect(reg.stations.length, index.continents[id]!.stations, reason: id);
+      total += reg.stations.length;
+    }
+    final bundled = ProgrammeRegistry.builtIn;
+    expect(total, bundled.stations.where((s) => registryContinent(s) != null).length);
+    final eff = effectiveProgrammeRegistry(bundled, store.loadInstalled(), store.readState());
+    expect(eff.stations.map((s) => s.key).toSet(), bundled.stations.map((s) => s.key).toSet());
+  });
+
   group('continent station refresh', () {
     late Directory tmp;
     late RadioBrowserClient client;
