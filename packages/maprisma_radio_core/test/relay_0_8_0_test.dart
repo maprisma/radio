@@ -505,6 +505,114 @@ void main() {
     });
   });
 
+  group('agy round 1', () {
+    List<int> id3(int padding) => [
+      0x49, 0x44, 0x33, 3, 0, 0,
+      (padding >> 21) & 0x7f, (padding >> 14) & 0x7f, (padding >> 7) & 0x7f, padding & 0x7f,
+      ...List.filled(padding, 0),
+    ];
+
+    test('a body that does not start in time is an error, never passed through unclassified', () async {
+      final net = await fakeNet();
+      final hls = utf8.encode('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nhttp://10.0.0.1/x.ts\n#EXT-X-ENDLIST\n');
+      net.up.routes['radio.example /slow'] = (req, s) async {
+        s.add(latin1.encode('HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: ${hls.length}\r\n\r\n'));
+        await s.flush();
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+        s.add(hls);
+        await s.flush();
+        await s.close();
+      };
+      final refusals = <String>[];
+      final relay = await StreamRelay.start(Uri.parse('http://radio.example/slow'),
+          onRefused: refusals.add, peekTimeout: const Duration(milliseconds: 300));
+      addTearDown(relay.close);
+      final got = await fetch(relay.playUrl);
+      expect(got.status, HttpStatus.badGateway);
+      expect(got.text, isNot(contains('#EXTM3U')));
+    });
+
+    test('a variant playlist that is not HLS is refused, not streamed raw', () async {
+      final net = await fakeNet();
+      net.up.routes['hls.example /m.m3u8'] = text('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n', type: 'application/vnd.apple.mpegurl');
+      net.up.routes['hls.example /v.m3u8'] = media(fakeAudio(2000), type: 'application/octet-stream');
+      final r = await relayFor('http://hls.example/m.m3u8');
+      final master = await fetch(r.relay.playUrl);
+      final variant = Uri.parse(const LineSplitter().convert(master.text).last);
+      expect(variant.path, endsWith('/index.m3u8'));
+      expect((await fetch(variant)).status, HttpStatus.badGateway);
+      expect(r.refusals, [relayMsgManifest]);
+    });
+
+    test('#EXTM3U behind an ID3v2 tag is caught (root and segments), also behind a large tag', () async {
+      final net = await fakeNet();
+      final pl = utf8.encode('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nhttp://10.0.0.1/secret.ts\n#EXT-X-ENDLIST\n');
+      expect(classifyBody(Uint8List.fromList([...id3(100), ...pl]), 'application/octet-stream', '/stream'), RelayContentKind.m3u);
+      expect(classifyBody(Uint8List.fromList([...id3(100), ...id3(50), ...pl]), 'audio/mpeg', '/x'), RelayContentKind.m3u);
+      expect(classifyBody(Uint8List.fromList([...id3(100), ...fakeAudio(600)]), 'audio/mpeg', '/x'), RelayContentKind.media);
+      for (final pad in [10, 300000]) {
+        net.up.routes['radio.example /id3-$pad'] = media([...id3(pad), ...pl], type: 'application/octet-stream');
+        final r = await relayFor('http://radio.example/id3-$pad');
+        final got = await fetch(r.relay.playUrl);
+        expect(got.status, HttpStatus.badGateway, reason: '$pad');
+        expect(r.refusals, hasLength(1), reason: '$pad');
+      }
+      // inside HLS: a segment that is an ID3-prefixed playlist
+      net.up.routes['hls.example /p.m3u8'] = text('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nseg.ts\n', type: 'application/vnd.apple.mpegurl');
+      net.up.routes['hls.example /seg.ts'] = media([...id3(10), ...pl], type: 'video/mp2t');
+      final r = await relayFor('http://hls.example/p.m3u8');
+      final seg = Uri.parse(const LineSplitter().convert((await fetch(r.relay.playUrl)).text).last);
+      expect((await fetch(seg)).status, HttpStatus.badGateway);
+      expect(r.refusals, [relayMsgManifest]);
+      // a tag longer than mpv's 1 MiB probe: what follows is invisible to it, served as media
+      final huge = [...id3(maxRelayPeekBytes), ...pl];
+      expect(id3TagEnds(Uint8List.fromList(huge)).single, maxRelayPeekBytes + 10);
+    });
+
+    test('relay names never carry a playlist extension for content it did not rewrite', () async {
+      final net = await fakeNet();
+      net.up.routes['hls.example /p.m3u8'] = text(
+        '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nevil.m3u8\n#EXTINF:6,\nlist.pls\n#EXTINF:6,\ngood.aac\n',
+        type: 'application/vnd.apple.mpegurl',
+      );
+      final r = await relayFor('http://hls.example/p.m3u8');
+      final lines = const LineSplitter().convert((await fetch(r.relay.playUrl)).text).where((l) => !l.startsWith('#')).toList();
+      expect(lines.map((l) => Uri.parse(l).pathSegments.last), ['evil.m3u8.bin', 'list.pls.bin', 'good.aac']);
+      expect(r.relay.playUrl.pathSegments.last, 'stream');
+    });
+
+    test('non-ASCII ICY headers play (cleaned to ASCII), the upstream is always closed', () async {
+      final net = await fakeNet();
+      final closed = Completer<void>();
+      net.up.routes['radio.example /utf8'] = (req, s) async {
+        unawaited(net.up.peerClosed(s).whenComplete(() {
+          if (!closed.isCompleted) closed.complete();
+        }));
+        s.add(latin1.encode('HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 300\r\n'));
+        s.add([...latin1.encode('icy-name: Caf'), 0xc3, 0xa9, ...latin1.encode(' Radio '), 0xe2, 0x80, 0x94, ...latin1.encode(' Jazz\r\n')]);
+        s.add([...latin1.encode('icy-genre: '), 0xd6, ...latin1.encode('sterreich\r\n\r\n')]);
+        s.add(fakeAudio(300));
+        await s.flush();
+      };
+      final r = await relayFor('http://radio.example/utf8');
+      final got = await fetch(r.relay.playUrl);
+      expect(got.status, 200);
+      expect(got.body.length, 300);
+      expect(got.headers.value('icy-name'), 'Caf Radio  Jazz');
+      expect(got.headers.value('icy-genre'), 'sterreich');
+      expect(r.refusals, isEmpty);
+      await closed.future.timeout(const Duration(seconds: 3));
+    });
+
+    test('an upstream that resets the connection gives 502, no unhandled error', () async {
+      final net = await fakeNet();
+      net.up.routes['radio.example /reset'] = (req, s) async => s.destroy();
+      final r = await relayFor('http://radio.example/reset');
+      expect((await fetch(r.relay.playUrl)).status, HttpStatus.badGateway);
+      expect(r.refusals, isEmpty);
+    });
+  });
+
   group('relay access', () {
     test('requests without or with a wrong token get 404, other methods 405', () async {
       final net = await fakeNet();

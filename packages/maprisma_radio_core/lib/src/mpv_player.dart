@@ -462,6 +462,7 @@ class MpvRadioPlayer implements RadioPlayer {
     }
 
     final sock = connected;
+    sock.done.ignore(); // a write to an exited mpv surfaces on the read side, never unhandled
     _socket = sock;
     _socketSub = sock
         .cast<List<int>>()

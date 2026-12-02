@@ -59,12 +59,12 @@ class RelayRefusal implements Exception {
   String toString() => 'RelayRefusal: $message${detail.isEmpty ? '' : ' ($detail)'}';
 }
 
-/// Strips control characters (CR, LF, NUL …) and caps the length of a forwarded header value.
-/// Header values are latin-1 decoded bytes, so bytes from 0x80 stay (UTF-8 station names).
+/// Keeps printable ASCII only (no CR, LF, NUL or other control characters; dart:io also refuses
+/// bytes from 0x80 in header values) and caps the length of a forwarded header value.
 String cleanHeaderValue(String raw, {int maxLength = maxForwardedHeaderValue}) {
   final out = StringBuffer();
   for (final r in raw.runes) {
-    if (r < 0x20 || r == 0x7f || r > 0xff) continue;
+    if (r < 0x20 || r >= 0x7f) continue;
     out.writeCharCode(r);
   }
   var s = out.toString().trim();
@@ -260,6 +260,7 @@ class _HttpReader {
   _HttpReader(this._socket, this._idle, {required this.onClosed}) {
     _sub = _socket.listen(_onData, onError: _onError, onDone: _onDone, cancelOnError: true);
     _headDone.future.ignore(); // errors reach readHead's caller; none go unhandled
+    _socket.done.ignore(); // write errors (reset) surface on the read side
   }
 
   final Socket _socket;
@@ -572,13 +573,46 @@ class _Peeked {
   final Stream<List<int>> rest;
 }
 
-Future<_Peeked> _peek(Stream<List<int>> body, int want, Duration timeout) {
+/// Bytes looked at before a body is classified (more while leading ID3v2 tags last).
+const int relayPeekBytes = 512;
+
+/// Cap for the look-ahead past leading ID3v2 tags. mpv's format probe reads at most 1 MiB, so a
+/// playlist hidden behind a longer tag is never seen by it either.
+const int maxRelayPeekBytes = 2 * 1024 * 1024;
+
+/// End offsets of up to four leading ID3v2 tags (where a demuxer probe looks next).
+List<int> id3TagEnds(Uint8List b) {
+  final ends = <int>[];
+  var off = 0;
+  for (var i = 0; i < 4; i++) {
+    if (b.length < off + 10) break;
+    if (b[off] != 0x49 || b[off + 1] != 0x44 || b[off + 2] != 0x33) break; // "ID3"
+    if (b[off + 3] == 0xff || b[off + 4] == 0xff) break;
+    if ((b[off + 6] | b[off + 7] | b[off + 8] | b[off + 9]) & 0x80 != 0) break;
+    final size = (b[off + 6] << 21) | (b[off + 7] << 14) | (b[off + 8] << 7) | b[off + 9];
+    off += 10 + size + ((b[off + 5] & 0x10) != 0 ? 10 : 0);
+    ends.add(off);
+  }
+  return ends;
+}
+
+/// How many bytes [_peek] wants before classifying [head].
+int _peekNeed(Uint8List head) {
+  final ends = id3TagEnds(head);
+  if (ends.isEmpty) return relayPeekBytes;
+  return min(ends.last + relayPeekBytes, maxRelayPeekBytes);
+}
+
+/// Reads the first bytes of a body (see [_peekNeed]); the rest stays a paused stream. A body that
+/// does not deliver them within [timeout] is an error, never classified on partial data.
+Future<_Peeked> _peek(Stream<List<int>> body, Duration timeout) {
   final done = Completer<_Peeked>();
   final buf = BytesBuilder(copy: false);
   late final StreamSubscription<List<int>> sub;
   late final StreamController<List<int>> rest;
   var restListened = false;
   var ended = false;
+  var want = relayPeekBytes;
   Object? endError;
   Timer? timer;
   void complete() {
@@ -606,7 +640,10 @@ Future<_Peeked> _peek(Stream<List<int>> body, int want, Duration timeout) {
     (chunk) {
       if (!done.isCompleted) {
         buf.add(chunk);
-        if (buf.length >= want) complete();
+        if (buf.length >= want) {
+          want = _peekNeed(buf.toBytes());
+          if (buf.length >= want) complete();
+        }
       } else {
         rest.add(chunk);
       }
@@ -634,7 +671,11 @@ Future<_Peeked> _peek(Stream<List<int>> body, int want, Duration timeout) {
     },
     cancelOnError: true,
   );
-  timer = Timer(timeout, complete);
+  timer = Timer(timeout, () {
+    if (done.isCompleted) return;
+    unawaited(sub.cancel().catchError((Object _) {}));
+    done.completeError(TimeoutException('upstream body did not start in time'));
+  });
   return done.future;
 }
 
@@ -677,6 +718,15 @@ String _baseType(String contentType) => contentType.split(';').first.trim().toLo
 
 /// Classifies a body from its first bytes ([head]), Content-Type and URL path.
 RelayContentKind classifyBody(Uint8List head, String contentType, String path) {
+  // demuxer probes skip a leading ID3v2 tag: a playlist behind one counts as a playlist
+  for (final end in id3TagEnds(head)) {
+    if (end >= head.length) break;
+    var behind = latin1.decode(Uint8List.sublistView(head, end, min(head.length, end + 64)));
+    if (behind.startsWith('\u00ef\u00bb\u00bf')) behind = behind.substring(3);
+    final b = behind.trimLeft().toLowerCase();
+    if (b.startsWith('#extm3u')) return RelayContentKind.m3u;
+    if (b.startsWith('[playlist]')) return RelayContentKind.pls;
+  }
   var text = latin1.decode(head.length > 4096 ? Uint8List.sublistView(head, 0, 4096) : head);
   if (text.startsWith('ï»¿')) text = text.substring(3); // UTF-8 BOM
   final trimmed = text.trimLeft();
@@ -933,12 +983,18 @@ bool tokensEqual(String a, String b) {
   return diff == 0;
 }
 
+final RegExp _manifestExt = RegExp(r'\.(m3u8?|pls|mpd|xspf|asx|smil?|ism|f4m|ffconcat|txt|xml)$', caseSensitive: false);
+
+/// The relay path name of a resource: the upstream file name (segments keep their extension for
+/// ffmpeg's checks), but never a playlist/manifest extension (ffmpeg's HLS probe accepts any
+/// body under a `.m3u8` name). Rewritten HLS playlists are always `index.m3u8`.
 String _safeName(Uri url) {
   final segs = url.pathSegments.where((s) => s.isNotEmpty).toList();
   var name = segs.isEmpty ? 'stream' : segs.last;
   name = name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
   if (name.length > 64) name = name.substring(name.length - 64);
   if (name.isEmpty || name.startsWith('.')) name = 'stream$name';
+  if (_manifestExt.hasMatch(name)) name = '$name.bin';
   return name;
 }
 
@@ -1056,7 +1112,12 @@ class StreamRelay {
       final r = _resources.remove(oldest)!;
       _byUrl.remove('${r.kind.index} ${r.url}');
     }
-    final r = _Resource(_randomToken(), url, kind, kind == _ResKind.root ? 'stream' : _safeName(url));
+    final name = switch (kind) {
+      _ResKind.root => 'stream',
+      _ResKind.hlsPlaylist => 'index.m3u8',
+      _ResKind.raw => _safeName(url),
+    };
+    final r = _Resource(_randomToken(), url, kind, name);
     _resources[r.id] = r;
     _byUrl[key] = r.id;
     return r;
@@ -1132,8 +1193,9 @@ class StreamRelay {
         case _ResKind.root:
           await _serveRoot(res, resource, range, icy);
         case _ResKind.hlsPlaylist:
+          // must be HLS again (rewritten); anything else is refused, never passed through
           final up = await _client.get(resource.url);
-          await _serveFetched(res, up, allowHls: true, allowPlaylist: false, range: null);
+          await _serveFetched(res, up, allowHls: true, allowPlaylist: false, range: null, requireHls: true);
         case _ResKind.raw:
           // segments, keys, init sections: only playlists are refused here (mpv's format
           // whitelist keeps every other manifest type from being opened)
@@ -1237,6 +1299,7 @@ class StreamRelay {
     required bool allowPlaylist,
     required String? range,
     bool strict = true,
+    bool requireHls = false,
   }) async {
     final code = up.statusCode;
     if (code == HttpStatus.requestedRangeNotSatisfiable) {
@@ -1255,13 +1318,17 @@ class StreamRelay {
     }
     final _Peeked peeked;
     try {
-      peeked = await _peek(up.body, 512, peekTimeout);
+      peeked = await _peek(up.body, peekTimeout);
     } on Object {
       up.close();
       rethrow;
     }
     var kind = classifyBody(peeked.head, up.headers['content-type'] ?? '', up.url.path);
     if (!strict && kind == RelayContentKind.refused) kind = RelayContentKind.media;
+    if (requireHls && kind != RelayContentKind.m3u) {
+      up.close();
+      throw const RelayRefusal(relayMsgManifest, 'not HLS where a playlist was expected');
+    }
     switch (kind) {
       case RelayContentKind.refused:
         up.close();
@@ -1275,6 +1342,9 @@ class StreamRelay {
           up.close();
         }
         final text = utf8.decode(all, allowMalformed: true);
+        if (requireHls && !isHlsText(text)) {
+          throw const RelayRefusal(relayMsgManifest, 'not HLS where a playlist was expected');
+        }
         if (kind == RelayContentKind.m3u && isHlsText(text)) {
           if (!allowHls) throw const RelayRefusal(relayMsgManifest, 'HLS where media was expected');
           final rewritten = rewriteHlsPlaylist(text, up.url, (target, k) {
@@ -1295,23 +1365,25 @@ class StreamRelay {
         if (urls.isEmpty) throw const RelayRefusal(relayMsgPlaylist, 'no entries');
         return _PlaylistEntries(urls);
       case RelayContentKind.media:
-        final headers = forwardableHeaders(up.headers);
-        res.statusCode = code == HttpStatus.partialContent ? HttpStatus.partialContent : HttpStatus.ok;
-        res.bufferOutput = false;
-        for (final e in headers.entries) {
-          if (e.key == 'content-length') continue;
-          res.headers.set(e.key, e.value);
-        }
-        final len = headers['content-length'];
-        if (len != null && up.headers['transfer-encoding'] == null) {
-          res.contentLength = int.parse(len);
-        }
         try {
-          // an upstream error or stall ends the body; a short body with a known length makes
-          // close() fail, which drops mpv's connection
-          await res.addStream(_concat(peeked.head, peeked.rest).handleError((Object _) {}));
-        } on Object {
-          // mpv went away
+          final headers = forwardableHeaders(up.headers);
+          res.statusCode = code == HttpStatus.partialContent ? HttpStatus.partialContent : HttpStatus.ok;
+          res.bufferOutput = false;
+          for (final e in headers.entries) {
+            if (e.key == 'content-length') continue;
+            res.headers.set(e.key, e.value);
+          }
+          final len = headers['content-length'];
+          if (len != null && up.headers['transfer-encoding'] == null) {
+            res.contentLength = int.parse(len);
+          }
+          try {
+            // an upstream error or stall ends the body; a short body with a known length makes
+            // close() fail, which drops mpv's connection
+            await res.addStream(_concat(peeked.head, peeked.rest).handleError((Object _) {}));
+          } on Object {
+            // mpv went away
+          }
         } finally {
           up.close();
         }

@@ -147,6 +147,26 @@ void main() {
     expect(net.breaches, isEmpty);
   }, skip: skip);
 
+  test('an ID3-prefixed playlist through the relay never makes mpv connect elsewhere', () async {
+    final net = await fakeNet();
+    final second = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    var hits = 0;
+    second.listen((req) {
+      hits++;
+      req.response.close();
+    });
+    addTearDown(() => second.close(force: true));
+    final pl = utf8.encode('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nhttp://127.0.0.1:${second.port}/a.ts\n#EXT-X-ENDLIST\n');
+    final tag = [0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0x07, 0x68, ...List.filled(1000, 0)];
+    net.up.routes['radio.example /x.m3u8'] = media([...tag, ...pl], type: 'application/octet-stream');
+    final refusals = <String>[];
+    final relay = await StreamRelay.start(Uri.parse('http://radio.example/x.m3u8'), onRefused: refusals.add);
+    addTearDown(relay.close);
+    await runMpv(relay.playUrl.toString(), extra: ['--length=1'], timeout: const Duration(seconds: 20));
+    expect(hits, 0);
+    expect(refusals, isNotEmpty);
+  }, skip: skip);
+
   group('mpv options alone (defence in depth, no relay)', () {
     late HttpServer first;
     late HttpServer second;
