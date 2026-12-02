@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import 'safe_net.dart';
 import 'station.dart';
+import 'stream_relay.dart';
 import 'topic_search.dart';
 
 /// Playback lifecycle status of the live internet radio stream.
@@ -110,8 +111,53 @@ abstract class RadioPlayer {
 
 /// Live internet radio player powered by system `mpv` over UNIX JSON IPC.
 ///
-/// Never invokes a shell; stream URLs are strictly validated as HTTP(S) and passed
-/// over JSON IPC to an isolated `--no-video --no-config --ytdl=no` mpv instance.
+/// Never invokes a shell. mpv never gets a remote URL: every playback goes through a per-play
+/// [StreamRelay] on 127.0.0.1, and mpv is started with [mpvArguments], which keep it on that relay
+/// (no redirects, no youtube-dl, no playlists of its own, http only, a short list of formats).
+
+/// Format demuxers mpv's libavformat may use: audio containers and HLS only, so no manifest type
+/// that names other servers (DASH, concat, IMF …) can be opened.
+const String mpvFormatWhitelist =
+    'aac,ac3,eac3,mp3,ogg,flac,wav,matroska,mov,mpegts,hls,asf,aiff,caf,loas,mpeg,adts';
+
+/// mpv's command line: no URL at all (the relay URL is sent over IPC with `loadfile`), only
+/// options that keep mpv on the local relay.
+List<String> mpvArguments({required String socketPath, required double volume, required bool muted}) => [
+  '--idle=yes',
+  '--no-video',
+  '--no-config',
+  '--no-terminal',
+  '--ytdl=no',
+  '--load-scripts=no',
+  '--load-unsafe-playlists=no',
+  '--demuxer=lavf',
+  '--access-references=yes',
+  '--ordered-chapters=no',
+  '--cover-art-auto=no',
+  '--sub-auto=no',
+  '--audio-file-auto=no',
+  '--autoload-files=no',
+  '--curl-max-redirects=0',
+  '--http-proxy=',
+  '--stream-lavf-o=max_redirects=0,protocol_whitelist=[http,tcp],reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1',
+  '--demuxer-lavf-o=protocol_whitelist=[http,tcp,crypto],format_whitelist=[$mpvFormatWhitelist]',
+  '--audio-display=no',
+  '--force-window=no',
+  '--cache=yes',
+  '--demuxer-max-bytes=4MiB',
+  '--demuxer-readahead-secs=5',
+  '--user-agent=$relayUserAgent',
+  '--volume=${volume.round()}',
+  if (muted) '--mute=yes',
+  '--input-ipc-server=$socketPath',
+];
+
+/// mpv's environment: the app's own without proxy variables (mpv only talks to 127.0.0.1).
+Map<String, String> mpvEnvironment(Map<String, String> base) => {
+  for (final e in base.entries)
+    if (!e.key.toLowerCase().endsWith('_proxy')) e.key: e.value,
+};
+
 /// Longest mpv IPC line accepted (stream metadata arrives through it); longer lines are dropped.
 const int maxMpvIpcLineBytes = 256 * 1024;
 
@@ -169,18 +215,26 @@ class MpvRadioPlayer implements RadioPlayer {
     this.mpvExecutable,
     double initialVolume = 80.0,
     Future<bool> Function(String url)? streamHostCheck,
+    StreamRelayStarter? relayStarter,
   }) : _snapshot = PlaybackSnapshot(volume: initialVolume.clamp(0.0, 100.0)),
-       _streamHostCheck = streamHostCheck ?? hostIsPublic {
+       _streamHostCheck = streamHostCheck ?? hostIsPublic,
+       _relayStarter = relayStarter ?? ((url, onRefused) => StreamRelay.start(url, onRefused: onRefused)) {
     unawaited(cleanupOrphanSockets(File(socketPath).parent.path));
   }
 
   final String socketPath;
   final String? mpvExecutable;
 
-  /// Station URLs come from a directory anyone can edit: refuse hosts that resolve to
-  /// loopback/LAN/non-public addresses before mpv connects (mpv's own later lookup and its
-  /// redirects remain outside this check).
+  /// Early check of the station host (a quick, clear error); the guard itself is the relay,
+  /// which checks every connection, redirect, playlist entry and HLS URI.
   final Future<bool> Function(String url) _streamHostCheck;
+
+  /// Starts the per-play relay; mpv only ever gets its URL.
+  final StreamRelayStarter _relayStarter;
+  StreamRelay? _relay;
+
+  /// The relay of the current playback (tests).
+  StreamRelay? get currentRelay => _relay;
 
   final _controller = StreamController<PlaybackSnapshot>.broadcast();
   final _eofController = StreamController<AudioContribution>.broadcast();
@@ -303,7 +357,7 @@ class MpvRadioPlayer implements RadioPlayer {
       _emit(
         _snapshot.copyWith(
           status: PlaybackStatus.error,
-          errorMessage: 'mpv is not installed',
+          errorMessage: /*i18n*/ 'mpv is not installed',
         ),
       );
       return false;
@@ -321,7 +375,7 @@ class MpvRadioPlayer implements RadioPlayer {
       _emit(
         _snapshot.copyWith(
           status: PlaybackStatus.error,
-          errorMessage: 'The runtime folder for mpv is not private',
+          errorMessage: /*i18n*/ 'The runtime folder for mpv is not private',
         ),
       );
       return false;
@@ -337,30 +391,17 @@ class MpvRadioPlayer implements RadioPlayer {
 
     final Process proc;
     try {
-      proc = await Process.start(exe, [
-        '--idle=yes',
-        '--no-video',
-        '--no-config',
-        '--no-terminal',
-        '--ytdl=no',
-        '--load-scripts=no',
-        '--load-unsafe-playlists=no',
-        '--audio-display=no',
-        '--force-window=no',
-        '--cache=yes',
-        '--demuxer-max-bytes=4MiB',
-        '--demuxer-readahead-secs=5',
-        '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1',
-        '--user-agent=MaprismaRadio/0.7.3',
-        '--volume=${_snapshot.volume.round()}',
-        if (_snapshot.muted) '--mute=yes',
-        '--input-ipc-server=$socketPath',
-      ]);
-    } on Object catch (e) {
+      proc = await Process.start(
+        exe,
+        mpvArguments(socketPath: socketPath, volume: _snapshot.volume, muted: _snapshot.muted),
+        environment: mpvEnvironment(Platform.environment),
+        includeParentEnvironment: false,
+      );
+    } on Object {
       _emit(
         _snapshot.copyWith(
           status: PlaybackStatus.error,
-          errorMessage: 'Could not start mpv: $e',
+          errorMessage: /*i18n*/ 'Could not start mpv',
         ),
       );
       return false;
@@ -413,7 +454,7 @@ class MpvRadioPlayer implements RadioPlayer {
         _emit(
           _snapshot.copyWith(
             status: PlaybackStatus.error,
-            errorMessage: 'Could not connect to mpv IPC socket',
+            errorMessage: /*i18n*/ 'Could not connect to mpv IPC socket',
           ),
         );
       }
@@ -529,6 +570,7 @@ class MpvRadioPlayer implements RadioPlayer {
           _reconnectAttempts = 0;
           _pendingSeekSec = 0.0;
           _generation++;
+          _closeRelay();
           final ended = _snapshot.contribution;
           _emit(
             _snapshot.copyWith(
@@ -655,6 +697,27 @@ class MpvRadioPlayer implements RadioPlayer {
     return title;
   }
 
+  /// Stops the current relay (stop, next station, error, quit).
+  void _closeRelay() {
+    final r = _relay;
+    _relay = null;
+    if (r != null) unawaited(r.close().catchError((Object _) {}));
+  }
+
+  /// The relay refused the stream for good (private address, unsupported manifest …).
+  void _onRelayRefused(int gen, String message) {
+    if (_disposed || _generation != gen || !_wantPlaying) return;
+    _wantPlaying = false;
+    _generation++;
+    _reconnectTimer?.cancel();
+    _connectTimeoutTimer?.cancel();
+    _reconnectAttempts = 0;
+    _onDemandFileLoaded = false;
+    _sendCommand(['stop']);
+    _closeRelay();
+    _emit(_snapshot.copyWith(status: PlaybackStatus.error, errorMessage: message));
+  }
+
   void _scheduleReconnect({String reason = 'Stream unavailable'}) {
     if (_disposed || !_wantPlaying || _snapshot.station == null) return;
     if (_reconnectTimer?.isActive == true) return;
@@ -663,6 +726,7 @@ class MpvRadioPlayer implements RadioPlayer {
       _generation++;
       _connectTimeoutTimer?.cancel();
       _sendCommand(['stop']);
+      _closeRelay();
       _emit(
         _snapshot.copyWith(status: PlaybackStatus.error, errorMessage: reason),
       );
@@ -695,6 +759,7 @@ class MpvRadioPlayer implements RadioPlayer {
       _hasIcyMetadata = false;
       _generation++;
       _sendCommand(['stop']);
+      _closeRelay();
       _emit(
         _snapshot.copyWith(
           status: PlaybackStatus.error,
@@ -706,7 +771,7 @@ class MpvRadioPlayer implements RadioPlayer {
           clearContribution: true,
           clearLiveCodec: true,
           clearLiveBitrate: true,
-          errorMessage: 'Blocked unsafe stream URL',
+          errorMessage: /*i18n*/ 'Blocked unsafe stream URL',
         ),
       );
       return;
@@ -756,6 +821,7 @@ class MpvRadioPlayer implements RadioPlayer {
       _pendingSeekSec = 0.0;
       _generation++;
       _sendCommand(['stop']);
+      _closeRelay();
       _emit(
         _snapshot.copyWith(
           status: PlaybackStatus.error,
@@ -767,7 +833,7 @@ class MpvRadioPlayer implements RadioPlayer {
           contribution: contribution,
           clearLiveCodec: true,
           clearLiveBitrate: true,
-          errorMessage: 'Blocked unsafe stream URL',
+          errorMessage: /*i18n*/ 'Blocked unsafe stream URL',
         ),
       );
       return;
@@ -829,21 +895,54 @@ class MpvRadioPlayer implements RadioPlayer {
     if (!public) {
       _wantPlaying = false;
       _sendCommand(['stop']); // never leave the previous station playing behind the error
+      _closeRelay();
       _emit(
         _snapshot.copyWith(
           status: PlaybackStatus.error,
-          errorMessage: 'Blocked stream on a private or unresolvable host',
+          errorMessage: relayMsgBlocked,
         ),
       );
       return;
     }
+    // a fresh relay for this play; the previous one stops once mpv has the new URL
+    final StreamRelay relay;
+    try {
+      relay = await _relayStarter(Uri.parse(station.streamUrl.trim()), (msg) => _onRelayRefused(gen, msg));
+    } on Object catch (e) {
+      if (_disposed || _generation != gen || !_wantPlaying) return;
+      _wantPlaying = false;
+      _sendCommand(['stop']);
+      _closeRelay();
+      _emit(_snapshot.copyWith(
+        status: PlaybackStatus.error,
+        errorMessage: e is RelayRefusal ? e.message : relayMsgStart,
+      ));
+      return;
+    }
+    if (_disposed || _generation != gen || !_wantPlaying) {
+      unawaited(relay.close().catchError((Object _) {}));
+      return;
+    }
+    final previous = _relay;
+    _relay = relay;
+    void closePrevious() {
+      if (previous != null && !identical(previous, relay)) {
+        unawaited(previous.close().catchError((Object _) {}));
+      }
+    }
+
     final ready = await _ensureStarted();
-    if (!ready || _disposed || _generation != gen || !_wantPlaying) return;
+    if (!ready || _disposed || _generation != gen || !_wantPlaying) {
+      closePrevious();
+      if (identical(_relay, relay)) _closeRelay();
+      return;
+    }
 
     _sendCommand(['set_property', 'volume', _snapshot.volume]);
     _sendCommand(['set_property', 'mute', _snapshot.muted]);
     _sendCommand(['set_property', 'pause', false]);
-    _sendCommand(['loadfile', station.streamUrl, 'replace']);
+    _sendCommand(['loadfile', relay.playUrl.toString(), 'replace']);
+    closePrevious();
 
     _connectTimeoutTimer?.cancel();
     _connectTimeoutTimer = Timer(const Duration(seconds: 16), () {
@@ -872,6 +971,7 @@ class MpvRadioPlayer implements RadioPlayer {
     } else {
       _onDemandFileLoaded = false;
       _sendCommand(['stop']);
+      _closeRelay();
     }
     _emit(_snapshot.copyWith(status: PlaybackStatus.paused, clearError: true));
   }
@@ -915,6 +1015,7 @@ class MpvRadioPlayer implements RadioPlayer {
     _hasIcyMetadata = false;
     _sendCommand(['stop']);
     _sendCommand(['set_property', 'pause', false]);
+    _closeRelay();
     _emit(
       _snapshot.copyWith(
         status: PlaybackStatus.stopped,
@@ -945,7 +1046,12 @@ class MpvRadioPlayer implements RadioPlayer {
   Future<void> _teardownProcess() async {
     final sub = _socketSub;
     _socketSub = null;
-    await sub?.cancel();
+    try {
+      // the line splitter only notices a cancel at its next line: never wait on a silent mpv
+      await sub?.cancel().timeout(const Duration(milliseconds: 300));
+    } on Object {
+      // socket is destroyed below
+    }
 
     final sock = _socket;
     _socket = null;
@@ -991,7 +1097,14 @@ class MpvRadioPlayer implements RadioPlayer {
     _wantPlaying = false;
     _reconnectTimer?.cancel();
     _connectTimeoutTimer?.cancel();
+    final relay = _relay;
+    _relay = null;
     await _teardownProcess();
+    try {
+      await relay?.close();
+    } on Object {
+      // already closed
+    }
     await _eofController.close();
     await _controller.close();
   }

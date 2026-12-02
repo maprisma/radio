@@ -1,0 +1,4 @@
+tags:
+  mpv:
+    # silent end-to-end checks with the installed mpv (null audio output, no window)
+    timeout: 2x

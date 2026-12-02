@@ -1,7 +1,7 @@
 name: maprisma_radio
 description: Maprisma Radio — stream international radio stations on an interactive 3D Earth globe.
 publish_to: 'none'
-version: 0.7.3+13
+version: 0.8.0+14
 
 environment:
   sdk: ^3.13.5

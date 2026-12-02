@@ -22,6 +22,7 @@ export 'src/safe_net.dart';
 export 'src/seed_stations.dart';
 export 'src/song_log_store.dart';
 export 'src/station.dart';
+export 'src/stream_relay.dart';
 export 'src/tile_cache.dart';
 export 'src/topic_queue_store.dart';
 export 'src/topic_search.dart';

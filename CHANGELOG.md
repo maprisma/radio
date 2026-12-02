@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0 — 2026-12-02
+
+Playback through a local relay (marketplace review finding on Earth Radio Map: the public-address check covered only the first host, while mpv opened the URL itself and followed redirects on its own):
+
+- **Local stream relay:** mpv never gets a remote URL. Each playback (stations, episodes, custom streams, imported favorites and playlists) starts a relay on `127.0.0.1` with a random port and a 128-bit token in every path (other paths `404`, other methods `405`); it stops on stop, next station, error, end of episode and quit.
+- **Every connection checked:** the relay fetches only through the hardened client (resolve once, every answer public, connect to the checked IP, TLS for the real host name) and follows redirects itself, at most 5 hops, each checked and pinned again; a later DNS answer pointing into the LAN is refused.
+- **mpv kept on the relay:** no youtube-dl, no playlists of its own (`--demuxer=lavf`, `--load-unsafe-playlists=no`), no redirects (`--curl-max-redirects=0`, `max_redirects=0`), http only, audio formats and HLS only (no DASH/concat), proxy variables removed.
+- **Playlists:** `.pls`/`.m3u` are resolved by the app, every entry checked, the first good one plays. HLS: every URI (variants, segments, keys, init sections, renditions) is rewritten to a relay URL and checked when fetched; unknown URI tags refuse the stream. DASH and other manifests are refused.
+- **Headers and limits:** only `Range`, `Icy-MetaData` and the app's agent go upstream; only content type/length/range, accept-ranges and ICY name/genre/bitrate/metaint/description come back (control characters removed, capped). Upstream headers are capped at 32 KiB with a deadline; bodies stream with backpressure and an idle timeout. Seeking and now-playing titles keep working.
+- **Clear errors:** blocked hosts, playlists without a public entry, unsupported manifests, unknown HLS tags, bad headers and redirect loops are shown in all 8 languages; player errors that were English only (mpv missing, private runtime folder …) are translated too.
+- **Shutdown:** a silent mpv no longer stalls closing the player.
+
 ## 0.7.3 — 2026-12-02
 
 Low findings left from the 0.7.2 review:

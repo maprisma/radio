@@ -154,45 +154,71 @@ Future<bool> hostIsPublic(String url, {Duration timeout = const Duration(seconds
   }
 }
 
+/// Overridable for tests (fake upstream servers): opens the TCP connection to a checked address.
+Future<Socket> Function(InternetAddress address, int port, Duration timeout) connectSocket =
+    (address, port, timeout) => Socket.connect(address, port, timeout: timeout);
+
+/// Port of an http(s) [uri] (explicit or the scheme default); throws for other schemes.
+int publicPort(Uri uri) {
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme != 'http' && scheme != 'https') throw const BlockedHostException('only http(s)');
+  final port = uri.hasPort ? uri.port : (scheme == 'https' ? 443 : 80);
+  if (port <= 0 || port > 65535) throw const BlockedHostException('invalid port');
+  return port;
+}
+
+/// A connection to [uri]'s host that only reaches a checked public address: the host is resolved
+/// once ([resolvePublic]), the socket connects to that IP, and https verifies the certificate for
+/// the real host name (SNI). [isCancelled] stops trying further addresses; [addresses] are the
+/// already checked answers of [resolvePublic] for this host.
+Future<Socket> openPublicSocket(
+  Uri uri, {
+  List<InternetAddress>? addresses,
+  bool Function()? isCancelled,
+  void Function(Socket raw)? onRawSocket,
+  Duration connectTimeout = const Duration(seconds: 5),
+}) async {
+  final secure = uri.scheme.toLowerCase() == 'https';
+  final port = publicPort(uri);
+  final addrs = addresses ?? await resolvePublic(uri.host);
+  final host = bareHost(uri.host);
+  Socket? raw;
+  Object? last;
+  for (final a in addrs) {
+    if (isCancelled?.call() ?? false) break;
+    if (isBlockedAddress(a)) continue; // never connect to an unchecked address
+    try {
+      raw = await connectSocket(a, port, connectTimeout);
+      break;
+    } on Object catch (e) {
+      last = e;
+    }
+  }
+  final sock = raw;
+  if (sock == null) throw last ?? const SocketException('connection failed');
+  onRawSocket?.call(sock);
+  if (isCancelled?.call() ?? false) {
+    sock.destroy();
+    throw const SocketException('cancelled');
+  }
+  if (!secure) return sock;
+  return SecureSocket.secure(sock, host: host).timeout(const Duration(seconds: 10), onTimeout: () {
+    sock.destroy();
+    throw TimeoutException('TLS handshake timed out');
+  });
+}
+
 /// [HttpClient.connectionFactory] that only connects to checked public addresses.
 Future<ConnectionTask<Socket>> publicOnlyConnection(Uri uri, String? proxyHost, int? proxyPort) async {
   if (proxyHost != null) {
     throw const BlockedHostException('proxies are not used');
   }
-  final scheme = uri.scheme.toLowerCase();
-  if (scheme != 'http' && scheme != 'https') throw const BlockedHostException('only http(s)');
-  final secure = scheme == 'https';
-  final port = uri.hasPort ? uri.port : (secure ? 443 : 80);
-  if (port <= 0 || port > 65535) throw const BlockedHostException('invalid port');
-  final addrs = await resolvePublic(uri.host);
-  final host = bareHost(uri.host);
+  publicPort(uri);
+  final addrs = await resolvePublic(uri.host); // refusals surface from the factory itself
   var cancelled = false;
   Socket? raw;
-  Future<Socket> connect() async {
-    Object? last;
-    for (final a in addrs) {
-      if (cancelled) break;
-      try {
-        raw = await Socket.connect(a, port, timeout: const Duration(seconds: 5));
-        break;
-      } on Object catch (e) {
-        last = e;
-      }
-    }
-    final sock = raw;
-    if (sock == null) throw last ?? const SocketException('connection failed');
-    if (cancelled) {
-      sock.destroy();
-      throw const SocketException('cancelled');
-    }
-    if (!secure) return sock;
-    return SecureSocket.secure(sock, host: host).timeout(const Duration(seconds: 10), onTimeout: () {
-      sock.destroy();
-      throw TimeoutException('TLS handshake timed out');
-    });
-  }
-
-  return ConnectionTask.fromSocket(connect(), () {
+  final task = openPublicSocket(uri, addresses: addrs, isCancelled: () => cancelled, onRawSocket: (s) => raw = s);
+  return ConnectionTask.fromSocket(task, () {
     cancelled = true;
     raw?.destroy();
   });

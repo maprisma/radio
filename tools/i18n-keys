@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
-pattern = re.compile(r"""\btrf?\(\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")""")
+pattern = re.compile(r"""(?:\btrf?\(|/\*i18n\*/)\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")""")
 keys = set()
 files = list((root / 'flutter_app/lib').rglob('*.dart'))
 for extra, glob in (('packages/maprisma_radio_core/lib', '*.dart'), ('bar/src', '*.rs')):

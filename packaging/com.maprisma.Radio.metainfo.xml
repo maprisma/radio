@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.8.0" date="2026-12-02">
+      <description>
+        <p>Playback through a local relay: mpv only ever connects to the app itself on 127.0.0.1, and the app checks every connection, redirect, playlist entry and HLS address of a stream against the public-address rule, so no station can make the player reach devices in your home network. PLS/M3U playlists are resolved by the app, HLS works through the relay, DASH and other manifest types are refused with a clear message.</p>
+      </description>
+    </release>
     <release version="0.7.3" date="2026-12-02">
       <description>
         <p>Cleaner labels and sturdier settings: country, region, codec, tags and episode titles are cleaned of control characters and capped, a nickname of only control characters clears it, favorites write errors no longer break the window, and a damaged settings file falls back to defaults.</p>
