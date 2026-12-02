@@ -1,0 +1,513 @@
+import 'dart:io';
+
+import 'package:maprisma_radio_core/maprisma_radio_core.dart';
+
+import 'radio_model.dart';
+
+/// What the "Programme & schedule" category answered (shown as a card in Ask AI).
+sealed class ProgrammeAskResult {
+  const ProgrammeAskResult({this.assumed = const {}, this.ruleParser = false});
+
+  /// Fields the app had to guess (the card marks them "assumed").
+  final Set<String> assumed;
+
+  /// The built-in parser understood the request (the AI reply was unusable).
+  final bool ruleParser;
+}
+
+/// Programme search rows (grouped by day in the card).
+class ProgrammeSearchAnswer extends ProgrammeAskResult {
+  const ProgrammeSearchAnswer({
+    required this.result,
+    this.ranked = const [],
+    super.assumed,
+    super.ruleParser,
+  });
+
+  final ProgrammeSearchResult result;
+
+  /// Pass-2 picks (with reasons), empty when not ranked.
+  final List<ProgrammeHit> ranked;
+}
+
+/// A start was created at once (Undo / Edit / Open schedule).
+class ProgrammeScheduledAnswer extends ProgrammeAskResult {
+  const ProgrammeScheduledAnswer({required this.entry, super.assumed, super.ruleParser});
+  final ScheduleEntry entry;
+}
+
+/// Several stations match a name: pick one (then the request goes on).
+class ProgrammeChooseStationAnswer extends ProgrammeAskResult {
+  const ProgrammeChooseStationAnswer({
+    required this.name,
+    required this.candidates,
+    required this.request,
+    super.assumed,
+    super.ruleParser,
+  });
+
+  final String name;
+  final List<KnownStation> candidates;
+  final ResolvedProgrammeRequest request;
+}
+
+/// No station found for the name (or none named): message + "Schedule a start…".
+class ProgrammeNoStationAnswer extends ProgrammeAskResult {
+  const ProgrammeNoStationAnswer({required this.name, this.unplayable = false, super.ruleParser});
+
+  /// The name as said ('' when no station was named).
+  final String name;
+
+  /// The station is known (it has a guide) but not in the station list with a stream.
+  final bool unplayable;
+}
+
+/// The request could not be turned into a start ("time is in the past"): the editor opens
+/// prefilled ([prefill], a new start) or on the start to change ([edit]).
+class ProgrammeInvalidAnswer extends ProgrammeAskResult {
+  const ProgrammeInvalidAnswer({required this.message, this.prefill, this.edit, super.ruleParser});
+  final String message;
+  final ScheduleEntry? prefill;
+  final ScheduleEntry? edit;
+}
+
+/// The schedule (optionally for some days).
+class ProgrammeListAnswer extends ProgrammeAskResult {
+  const ProgrammeListAnswer({required this.entries, super.ruleParser});
+  final List<ScheduleEntry> entries;
+}
+
+/// Starts deleted at once (Undo restores them).
+class ProgrammeDeletedAnswer extends ProgrammeAskResult {
+  const ProgrammeDeletedAnswer({required this.removed, super.ruleParser});
+  final List<(int, ScheduleEntry)> removed;
+}
+
+/// A start changed at once (Undo puts the old one back).
+class ProgrammeModifiedAnswer extends ProgrammeAskResult {
+  const ProgrammeModifiedAnswer({required this.before, required this.after, super.assumed, super.ruleParser});
+  final ScheduleEntry before;
+  final ScheduleEntry after;
+}
+
+/// Several starts match: pick the one to delete / change.
+class ProgrammeChooseScheduleAnswer extends ProgrammeAskResult {
+  const ProgrammeChooseScheduleAnswer({required this.candidates, required this.request, super.ruleParser});
+  final List<ScheduleEntry> candidates;
+  final ResolvedProgrammeRequest request;
+}
+
+/// No matching start for delete / change.
+class ProgrammeNoScheduleAnswer extends ProgrammeAskResult {
+  const ProgrammeNoScheduleAnswer({super.ruleParser});
+}
+
+/// Not about programmes or scheduled starts.
+class ProgrammeUnclearAnswer extends ProgrammeAskResult {
+  const ProgrammeUnclearAnswer({super.ruleParser});
+}
+
+/// Country code of the session locale ("de_DE.UTF-8" → "DE"), '' when unknown.
+String localeCountry([String? localeName]) {
+  final name = localeName ?? Platform.localeName;
+  final m = RegExp(r'^[a-zA-Z]{2,3}[_-]([A-Za-z]{2})').firstMatch(name);
+  return m == null ? '' : m.group(1)!.toUpperCase();
+}
+
+/// Starts matching a delete / change request: by station (keys or names), and for delete
+/// by the day / time said.
+List<ScheduleEntry> matchSchedulesForRequest(
+  List<ScheduleEntry> entries,
+  ResolvedProgrammeRequest r, {
+  required ProgrammeRegistry registry,
+  required LocalZone zone,
+  required bool useTime,
+}) {
+  final keys = {for (final m in r.stationMatches) for (final s in m) s.key};
+  final names = [for (final n in r.stationNames) normalizeSearchTextFolded(n)];
+  final out = <ScheduleEntry>[];
+  for (final e in entries) {
+    if (keys.isNotEmpty || names.isNotEmpty) {
+      final regKey = registry.match(e.station)?.key;
+      final favKey = 'fav:${e.station.uuid}';
+      final entryName = normalizeSearchTextFolded('${e.station.displayName} ${e.station.name} ${e.label}');
+      final byKey = keys.contains(regKey) || keys.contains(favKey);
+      final byName = names.any((n) => n.isNotEmpty && entryName.contains(n));
+      if (!byKey && !byName) continue;
+    }
+    if (useTime && e.nextFireEpoch > 0) {
+      final w = localWall(e.nextFireEpoch, zone);
+      if (r.dayFrom != null) {
+        final d = r.dayFrom!;
+        if (w.year != d.year || w.month != d.month || w.day != d.day) continue;
+      }
+      if (r.timeFrom != null && w.hour * 60 + w.minute != r.timeFrom) continue;
+    } else if (useTime && (r.dayFrom != null || r.timeFrom != null)) {
+      continue;
+    }
+    out.add(e);
+  }
+  return out;
+}
+
+/// Internal resolver messages → translated card text.
+String programmeErrorText(String? error) => switch (error) {
+  'time is in the past' => tr('That time has already passed.'),
+  'longer than 12 hours' => tr('A start can stop after at most 12 hours.'),
+  'no repeat day' => tr('Please name the days the start should repeat on.'),
+  _ => tr('Please say when the start should be.'),
+};
+
+/// One "Programme & schedule" request: AI pass 1 (or the rule parser), station and time
+/// resolution, then the action. Kept by the model for the pick chips and Undo.
+class ProgrammeAsk {
+  ProgrammeAsk(
+    this.model, {
+    required this.helper,
+    required this.prompt,
+    required this.language,
+    required this.current,
+  }) : registry = model.programmes.registry {
+    known = buildKnownStations(registry, favorites: model.favorites);
+    index = ProgrammeStationIndex(known);
+    parser = ProgrammeRuleParser(index, registry: registry);
+  }
+
+  final RadioModel model;
+  final RadioAiHelper? helper;
+  final String prompt;
+  final String language;
+
+  /// False once the request was cancelled or replaced.
+  final bool Function() current;
+  final ProgrammeRegistry registry;
+  late final List<KnownStation> known;
+  late final ProgrammeStationIndex index;
+  late final ProgrammeRuleParser parser;
+
+  LocalZone get zone => model.scheduleZone;
+  int get now => model.scheduleNow;
+  RadioAskRunner get runner => model.services.askAi;
+
+  /// Pass 1 with the helper (re-asked once on an invalid reply), the rule parser when the
+  /// helper fails or the reply stays invalid; then [act].
+  Future<ProgrammeAskResult> run() async {
+    ProgrammeIntent? aiIntent;
+    final h = helper;
+    if (h != null) {
+      final takesSchema = radioHelperTakesSchema(h.id);
+      String? previousError;
+      for (var attempt = 0; attempt < 2 && aiIntent == null; attempt++) {
+        try {
+          final reply = await runner.askRaw(
+            helperId: h.id,
+            helperName: h.name,
+            prompt: buildProgrammeIntentPrompt(
+              userPrompt: prompt,
+              now: now,
+              zone: zone,
+              stationNames: [for (final k in known) k.name],
+              languageCode: language,
+              schemaInPrompt: !takesSchema,
+              previousError: previousError,
+            ),
+            schema: takesSchema ? programmeIntentSchemaForLocalServers() : null,
+          );
+          if (!current()) return const ProgrammeUnclearAnswer();
+          aiIntent = parseProgrammeIntentReply(reply);
+        } on ProgrammeIntentError catch (e) {
+          previousError = e.message;
+        } on RadioAiError {
+          // helper failed (not a bad reply): no second token-spending try
+          break;
+        }
+        if (!current()) return const ProgrammeUnclearAnswer();
+      }
+    }
+    final parsed = parser.parse(prompt, now: now, zone: zone);
+    if (aiIntent != null &&
+        !(aiIntent.intent == ProgrammeIntentKind.unclear && parsed.intent.intent != ProgrammeIntentKind.unclear)) {
+      final r = resolveProgrammeIntent(aiIntent, now: now, zone: zone, index: index, crossCheck: parser);
+      return act(r, ruleParser: false);
+    }
+    final r = resolveProgrammeIntent(parsed.intent, now: now, zone: zone, index: index, parsed: parsed);
+    return act(r, ruleParser: true);
+  }
+
+  Future<ProgrammeAskResult> act(ResolvedProgrammeRequest r, {required bool ruleParser}) async {
+    switch (r.intent) {
+      case ProgrammeIntentKind.unclear:
+        return ProgrammeUnclearAnswer(ruleParser: ruleParser);
+      case ProgrammeIntentKind.listSchedules:
+        return ProgrammeListAnswer(entries: _listFor(r), ruleParser: ruleParser);
+      case ProgrammeIntentKind.deleteSchedule:
+        final matches = _schedulesFor(r, useTime: true);
+        if (matches.isEmpty) return ProgrammeNoScheduleAnswer(ruleParser: ruleParser);
+        if (matches.length > 1) {
+          return ProgrammeChooseScheduleAnswer(candidates: matches, request: r, ruleParser: ruleParser);
+        }
+        return deleteEntries(matches, ruleParser: ruleParser);
+      case ProgrammeIntentKind.modifySchedule:
+        final matches = _schedulesFor(r, useTime: false);
+        if (matches.isEmpty) return ProgrammeNoScheduleAnswer(ruleParser: ruleParser);
+        if (matches.length > 1) {
+          return ProgrammeChooseScheduleAnswer(candidates: matches, request: r, ruleParser: ruleParser);
+        }
+        return modifyEntry(matches.single, r, ruleParser: ruleParser);
+      case ProgrammeIntentKind.searchProgrammes:
+        return _stationProblem(r, ruleParser) ?? await _search(r, ruleParser);
+      case ProgrammeIntentKind.scheduleStart:
+        return _stationProblem(r, ruleParser) ?? _schedule(r, ruleParser);
+    }
+  }
+
+  /// Goes on with [k] picked for the ambiguous name of [a].
+  Future<ProgrammeAskResult> chooseStation(ProgrammeChooseStationAnswer a, KnownStation k) {
+    final r = a.request;
+    final matches = [
+      for (final m in r.stationMatches)
+        if (m.length > 1 && identical(m, a.candidates)) [k] else m,
+    ];
+    return act(_withMatches(r, matches), ruleParser: a.ruleParser);
+  }
+
+  /// Goes on with one start picked for a delete / change.
+  Future<ProgrammeAskResult> chooseSchedule(ProgrammeChooseScheduleAnswer a, ScheduleEntry e) async =>
+      a.request.intent == ProgrammeIntentKind.modifySchedule
+          ? modifyEntry(e, a.request, ruleParser: a.ruleParser)
+          : deleteEntries([e], ruleParser: a.ruleParser);
+
+  ProgrammeAskResult? _stationProblem(ResolvedProgrammeRequest r, bool ruleParser) {
+    for (var i = 0; i < r.stationMatches.length; i++) {
+      final m = r.stationMatches[i];
+      final name = i < r.stationNames.length ? r.stationNames[i] : '';
+      if (m.isEmpty) return ProgrammeNoStationAnswer(name: name, ruleParser: ruleParser);
+      if (m.length > 1) {
+        return ProgrammeChooseStationAnswer(
+          name: name.isEmpty ? m.first.name : name,
+          candidates: m,
+          request: r,
+          assumed: r.assumed,
+          ruleParser: ruleParser,
+        );
+      }
+    }
+    return null;
+  }
+
+  RadioStation? playable(KnownStation k) => model.playableForKnown(k);
+
+  ProgrammeAskResult _schedule(ResolvedProgrammeRequest r, bool ruleParser) {
+    if (r.stationMatches.isEmpty) return ProgrammeNoStationAnswer(name: '', ruleParser: ruleParser);
+    final k = r.stationMatches.first.single;
+    final st = playable(k);
+    if (st == null) return ProgrammeNoStationAnswer(name: k.name, unplayable: true, ruleParser: ruleParser);
+    final draft = _draft(r, st);
+    if (r.error != null || r.startUtc == null || draft == null) {
+      return ProgrammeInvalidAnswer(message: programmeErrorText(r.error), prefill: draft, ruleParser: ruleParser);
+    }
+    final saved = model.addSchedule(draft);
+    if (saved == null) {
+      return ProgrammeInvalidAnswer(
+        message: model.scheduleError ?? tr('Could not save the schedule.'),
+        prefill: draft,
+        ruleParser: ruleParser,
+      );
+    }
+    return ProgrammeScheduledAnswer(entry: saved, assumed: r.assumed, ruleParser: ruleParser);
+  }
+
+  ScheduleEntry? _draft(ResolvedProgrammeRequest r, RadioStation st) {
+    final repeat = r.repeat ?? ScheduleRepeat.once;
+    ScheduleRule rule;
+    if (repeat == ScheduleRepeat.once) {
+      var at = r.startUtc;
+      if (at == null && r.dayFrom != null && r.timeFrom != null) {
+        final d = r.dayFrom!;
+        at = localWallToEpoch(d.year, d.month, d.day, r.timeFrom! ~/ 60, r.timeFrom! % 60, zone);
+      }
+      if (at == null) return null;
+      rule = ScheduleRule.once(at, zone: zone);
+    } else {
+      final tf = r.timeFrom;
+      if (tf == null) return null;
+      rule = ScheduleRule.repeating(repeat, tf ~/ 60, tf % 60, daysOfWeek: r.weekdays, zone: zone);
+    }
+    final d = r.durationMin ?? 0;
+    return model.draftSchedule(
+      station: st,
+      rule: rule,
+      source: ScheduleSource.ai,
+      durationMin: d.clamp(0, maxScheduleDurationMin),
+    );
+  }
+
+  Future<ProgrammeAskResult> _search(ResolvedProgrammeRequest r, bool ruleParser) async {
+    final scope = programmeSearchScope(r, known, userCountry: localeCountry());
+    final res = await searchProgrammes(
+      request: r,
+      service: model.programmes,
+      scope: scope,
+      onProgress: model.setProgrammeProgress,
+      cancelled: () => !current(),
+    );
+    var ranked = const <ProgrammeHit>[];
+    final h = helper;
+    if (res.totalMatches > 30 && h != null && current()) {
+      final cands = res.hits.take(40).toList();
+      final byId = {for (var i = 0; i < cands.length; i++) 'p$i': cands[i]};
+      try {
+        final reply = await runner.askRaw(
+          helperId: h.id,
+          helperName: h.name,
+          prompt: buildProgrammeRankPrompt(
+            userPrompt: prompt,
+            candidates: [for (final e in byId.entries) (id: e.key, line: programmeRankLine(e.value, zone))],
+            languageCode: language,
+          ),
+        );
+        final pick = parseProgrammeRankReply(reply, byId.keys.toSet());
+        ranked = [for (final id in pick.ids) byId[id]!.withReason(pick.reasons[id])];
+      } on Object {
+        // unranked results are fine
+      }
+    }
+    return ProgrammeSearchAnswer(result: res, ranked: ranked, assumed: r.assumed, ruleParser: ruleParser);
+  }
+
+  List<ScheduleEntry> _listFor(ResolvedProgrammeRequest r) {
+    var list = matchSchedulesForRequest(model.scheduleEntries, r, registry: registry, zone: zone, useTime: false);
+    final from = r.dayFrom;
+    if (from != null) {
+      final to = r.dayTo ?? from;
+      list = [
+        for (final e in list)
+          if (e.nextFireEpoch > 0)
+            if (_inDays(localDayOf(e.nextFireEpoch, zone), from, to)) e,
+      ];
+    }
+    list.sort((a, b) {
+      if (a.nextFireEpoch == 0 || b.nextFireEpoch == 0) return (a.nextFireEpoch == 0 ? 1 : 0) - (b.nextFireEpoch == 0 ? 1 : 0);
+      return a.nextFireEpoch.compareTo(b.nextFireEpoch);
+    });
+    return list;
+  }
+
+  static bool _inDays(DateTime d, DateTime from, DateTime to) => !d.isBefore(from) && !d.isAfter(to);
+
+  List<ScheduleEntry> _schedulesFor(ResolvedProgrammeRequest r, {required bool useTime}) {
+    var list = matchSchedulesForRequest(model.scheduleEntries, r, registry: registry, zone: zone, useTime: useTime);
+    final ref = r.scheduleRef;
+    if (ref != null && ref.trim().isNotEmpty) {
+      final f = normalizeSearchTextFolded(ref);
+      final narrowed = [
+        for (final e in list)
+          if (normalizeSearchTextFolded('${e.label} ${e.station.displayName} ${e.programme?.title ?? ''}').contains(f)) e,
+      ];
+      if (narrowed.isNotEmpty) list = narrowed;
+    }
+    return list;
+  }
+
+  /// Deletes [entries] at once (Undo restores them).
+  ProgrammeAskResult deleteEntries(List<ScheduleEntry> entries, {required bool ruleParser}) {
+    final removed = [for (final e in entries) ?model.removeSchedule(e.id)];
+    if (removed.isEmpty) {
+      return ProgrammeInvalidAnswer(message: model.scheduleError ?? tr('Could not save the schedule.'), ruleParser: ruleParser);
+    }
+    return ProgrammeDeletedAnswer(removed: removed, ruleParser: ruleParser);
+  }
+
+  /// Applies the new day / time / repeat / duration of [r] to [e] at once (Undo restores it).
+  ProgrammeAskResult modifyEntry(ScheduleEntry e, ResolvedProgrammeRequest r, {required bool ruleParser}) {
+    final rule = e.rule;
+    final tf = r.timeFrom ?? rule.hour * 60 + rule.minute;
+    final repeat = r.repeat ?? rule.kind;
+    final today = localDayOf(now, zone);
+    ScheduleRule next;
+    if (repeat == ScheduleRepeat.once) {
+      DateTime day;
+      if (r.dayFrom != null) {
+        day = r.dayFrom!;
+      } else if (rule.kind == ScheduleRepeat.once && rule.startAt > 0) {
+        day = localDayOf(rule.startAt, zone);
+      } else {
+        day = today;
+      }
+      var at = localWallToEpoch(day.year, day.month, day.day, tf ~/ 60, tf % 60, zone);
+      if (r.dayFrom == null && at <= now) {
+        final d2 = day.isBefore(today) ? today : day;
+        at = localWallToEpoch(d2.year, d2.month, d2.day, tf ~/ 60, tf % 60, zone);
+        if (at <= now) {
+          final d3 = d2.add(const Duration(days: 1));
+          at = localWallToEpoch(d3.year, d3.month, d3.day, tf ~/ 60, tf % 60, zone);
+        }
+      }
+      if (at <= now) {
+        return ProgrammeInvalidAnswer(message: programmeErrorText('time is in the past'), edit: e, ruleParser: ruleParser);
+      }
+      next = ScheduleRule.once(at, zone: zone);
+    } else {
+      var days = r.weekdays.isNotEmpty ? r.weekdays : rule.daysOfWeek;
+      if (repeat == ScheduleRepeat.weekly && days.isEmpty) days = [(r.dayFrom ?? today).weekday];
+      next = ScheduleRule.repeating(repeat, tf ~/ 60, tf % 60, daysOfWeek: days, zone: zone);
+    }
+    final duration = r.durationMin ?? e.durationMin;
+    if (duration > maxScheduleDurationMin) {
+      return ProgrammeInvalidAnswer(message: programmeErrorText('longer than 12 hours'), edit: e, ruleParser: ruleParser);
+    }
+    final moved = next.kind != rule.kind ||
+        next.startAt != rule.startAt ||
+        next.hour != rule.hour ||
+        next.minute != rule.minute;
+    final saved = model.updateSchedule(
+      e.copyWith(rule: next, durationMin: duration, clearProgramme: moved, enabled: true),
+    );
+    if (saved == null) {
+      return ProgrammeInvalidAnswer(
+        message: model.scheduleError ?? tr('Could not save the schedule.'),
+        edit: e,
+        ruleParser: ruleParser,
+      );
+    }
+    return ProgrammeModifiedAnswer(before: e, after: saved, assumed: r.assumed, ruleParser: ruleParser);
+  }
+
+  /// Reverts what [a] did; false when there was nothing to undo.
+  bool undo(ProgrammeAskResult a) {
+    switch (a) {
+      case ProgrammeScheduledAnswer(:final entry):
+        return model.removeSchedule(entry.id) != null;
+      case ProgrammeDeletedAnswer(:final removed):
+        for (final x in removed.reversed) {
+          model.restoreSchedule(x.$1, x.$2);
+        }
+        return true;
+      case ProgrammeModifiedAnswer(:final before):
+        return model.updateSchedule(before) != null;
+      default:
+        return false;
+    }
+  }
+}
+
+ResolvedProgrammeRequest _withMatches(ResolvedProgrammeRequest r, List<List<KnownStation>> matches) =>
+    ResolvedProgrammeRequest(
+      intent: r.intent,
+      stationNames: r.stationNames,
+      stationMatches: matches,
+      dayFrom: r.dayFrom,
+      dayTo: r.dayTo,
+      timeFrom: r.timeFrom,
+      timeTo: r.timeTo,
+      durationMin: r.durationMin,
+      repeat: r.repeat,
+      weekdays: r.weekdays,
+      keywords: r.keywords,
+      genres: r.genres,
+      scheduleRef: r.scheduleRef,
+      whenText: r.whenText,
+      startUtc: r.startUtc,
+      assumed: {...r.assumed},
+      error: r.error,
+    );

@@ -11,8 +11,9 @@ import 'earth_globe.dart';
 import 'favorites_panel.dart';
 import 'now_playing_bar.dart';
 import 'osm_map.dart';
-import 'radio_model.dart';
+import 'programme_answer_card.dart';
 import 'programme_dialog.dart';
+import 'radio_model.dart';
 import 'schedule_editor.dart';
 import 'schedule_page.dart';
 import 'settings_page.dart';
@@ -583,12 +584,14 @@ class RadioHomeState extends State<RadioHome> {
   Future<ScheduleEntry?> openScheduleEditor({
     RadioStation? station,
     ScheduleEntry? entry,
+    ScheduleEntry? prefill,
   }) async {
     final saved = await showScheduleEditor(
       context,
       widget.model,
       station: station,
       entry: entry,
+      prefill: prefill,
     );
     if (saved != null && mounted && !_showSchedule) {
       ScaffoldMessenger.of(context)
@@ -807,6 +810,30 @@ class RadioHomeState extends State<RadioHome> {
       // Ignore if xdg-open is unavailable in headless/minimal environments.
     }
   }
+
+  /// Actions of the Ask AI "Programme & schedule" card.
+  late final ProgrammeAskActions _programmeActions = ProgrammeAskActions(
+    openSchedule: openSchedulePage,
+    editSchedule: (e) => unawaited(openScheduleEditor(entry: e)),
+    newSchedule: ({prefill}) => unawaited(openScheduleEditor(prefill: prefill)),
+    openProgramme: (st) => unawaited(openProgramme(st)),
+    play: (st) => unawaited(widget.model.playStation(st)),
+    toast: (message, {undo}) {
+      if (undo == null) {
+        _showToast(message);
+        return;
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(message),
+            action: SnackBarAction(label: tr('Undo'), onPressed: undo),
+          ),
+        );
+    },
+  );
 
   void _showToast(String message) {
     if (!mounted) return;
@@ -1818,6 +1845,7 @@ class RadioHomeState extends State<RadioHome> {
                                     onRunTopicAction: _runAiTopicAction,
                                     onRunStationAction: _runAiStationAction,
                                     onCopyToast: _showToast,
+                                    programmeActions: _programmeActions,
                                     promptTrigger: _askAiPromptTrigger,
                                   )
                                 : globeStage);

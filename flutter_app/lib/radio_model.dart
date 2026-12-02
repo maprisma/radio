@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
+import 'programme_ask.dart';
 import 'services.dart';
 
 enum CatalogSource { seed, cache, live }
@@ -139,6 +140,11 @@ class RadioModel extends ChangeNotifier {
   String? _aiError;
   bool _tokenHintDismissed = false;
   int _aiAskSeq = 0;
+  ProgrammeAsk? _programmeAsk;
+  ProgrammeAskResult? _programmeAnswer;
+  (int, int)? _programmeProgress;
+  List<RadioStation>? _byNameOf;
+  Map<String, List<RadioStation>> _byName = const {};
 
   List<RadioStation> _allStations = const [];
   List<RadioStation> _remoteExtra = const [];
@@ -219,6 +225,12 @@ class RadioModel extends ChangeNotifier {
   RadioAiAnswer? get aiAnswer => _aiAnswer;
   String? get aiQuestion => _aiQuestion;
   String? get aiError => _aiError;
+
+  /// The "Programme & schedule" answer (search rows, created start, …).
+  ProgrammeAskResult? get programmeAnswer => _programmeAnswer;
+
+  /// Guides loaded / to load while a programme search runs.
+  (int, int)? get programmeProgress => _programmeProgress;
   bool get tokenHintDismissed => _tokenHintDismissed;
 
   void setAiCategory(RadioAiCategory category) {
@@ -328,7 +340,21 @@ class RadioModel extends ChangeNotifier {
     _aiAnswer = null;
     _aiError = null;
     _aiQuestion = trimmed;
+    _programmeAnswer = null;
+    _programmeProgress = null;
     notifyListeners();
+
+    if (category == RadioAiCategory.programme) {
+      final ask = _programmeAsk = ProgrammeAsk(
+        this,
+        helper: helper,
+        prompt: trimmed,
+        language: language ?? currentLanguage,
+        current: () => !_disposed && seq == _aiAskSeq,
+      );
+      await _runProgrammeStep(seq, ask.run);
+      return;
+    }
 
     try {
       final answer = await services.askAi.ask(
@@ -364,6 +390,7 @@ class RadioModel extends ChangeNotifier {
     _aiAskSeq++;
     services.askAi.cancel();
     _aiBusy = false;
+    _programmeProgress = null;
     _aiError = null;
     notifyListeners();
   }
@@ -376,11 +403,124 @@ class RadioModel extends ChangeNotifier {
   }
 
   void clearAiAnswer() {
-    if (_aiAnswer == null && _aiError == null && _aiQuestion == null) return;
+    if (_aiAnswer == null && _aiError == null && _aiQuestion == null && _programmeAnswer == null) return;
     _aiAnswer = null;
     _aiQuestion = null;
     _aiError = null;
+    _programmeAnswer = null;
+    _programmeAsk = null;
+    _programmeProgress = null;
     notifyListeners();
+  }
+
+  Future<void> _runProgrammeStep(int seq, Future<ProgrammeAskResult> Function() step) async {
+    try {
+      final result = await step();
+      if (_disposed || seq != _aiAskSeq) return;
+      _programmeAnswer = result;
+      _aiError = null;
+    } on RadioAiError catch (e) {
+      if (_disposed || seq != _aiAskSeq) return;
+      _aiError = e.message;
+    } on Object catch (e) {
+      if (_disposed || seq != _aiAskSeq) return;
+      _aiError = '$e';
+    } finally {
+      if (!_disposed && seq == _aiAskSeq) {
+        _aiBusy = false;
+        _programmeProgress = null;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Programme search progress (guides loaded / to load).
+  void setProgrammeProgress(int done, int total) {
+    if (_disposed) return;
+    _programmeProgress = (done, total);
+    notifyListeners();
+  }
+
+  /// Pick chip: goes on with [station] for the ambiguous name (no new AI call).
+  Future<void> chooseProgrammeStation(KnownStation station) async {
+    final ask = _programmeAsk;
+    final a = _programmeAnswer;
+    if (ask == null || a is! ProgrammeChooseStationAnswer || _aiBusy) return;
+    final seq = ++_aiAskSeq;
+    _aiBusy = true;
+    notifyListeners();
+    await _runProgrammeStep(seq, () => ask.chooseStation(a, station));
+  }
+
+  /// Pick chip: the start to delete / change (no new AI call).
+  Future<void> chooseProgrammeSchedule(ScheduleEntry entry) async {
+    final ask = _programmeAsk;
+    final a = _programmeAnswer;
+    if (ask == null || a is! ProgrammeChooseScheduleAnswer || _aiBusy) return;
+    final seq = ++_aiAskSeq;
+    _aiBusy = true;
+    notifyListeners();
+    await _runProgrammeStep(seq, () => ask.chooseSchedule(a, entry));
+  }
+
+  /// "Delete all" on the pick list of a delete request.
+  void deleteAllProgrammeCandidates() {
+    final ask = _programmeAsk;
+    final a = _programmeAnswer;
+    if (ask == null || a is! ProgrammeChooseScheduleAnswer || _aiBusy) return;
+    _programmeAnswer = ask.deleteEntries(a.candidates, ruleParser: a.ruleParser);
+    notifyListeners();
+  }
+
+  /// Undo of a start created, deleted or changed by Ask AI.
+  bool undoProgrammeAnswer() {
+    final ask = _programmeAsk;
+    final a = _programmeAnswer;
+    if (ask == null || a == null) return false;
+    final done = ask.undo(a);
+    if (done) {
+      _programmeAnswer = null;
+      notifyListeners();
+    }
+    return done;
+  }
+
+  /// A playable station for a known station: the favorite itself, else the list station
+  /// the registry matches (registry entries have no stream of their own).
+  RadioStation? playableForKnown(KnownStation k) {
+    final st = k.station;
+    if (st != null && st.streamUrl.isNotEmpty) return st;
+    final reg = k.registry;
+    return reg == null ? null : catalogStationForRegistry(reg);
+  }
+
+  /// A playable list station for a registry station (favorites first, then the catalog
+  /// station with one of its names that the registry matches back to it).
+  RadioStation? catalogStationForRegistry(RegistryStation reg) {
+    final registry = programmes.registry;
+    for (final f in _favorites.items) {
+      if (f.streamUrl.isNotEmpty && registry.match(f)?.key == reg.key) return f;
+    }
+    if (!identical(_byNameOf, _allStations)) {
+      final m = <String, List<RadioStation>>{};
+      for (final st in _allStations) {
+        if (st.streamUrl.isEmpty) continue;
+        m.putIfAbsent(normalizeStationName(st.name), () => []).add(st);
+      }
+      _byName = m;
+      _byNameOf = _allStations;
+    }
+    RadioStation? best;
+    final seen = <String>{};
+    for (final n in reg.names) {
+      for (final st in _byName[normalizeStationName(n)] ?? const <RadioStation>[]) {
+        if (!seen.add(st.uuid) || registry.match(st)?.key != reg.key) continue;
+        if (best == null || (!best.streamUrl.startsWith('https:') && st.streamUrl.startsWith('https:'))) {
+          best = st;
+        }
+      }
+    }
+    return best;
   }
 
   void applyAiTopicAction(RadioAiTopicAction action) {

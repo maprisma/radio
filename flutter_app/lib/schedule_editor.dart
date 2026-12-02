@@ -15,31 +15,38 @@ Future<ScheduleEntry?> showScheduleEditor(
   RadioModel model, {
   RadioStation? station,
   ScheduleEntry? entry,
+  ScheduleEntry? prefill,
 }) => showDialog<ScheduleEntry>(
   context: context,
-  builder: (_) => ScheduleEditorDialog(model: model, station: station, entry: entry),
+  builder: (_) => ScheduleEditorDialog(model: model, station: station, entry: entry, prefill: prefill),
 );
 
 class ScheduleEditorDialog extends StatefulWidget {
-  const ScheduleEditorDialog({super.key, required this.model, this.station, this.entry});
+  const ScheduleEditorDialog({super.key, required this.model, this.station, this.entry, this.prefill});
 
   final RadioModel model;
   final RadioStation? station;
+
+  /// The start being edited (saved in place).
   final ScheduleEntry? entry;
+
+  /// An unsaved start whose values fill a new start (Ask AI: "time has passed").
+  final ScheduleEntry? prefill;
 
   @override
   State<ScheduleEditorDialog> createState() => _ScheduleEditorDialogState();
 }
 
 class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
-  late RadioStation? _station = widget.entry?.station ?? widget.station;
-  late ScheduleRepeat _repeat = widget.entry?.rule.kind ?? ScheduleRepeat.once;
-  late Set<int> _days = {...?widget.entry?.rule.daysOfWeek};
+  ScheduleEntry? get _seed => widget.entry ?? widget.prefill;
+  late RadioStation? _station = _seed?.station ?? widget.station;
+  late ScheduleRepeat _repeat = _seed?.rule.kind ?? ScheduleRepeat.once;
+  late Set<int> _days = {...?_seed?.rule.daysOfWeek};
   late DateTime _date; // local wall date (UTC fields)
   late TimeOfDay _time;
   late int _stopPreset;
   final _customStop = TextEditingController();
-  late final _label = TextEditingController(text: widget.entry?.label ?? '');
+  late final _label = TextEditingController(text: _seed?.label ?? '');
   final _search = TextEditingController();
   String? _saveError;
 
@@ -50,7 +57,7 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
   void initState() {
     super.initState();
     final now = model.scheduleNow;
-    final entry = widget.entry;
+    final entry = _seed;
     if (entry != null) {
       final at = entry.rule.kind == ScheduleRepeat.once
           ? localWall(entry.rule.startAt, zone)
@@ -137,7 +144,13 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
       );
     }
     return model
-        .draftSchedule(station: st, rule: rule, label: _label.text, durationMin: _durationMin)
+        .draftSchedule(
+          station: st,
+          rule: rule,
+          label: _label.text,
+          durationMin: _durationMin,
+          source: widget.prefill?.source ?? ScheduleSource.manual,
+        )
         .copyWith(nextFireEpoch: next);
   }
 

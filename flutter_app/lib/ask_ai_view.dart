@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
+import 'programme_answer_card.dart';
 import 'radio_model.dart';
 import 'theme.dart';
 
@@ -20,10 +21,14 @@ class AskAiView extends StatefulWidget {
     required this.onRunTopicAction,
     required this.onRunStationAction,
     required this.onCopyToast,
+    this.programmeActions,
     this.initialCategory,
     this.initialPrompt,
     this.promptTrigger = 0,
   });
+
+  /// Shell actions of the "Programme & schedule" card (schedule page, editor, …).
+  final ProgrammeAskActions? programmeActions;
 
   final RadioModel model;
   final Map<String, dynamic> settings;
@@ -99,6 +104,7 @@ class _AskAiViewState extends State<AskAiView> {
     RadioAiCategory.stations => Icons.public_rounded,
     RadioAiCategory.nowPlaying => Icons.radio_rounded,
     RadioAiCategory.briefing => Icons.newspaper_rounded,
+    RadioAiCategory.programme => Icons.view_agenda_outlined,
   };
 
   String _categoryDescription(RadioAiCategory cat) => switch (cat) {
@@ -114,6 +120,9 @@ class _AskAiViewState extends State<AskAiView> {
     RadioAiCategory.briefing => tr(
       'Build a tailored listening briefing from your recent stations, songs, favorites, and on-demand queue.',
     ),
+    RadioAiCategory.programme => tr(
+      'Search the programme guides of public stations and schedule, list, change, or delete starts.',
+    ),
   };
 
   String _promptHint(RadioAiCategory cat) => switch (cat) {
@@ -128,6 +137,9 @@ class _AskAiViewState extends State<AskAiView> {
     ),
     RadioAiCategory.briefing => tr(
       'Ask for a morning briefing, science round-up, or weekend listening plan…',
+    ),
+    RadioAiCategory.programme => tr(
+      'Ask what is on, or say when a station should start…',
     ),
   };
 
@@ -155,6 +167,15 @@ class _AskAiViewState extends State<AskAiView> {
       tr('Suggest a focused work soundtrack plus two short news features'),
       tr('Create a weekend discovery mix from my favorites and queue'),
       tr('What fresh topics match the stations I listened to recently?'),
+    ],
+    RadioAiCategory.programme => [
+      tr("What's on Deutschlandfunk tomorrow evening?"),
+      tr('Jazz shows this weekend'),
+      tr('Science programmes next week'),
+      tr('Start WDR 5 tomorrow at 7 for an hour'),
+      tr('Every weekday at 6:30 play Deutschlandfunk'),
+      tr('Show my scheduled starts'),
+      tr('Delete the WDR 5 start'),
     ],
   };
 
@@ -469,6 +490,7 @@ class _AskAiViewState extends State<AskAiView> {
                         children: [
                           if (_promptController.text.isNotEmpty ||
                               model.aiAnswer != null ||
+                              model.programmeAnswer != null ||
                               model.aiError != null)
                             TextButton(
                               key: const ValueKey('ask-ai-clear-composer'),
@@ -543,6 +565,36 @@ class _AskAiViewState extends State<AskAiView> {
                     ),
                   ),
                 ],
+
+                // Programme search progress
+                if (model.programmeProgress case (final done, final total) when busy && total > 0) ...[
+                  const SizedBox(height: 10),
+                  Column(
+                    key: const ValueKey('programme-progress'),
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      LinearProgressIndicator(value: done / total),
+                      const SizedBox(height: 4),
+                      Text(
+                        trf('Loading programme guides {0}/{1}…', [done, total]),
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ],
+
+                // Programme & schedule answer
+                if (model.programmeAnswer case final programme?)
+                  if (widget.programmeActions case final actions?) ...[
+                    const SizedBox(height: 10),
+                    ProgrammeAnswerCard(
+                      model: model,
+                      answer: programme,
+                      question: model.aiQuestion,
+                      actions: actions,
+                      onClear: model.clearAiAnswer,
+                    ),
+                  ],
 
                 // Plain-text Answer card + clickable validated Action Chips
                 if (model.aiAnswer case final answer?) ...[
