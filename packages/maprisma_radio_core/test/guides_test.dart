@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
@@ -621,6 +622,85 @@ void main() {
       expect(us.offsetAt(DateTime.utc(2026, 3, 8, 8, 59).millisecondsSinceEpoch ~/ 1000), -7 * 3600);
       expect(PosixTzRule.tryParse('<+0530>-5:30')!.offsetAt(0), 19800);
       expect(PosixTzRule.tryParse('garbage,,'), isNull);
+    });
+  });
+
+  group('agy round 3', () {
+    test('#3 programmes keep the base provider id after a list is installed', () {
+      final bundled = ProgrammeRegistry.builtIn;
+      final europe = parseContinentGuide(continentFile('europe', {'DE'}), 'europe');
+      final eff = effectiveProgrammeRegistry(bundled, {'europe': europe}, GuideState(continents: {
+        'europe': GuideContinentState(sha256: 'b' * 64),
+      }));
+      final before = ProgrammeSource.registry(bundled.byKey['wdr_5']!, bundled.providers['ard_spi']!);
+      final wdr = eff.byKey['wdr_5']!;
+      final after = ProgrammeSource.registry(wdr, eff.providers[wdr.providerId]!);
+      expect(wdr.providerId, 'europe:ard_spi');
+      expect(after.providerId, 'ard_spi');
+      final body = File('test/fixtures/programme/spi_PI_ard_wdr5_20261202.xml').readAsStringSync();
+      final a = parseProgrammeResponse(before, ProgrammeHttpResponse(200, body), registry: bundled);
+      final b = parseProgrammeResponse(after, ProgrammeHttpResponse(200, body), registry: eff);
+      expect(b.items.map((i) => (i.provider, i.id)), a.items.map((i) => (i.provider, i.id)));
+      expect(b.items.first.provider, 'ard_spi');
+
+      // a start scheduled for a programme before the install still matches after it
+      final tmp = Directory.systemTemp.createTempSync('radio-r3-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final it = a.items.first;
+      final store = ScheduleStore(p.join(tmp.path, 'schedules.json'), clock: () => it.startUtc - 3600);
+      final st = RadioStation(uuid: 'w', name: 'WDR 5', streamUrl: 'https://wdr.example.org/wdr5', countryCode: 'DE');
+      store.add(store.draft(
+        station: st,
+        rule: ScheduleRule.once(it.startUtc),
+        programme: ProgrammeRef(provider: it.provider, id: it.id, title: it.title, startAt: it.startUtc, endAt: it.endUtc),
+      ));
+      final again = b.items.firstWhere((x) => x.id == it.id);
+      expect(store.byProgramme(again.provider, again.id), isNotNull);
+    });
+
+    Uint8List tzif({int isut = 0, int isstd = 0, int time = 1, int type = 1, int chars = 4, int index = 0, int offset = 3600, int cut = 0}) {
+      final b = BytesBuilder()
+        ..add('TZif'.codeUnits)
+        ..addByte(0)
+        ..add(List.filled(15, 0));
+      void u32(int v) => b.add((ByteData(4)..setUint32(0, v)).buffer.asUint8List());
+      for (final c in [isut, isstd, 0, time, type, chars]) {
+        u32(c);
+      }
+      for (var i = 0; i < time; i++) {
+        u32(1000 + i);
+      }
+      for (var i = 0; i < time; i++) {
+        b.addByte(index);
+      }
+      for (var i = 0; i < type; i++) {
+        b
+          ..add((ByteData(4)..setInt32(0, offset)).buffer.asUint8List())
+          ..addByte(0)
+          ..addByte(0);
+      }
+      b.add('CET\u0000'.codeUnits.take(chars).toList());
+      b.add(List.filled(isstd + isut, 0));
+      final bytes = b.toBytes();
+      return Uint8List.sublistView(bytes, 0, bytes.length - cut);
+    }
+
+    test('#4 malformed TZif files are refused', () {
+      expect(TzifZone.parse('X/Y', tzif()).offsetSeconds(5000), 3600);
+      expect(TzifZone.parse('X/Y', tzif(isut: 1, isstd: 1)).offsetSeconds(5000), 3600);
+      for (final bad in [
+        tzif(time: 5000), // huge counts
+        tzif(type: 0),
+        tzif(cut: 3), // truncated
+        tzif(index: 1), // bad type index
+        tzif(offset: 30 * 3600), // bad offset
+        tzif(isut: 2, isstd: 0), // isut neither 0 nor the type count
+        tzif(isut: 0, isstd: 3),
+        Uint8List.fromList('TZjf'.codeUnits + List.filled(60, 0)),
+        Uint8List(10),
+      ]) {
+        expect(() => TzifZone.parse('X/Y', bad), throwsFormatException);
+      }
     });
   });
 }

@@ -190,7 +190,9 @@ class ProgrammeSource {
   /// Files are per calendar day (false for AzuraCast's single schedule).
   bool get dated => provider.type != 'azuracast';
 
-  String get providerId => provider.id;
+  /// The provider id stamped on programmes and scheduled programme starts: the base id
+  /// (`dlr_spi`), the same with the bundled registry and an installed list.
+  String get providerId => provider.baseId;
 
   /// The zone the files are dated in: the provider's `file_timezone`, or for `station`
   /// the station's own `timezone` (tz database; UTC when unknown).
@@ -626,7 +628,9 @@ class ProgrammeService {
       '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   Future<ProgrammeFile> _fetch(ProgrammeSource src, Uri url) {
-    final key = url.toString();
+    // keyed by source too: the response is parsed for that source (ABC state variants
+    // share one URL while their zones agree, but keep only their own airings)
+    final key = '${src.key}|$url';
     final running = _inFlight[key];
     if (running != null) return running;
     // a block body: returning the removed future from whenComplete would wait on itself
@@ -657,8 +661,12 @@ class ProgrammeService {
           offset += meta.count;
           if (offset >= meta.total) break;
           final next = Uri.parse(url.toString().replaceFirstMapped(RegExp(r'([?&]offset=)\d+'), (m) => '${m[1]}$offset'));
-          if (!programmeUrlAllowed(next, src.allowedHosts)) break;
-          res = await http.get(next, allowedHosts: src.allowedHosts);
+          if (next == url || !programmeUrlAllowed(next, src.allowedHosts)) break;
+          try {
+            res = await http.get(next, allowedHosts: src.allowedHosts);
+          } on Object {
+            break; // keep the pages already read
+          }
           final more = parseProgrammeResponse(src, res, registry: registry, language: language, url: url);
           if (more.status != ProgrammeFileStatus.ok) break;
           file = ProgrammeFile(ProgrammeFileStatus.ok, finalizeProgrammes([...file.items, ...more.items]));

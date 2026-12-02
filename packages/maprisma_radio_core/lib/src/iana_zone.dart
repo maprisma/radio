@@ -65,7 +65,9 @@ class TzifZone extends LocalZone {
       final v = bytes[pos + 4];
       int c(int i) => data.getUint32(pos + 20 + i * 4);
       final h = (isut: c(0), isstd: c(1), leap: c(2), time: c(3), type: c(4), chars: c(5), version: v);
-      if (h.time > 4000 || h.type == 0 || h.type > 256 || h.chars > 4096 || h.leap > 1000) {
+      // RFC 8536: isut/isstd are 0 or the type count
+      if (h.time > 4000 || h.type == 0 || h.type > 256 || h.chars > 4096 || h.leap > 1000 ||
+          (h.isut != 0 && h.isut != h.type) || (h.isstd != 0 && h.isstd != h.type)) {
         throw const FormatException('TZif counts');
       }
       pos += 44;

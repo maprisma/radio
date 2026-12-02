@@ -610,12 +610,13 @@ ProgrammeFile parseNprComposer(
     if (id == null || s == null || e == null || program is! Map) continue;
     final sh = int.parse(s.group(1)!), sm = int.parse(s.group(2)!);
     final eh = int.parse(e.group(1)!), em = int.parse(e.group(2)!);
-    if (sh > 23 || sm > 59 || eh > 24 || em > 59) continue;
+    if (sh > 23 || sm > 59 || eh > 24 || em > 59 || (eh == 24 && em > 0)) continue;
     final start = localWallToEpoch(y, mo, da, sh, sm, zone);
-    // an end at or before the start is on the next day (21:00 → 00:00)
-    final nextDay = eh * 60 + em <= sh * 60 + sm;
+    // 24:00, or an end at or before the start, is on the next day (21:00 → 00:00); the
+    // next midnight in the zone (23 or 25 hours on DST days)
+    final nextDay = eh == 24 || eh * 60 + em <= sh * 60 + sm;
     final endDay = DateTime.utc(y, mo, da + (nextDay ? 1 : 0));
-    final end = localWallToEpoch(endDay.year, endDay.month, endDay.day, eh % 24, em, zone) + (eh == 24 ? 86400 : 0);
+    final end = localWallToEpoch(endDay.year, endDay.month, endDay.day, eh % 24, em, zone);
     final title = cleanProgrammeText(_jStr(program['name']) ?? '', maxProgrammeTitle, multiline: false);
     if (title.isEmpty) continue;
     final hosts = [

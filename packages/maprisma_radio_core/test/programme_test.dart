@@ -487,19 +487,95 @@ void main() {
       expect(requests.map((u) => u.queryParameters['offset']).toSet(), containsAll(['0', '1']));
       expect(g.items.map((i) => i.title), containsAll(['Page one', 'Page two']));
     });
+
+    test('ABC paging: no offset in the template reads one page; a failed page 2 keeps page 1', () async {
+      final rn = registry.byKey['abc_rn']!;
+      final base = registry.providers[rn.providerId]!;
+      ProgrammeService svc(ProgrammeHttpClient http) => ProgrammeService(
+        cache: ProgrammeCache(null),
+        http: http,
+        zone: const FixedOffsetZone(11 * 3600, 'Australia/Sydney'),
+        clock: () => utc(2026, 12, 3, 1),
+      );
+      final st = RadioStation(uuid: 'rn', name: 'ABC Radio National', streamUrl: 'https://example.org/rn', countryCode: 'AU');
+
+      // a template without offset=: the next page would be the same URL
+      final noOffset = ProgrammeProviderInfo(
+        id: base.id, type: base.type, label: base.label, hosts: base.hosts, //
+        urlTemplate: base.urlTemplate.replaceFirst('&offset={offset}', ''),
+        fileTimezone: base.fileTimezone, daysAhead: base.daysAhead, daysBack: base.daysBack,
+      );
+      final r1 = <Uri>[];
+      final g1 = await svc(_PagedHttp(r1)).load(st, from: DateTime.utc(2026, 12, 3), source: ProgrammeSource.registry(rn, noOffset));
+      expect(r1.length, lessThanOrEqualTo(2)); // one per file day, never the same page again
+      expect(r1.toSet().length, r1.length);
+      expect(g1.items.map((i) => i.title), contains('Page one'));
+
+      final r2 = <Uri>[];
+      final g2 = await svc(_PagedHttp(r2, failPage2: true))
+          .load(st, from: DateTime.utc(2026, 12, 3), source: ProgrammeSource.registry(rn, base));
+      expect(g2.items.map((i) => i.title), contains('Page one'));
+      expect(g2.state, ProgrammeGuideState.ok);
+    });
+
+    test('agy r3 #1: ABC state variants sharing one URL keep their own airings (in parallel)', () async {
+      // July: Sydney and Brisbane are both UTC+10, so RN and RN Qld ask the same URL
+      final rn = registry.byKey['abc_rn']!, qld = registry.byKey['abc_rn_qld']!;
+      final day = DateTime.utc(2026, 7, 3);
+      final sRn = ProgrammeSource.registry(rn, registry.providers[rn.providerId]!);
+      final sQld = ProgrammeSource.registry(qld, registry.providers[qld.providerId]!);
+      expect(sRn.urlFor(day), sQld.urlFor(day));
+      final http = _TwoServicesHttp();
+      final svc = ProgrammeService(
+        cache: ProgrammeCache(null),
+        http: http,
+        zone: const FixedOffsetZone(10 * 3600, 'Australia/Sydney'),
+        clock: () => utc(2026, 7, 3, 1),
+      );
+      RadioStation st(String id) => RadioStation(uuid: id, name: id, streamUrl: 'https://example.org/$id', countryCode: 'AU');
+      final both = await Future.wait([
+        svc.load(st('rn'), from: day, source: sRn),
+        svc.load(st('qld'), from: day, source: sQld),
+      ]);
+      expect(both[0].items.map((i) => i.title).toSet(), {'Sydney show'});
+      expect(both[1].items.map((i) => i.title).toSet(), {'Brisbane show'});
+    });
+
+    test('agy r3 #2: NPR Composer 24:00 is the next local midnight, 24:30 is refused', () {
+      final denver = ianaZoneByName('America/Denver')!;
+      String body(String date, String s, String e) => jsonEncode({
+        'onToday': [
+          {'_id': 'a', 'date': date, 'start_time': s, 'end_time': e, 'program': {'name': 'Late show'}},
+        ],
+      });
+      List<ProgrammeItem> parse(String date, String s, String e) =>
+          parseNprComposer(body(date, s, e), registry: registry, ucs: 'u', date: date, zone: denver).items;
+      // spring forward (8 Mar 2026, 23 h): 23:00 MDT = 05:00Z, midnight = 06:00Z
+      var it = parse('2026-03-08', '23:00', '24:00').single;
+      expect(it.startUtc, utc(2026, 3, 9, 5));
+      expect(it.endUtc, utc(2026, 3, 9, 6));
+      // fall back (1 Nov 2026, 25 h): 23:00 MST = 06:00Z, midnight = 07:00Z
+      it = parse('2026-11-01', '23:00', '24:00').single;
+      expect(it.startUtc, utc(2026, 11, 2, 6));
+      expect(it.endUtc, utc(2026, 11, 2, 7));
+      expect(parse('2026-12-03', '23:00', '24:30'), isEmpty);
+      expect(parse('2026-12-03', '23:00', '25:00'), isEmpty);
+    });
   });
 }
 
 class _PagedHttp implements ProgrammeHttpClient {
-  _PagedHttp(this.requests);
+  _PagedHttp(this.requests, {this.failPage2 = false});
   final List<Uri> requests;
+  final bool failPage2;
 
   @override
   Future<ProgrammeHttpResponse> get(Uri uri, {required Set<String> allowedHosts}) async {
     if (!programmeUrlAllowed(uri, allowedHosts)) throw const ProgrammeFetchException('blocked');
     requests.add(uri);
     final from = parseIsoInstant(uri.queryParameters['from'])!;
-    final offset = int.parse(uri.queryParameters['offset']!);
+    final offset = int.parse(uri.queryParameters['offset'] ?? '0');
+    if (failPage2 && offset > 0) throw const ProgrammeFetchException('timeout');
     String item(String title, int start) => jsonEncode({
       'arid': 'x$offset',
       'title': title,
@@ -516,6 +592,30 @@ class _PagedHttp implements ProgrammeHttpClient {
     final body = offset == 0
         ? '{"total":2,"offset":0,"count":1,"items":[${item('Page one', from + 3600)}]}'
         : '{"total":2,"offset":1,"count":1,"items":[${item('Page two', from + 7200)}]}';
+    return ProgrammeHttpResponse(200, body);
+  }
+}
+
+/// One ABC answer with an RN (Sydney) and an RN_qld (Brisbane) airing; slow, so both loads
+/// are in flight at the same time.
+class _TwoServicesHttp implements ProgrammeHttpClient {
+  int calls = 0;
+
+  @override
+  Future<ProgrammeHttpResponse> get(Uri uri, {required Set<String> allowedHosts}) async {
+    calls++;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final from = parseIsoInstant(uri.queryParameters['from'])!;
+    String airing(String sid, int start) => jsonEncode({
+      'start': DateTime.fromMillisecondsSinceEpoch(start * 1000, isUtc: true).toIso8601String().replaceFirst('.000Z', '+0000'),
+      'duration_seconds': 1800,
+      'outlets': [
+        {'partof_service': {'service_id': sid}},
+      ],
+    });
+    final body = '{"total":2,"offset":0,"count":2,"items":['
+        '{"arid":"s","title":"Sydney show","live":[${airing('RN', from + 3600)}]},'
+        '{"arid":"b","title":"Brisbane show","live":[${airing('RN_qld', from + 7200)}]}]}';
     return ProgrammeHttpResponse(200, body);
   }
 }

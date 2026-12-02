@@ -14,6 +14,9 @@ import 'package:maprisma_radio_core/src/programme_sources_data.dart';
 import 'package:path/path.dart' as p;
 
 /// Serves the published guide files; no real downloads.
+/// When set, the index download waits for it.
+Completer<void>? indexGate;
+
 class FakeGuideFiles implements ProgrammeHttpClient {
   FakeGuideFiles(this.files, this.log);
   final Map<String, String> files;
@@ -23,6 +26,7 @@ class FakeGuideFiles implements ProgrammeHttpClient {
   Future<ProgrammeHttpResponse> get(Uri uri, {required Set<String> allowedHosts}) async {
     if (!programmeUrlAllowed(uri, allowedHosts)) throw const ProgrammeFetchException('blocked');
     log.add(uri);
+    if (uri.pathSegments.last == 'index.json') await indexGate?.future;
     final body = files[uri.toString().substring(guidesBaseUrl.length)];
     return body == null ? const ProgrammeHttpResponse(404, '') : ProgrammeHttpResponse(200, body);
   }
@@ -285,6 +289,23 @@ void main() {
     expect(askedCountries.toSet(), continentCountries('europe').toSet());
     for (final id in guideContinents) {
       expect(find.byKey(ValueKey('guides-error-$id')), findsOneWidget, reason: id);
+    }
+    expect(model.guides.updatingAll, isFalse);
+  });
+
+  testWidgets('agy r3 #4: the row buttons are off while Update all fetches the index', (tester) async {
+    publish(3, europeAustriaOnly());
+    indexGate = Completer<void>();
+    addTearDown(() => indexGate = null);
+    await pumpSection(tester);
+    await tester.tap(find.byKey(const ValueKey('guides-update-all')));
+    await tester.pump();
+    expect(model.guides.busy, isTrue);
+    expect(tester.widget<OutlinedButton>(find.byKey(const ValueKey('guides-update-asia'))).onPressed, isNull);
+    expect(tester.widget<OutlinedButton>(find.byKey(const ValueKey('guides-check'))).onPressed, isNull);
+    indexGate!.complete();
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
     }
     expect(model.guides.updatingAll, isFalse);
   });

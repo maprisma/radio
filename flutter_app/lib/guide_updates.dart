@@ -51,7 +51,7 @@ class GuideUpdates extends ChangeNotifier {
   bool get checking => _checking;
   String? get checkError => _checkError;
   bool get updatingAll => _updatingAll;
-  bool get busy => _checking || _rows.values.any((r) => r.busy);
+  bool get busy => _checking || _updatingAll || _rows.values.any((r) => r.busy);
   GuideRowStatus row(String continent) => _rows[continent] ?? const GuideRowStatus();
 
   /// Only known after a check: the signed index lists another file than the installed one.
