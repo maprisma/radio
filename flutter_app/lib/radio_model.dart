@@ -368,6 +368,11 @@ class RadioModel extends ChangeNotifier {
       return;
     }
 
+    final verifiedPublic = <String, RadioStation>{
+      for (final st in [..._allStations, ..._remoteExtra])
+        if (st.uuid.isNotEmpty && !st.uuid.startsWith('custom-')) st.uuid: st,
+    };
+
     try {
       final answer = await services.askAi.ask(
         helperId: helper.id,
@@ -383,6 +388,7 @@ class RadioModel extends ChangeNotifier {
         typedOnly: typedOnly,
         includeFavorites: false,
         includePrivateNames: false,
+        verifiedStations: verifiedPublic,
       );
       if (_disposed || seq != _aiAskSeq) return;
       _aiAnswer = answer;

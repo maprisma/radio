@@ -631,6 +631,40 @@ Check out Deutschlandfunk and BBC World Service!
       expect(briefing, isNot(contains('Private Family Stream')));
       expect(briefing, contains('Deutschlandfunk'));
 
+      // Imported station with a non-custom UUID not in verifiedStations must be excluded
+      final importedFake = RadioStation(
+        uuid: 'imported-uuid-999',
+        name: 'Private Hospital Intercom',
+        streamUrl: 'https://example.org/intercom.mp3',
+        country: 'Germany',
+      );
+      final verified = {nickStation.uuid: nickStation};
+      final verifiedPrompt = buildRadioAiPrompt(
+        category: RadioAiCategory.briefing,
+        userPrompt: 'Tell me about this',
+        languageCode: 'en',
+        playback: PlaybackSnapshot(
+          status: PlaybackStatus.playing,
+          station: importedFake,
+          streamTitle: 'Private Announcement',
+        ),
+        recentHistory: [
+          HistoryEntry(station: importedFake, playedAtMs: 12),
+          HistoryEntry(station: nickStation, playedAtMs: 11),
+        ],
+        recentSongs: const [
+          SongLogEntry(title: 'Private Song', stationName: 'Private Hospital Intercom', stationUuid: 'imported-uuid-999', heardAtMs: 2),
+          SongLogEntry(title: 'Public Song', stationName: 'Secret Kitchen Radio', stationUuid: 'pub-1', heardAtMs: 1),
+        ],
+        verifiedStations: verified,
+      );
+      expect(verifiedPrompt, isNot(contains('Private Hospital Intercom')));
+      expect(verifiedPrompt, isNot(contains('Private Announcement')));
+      expect(verifiedPrompt, isNot(contains('Private Song')));
+      expect(verifiedPrompt, isNot(contains('Secret Kitchen Radio')));
+      expect(verifiedPrompt, contains('Deutschlandfunk'));
+      expect(verifiedPrompt, contains('Public Song'));
+
       // typedOnly=true: strips <untrusted_context> completely
       final typed = buildRadioAiPrompt(
         category: RadioAiCategory.briefing,

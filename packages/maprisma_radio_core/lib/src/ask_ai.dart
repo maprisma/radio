@@ -393,6 +393,7 @@ String buildRadioAiPrompt({
   bool typedOnly = false,
   bool includeFavorites = false,
   bool includePrivateNames = false,
+  Map<String, RadioStation>? verifiedStations,
 }) {
   final langKey = languageCode.trim().toLowerCase();
   final langName = _uiLanguageNames[langKey] ?? 'English';
@@ -417,10 +418,19 @@ String buildRadioAiPrompt({
       'Role: Radio programme guide. Answer briefly about radio programmes and scheduled starts.',
   };
 
+  RadioStation? verifiedStation(RadioStation st) {
+    if (includePrivateNames) return st;
+    if (st.uuid.startsWith('custom-')) return null;
+    if (verifiedStations == null) return st;
+    final cat = verifiedStations[st.uuid];
+    if (cat == null || cat.streamUrl != st.streamUrl) return null;
+    return cat;
+  }
+
   String stationPromptName(RadioStation st) {
-    if (includePrivateNames) return _sanitizeContext(st.displayName, 140);
-    if (st.uuid.startsWith('custom-')) return '';
-    return _sanitizeContext(st.name, 140);
+    final v = verifiedStation(st);
+    if (v == null) return '';
+    return _sanitizeContext(includePrivateNames ? v.displayName : v.name, 140);
   }
 
   final contextLines = <String>[];
@@ -442,30 +452,35 @@ String buildRadioAiPrompt({
         contextLines.add('- Summary: ${_sanitizeContext(c.summary, 400)}');
       }
     } else if (playback.station != null) {
-      final st = playback.station!;
-      final stName = stationPromptName(st);
-      contextLines.add('Active live radio station:');
-      if (stName.isNotEmpty) {
-        contextLines.add('- Station: $stName');
-      }
-      if (st.locationLabel.isNotEmpty) {
-        contextLines.add('- Location: ${_sanitizeContext(st.locationLabel, 100)}');
-      }
-      if (st.language.isNotEmpty) {
-        contextLines.add('- Language: ${_sanitizeContext(st.language, 40)}');
-      }
-      if (st.tags.isNotEmpty) {
-        final tags = st.tags
-            .take(6)
-            .map((t) => _sanitizeContext(t, 32))
-            .where((t) => t.isNotEmpty)
-            .join(', ');
-        if (tags.isNotEmpty) contextLines.add('- Tags: $tags');
-      }
-      if (playback.streamTitle.isNotEmpty) {
-        contextLines.add(
-          '- Live ICY track/title: ${_sanitizeContext(playback.streamTitle, 200)}',
+      final st = verifiedStation(playback.station!);
+      if (st != null) {
+        final stName = _sanitizeContext(
+          includePrivateNames ? st.displayName : st.name,
+          140,
         );
+        contextLines.add('Active live radio station:');
+        if (stName.isNotEmpty) {
+          contextLines.add('- Station: $stName');
+        }
+        if (st.locationLabel.isNotEmpty) {
+          contextLines.add('- Location: ${_sanitizeContext(st.locationLabel, 100)}');
+        }
+        if (st.language.isNotEmpty) {
+          contextLines.add('- Language: ${_sanitizeContext(st.language, 40)}');
+        }
+        if (st.tags.isNotEmpty) {
+          final tags = st.tags
+              .take(6)
+              .map((t) => _sanitizeContext(t, 32))
+              .where((t) => t.isNotEmpty)
+              .join(', ');
+          if (tags.isNotEmpty) contextLines.add('- Tags: $tags');
+        }
+        if (playback.streamTitle.isNotEmpty) {
+          contextLines.add(
+            '- Live ICY track/title: ${_sanitizeContext(playback.streamTitle, 200)}',
+          );
+        }
       }
     }
   }
@@ -494,6 +509,11 @@ String buildRadioAiPrompt({
   if (!typedOnly && category == RadioAiCategory.briefing) {
     if (recentSongs.isNotEmpty) {
       final items = recentSongs
+          .where((s) {
+            if (includePrivateNames) return true;
+            if (s.stationUuid.startsWith('custom-')) return false;
+            return verifiedStations == null || verifiedStations.containsKey(s.stationUuid);
+          })
           .take(8)
           .map((s) => _sanitizeContext(s.title, 80))
           .where((s) => s.isNotEmpty)
@@ -876,6 +896,7 @@ abstract class RadioAskRunner {
     bool typedOnly = false,
     bool includeFavorites = false,
     bool includePrivateNames = false,
+    Map<String, RadioStation>? verifiedStations,
   });
 
   /// One raw request for the "Programme & schedule" category: [prompt] as built by the
@@ -1195,6 +1216,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
     bool typedOnly = false,
     bool includeFavorites = false,
     bool includePrivateNames = false,
+    Map<String, RadioStation>? verifiedStations,
   }) async {
     // If the previous request was just cancelled, wait briefly for its cleanup to finish.
     if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
@@ -1226,6 +1248,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
         typedOnly: typedOnly,
         includeFavorites: includeFavorites,
         includePrivateNames: includePrivateNames,
+        verifiedStations: verifiedStations,
       );
 
       final String raw;
@@ -2041,6 +2064,7 @@ class FakeRadioAskRunner implements RadioAskRunner {
     bool typedOnly = false,
     bool includeFavorites = false,
     bool includePrivateNames = false,
+    Map<String, RadioStation>? verifiedStations,
   }) async {
     if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
       await _activeCleanup;
