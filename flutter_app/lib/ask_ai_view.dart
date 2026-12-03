@@ -119,7 +119,7 @@ class _AskAiViewState extends State<AskAiView> {
       'Learn about the active station, song, artist, or on-demand episode and explore related broadcasts.',
     ),
     RadioAiCategory.briefing => tr(
-      'Build a tailored listening briefing from your recent stations, songs, favorites, and on-demand queue.',
+      'Build a tailored listening briefing from your recent stations, songs, and on-demand queue.',
     ),
     RadioAiCategory.programme => tr(
       'Search the programme guides of public stations and schedule, list, change, or delete starts.',
@@ -166,7 +166,7 @@ class _AskAiViewState extends State<AskAiView> {
     RadioAiCategory.briefing => [
       tr('Build a 30-minute listening briefing based on my recent taste'),
       tr('Suggest a focused work soundtrack plus two short news features'),
-      tr('Create a weekend discovery mix from my favorites and queue'),
+      tr('Create a weekend discovery mix from my recent stations and queue'),
       tr('What fresh topics match the stations I listened to recently?'),
     ],
     RadioAiCategory.programme => [

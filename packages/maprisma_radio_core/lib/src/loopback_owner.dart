@@ -37,6 +37,7 @@ List<int>? loopbackListeners(int port, {String procNet = '/proc/net'}) {
         continue;
       }
       final address = f[1].substring(0, at).toUpperCase();
+      if (address.length != (name == 'tcp' ? 8 : 32)) return null; // not procfs' fixed width
       final reachable = name == 'tcp'
           ? address == '00000000' || address.endsWith('7F')
           : address == '0' * 32 ||
@@ -44,7 +45,7 @@ List<int>? loopbackListeners(int port, {String procNet = '/proc/net'}) {
                 (address.startsWith('${'0' * 16}FFFF0000') && address.endsWith('7F'));
       if (!reachable) continue;
       final uid = int.tryParse(f[7]);
-      if (uid == null) return null;
+      if (uid == null || uid < 0) return null;
       owners.add(uid);
     }
   }

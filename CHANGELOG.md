@@ -10,6 +10,9 @@ Saved favorites and AI, one rule (port of Earth Radio Map 0.7.8):
 - **pi is only an agent:** the `pi:<provider>/<model>` helpers, pi's local-model detection (`~/.pi/agent/models.json`) and the `--offline --provider --model` pinning are gone; pi shows its default model in its label only and needs its own sign-in.
 - **No Ollama cloud models:** models with a `-cloud` / `:cloud` tag or a `remote_host` / `remote_model` are neither listed nor used; an ask re-checks that the model is one Ollama has on this PC.
 - **Listener owner check:** a local model server port is only listed and asked when every loopback listener on it belongs to you or a system service (`/proc/net/tcp`, `tcp6`).
+- **Programme ranking (Pass 2) without favorites:** unless saved favorites are confirmed for a local model server, the candidates sent for ranking are public guide-registry stations only, named by their registry name (never a favorite's own entry such as an AzuraCast stream, never a nickname); with no station named, only those of your locale's country, and none when the locale has no country (the results stay in their own order).
+- **README › Ask AI:** what each of the five modes sends with "Only send what I typed" off and on, how helpers are found and run, the Topic Search hosts, the outside programs and the bar icon binaries.
+- Smaller: Settings › AI no longer mentions pi local models; the Listening briefing texts no longer promise favorites; the playlist Browse dialog's output is capped; stricter `/proc/net` parsing.
 
 ## 0.9.4 — 2026-12-03
 

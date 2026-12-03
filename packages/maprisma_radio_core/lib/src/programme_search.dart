@@ -205,12 +205,36 @@ ProgrammeSource? _sourceOf(ProgrammeService service, KnownStation k) {
   return st == null ? null : service.sourceFor(st);
 }
 
+/// The hits Pass 2 may send to the helper for ranking.
+///
+/// [withFavorites] (saved favorites confirmed for a local model server): every hit. Otherwise
+/// (always for an AI agent) only public registry stations, never a favorite's own entry
+/// (`fav:<uuid>`, e.g. an AzuraCast stream); with no station named ([stationsNamed] false),
+/// only those of [localeCountry] — none when it is unknown, so nothing derived from the
+/// favorites' countries is sent (the hits stay in their own order instead).
+List<ProgrammeHit> programmeRankPool(
+  List<ProgrammeHit> hits, {
+  required bool withFavorites,
+  required bool stationsNamed,
+  required String localeCountry,
+}) {
+  if (withFavorites) return hits;
+  final loc = localeCountry.trim().toUpperCase();
+  return [
+    for (final hit in hits)
+      if (hit.station.registry != null &&
+          (stationsNamed || (loc.isNotEmpty && hit.station.registry!.country.toUpperCase() == loc)))
+        hit,
+  ];
+}
+
 /// Pass-2 candidate line: `station|Wed 19:05-20:00|title|genre|desc≤160`.
+/// A registry station is named by its public registry name, never by a favorite's nickname.
 String programmeRankLine(ProgrammeHit h, LocalZone zone) {
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   final w = localWall(h.item.startUtc, zone);
   final desc = (h.item.description ?? '').replaceAll('\n', ' ');
-  return '${h.station.name}|${days[w.weekday - 1]} ${formatLocalHm(h.item.startUtc, zone)}-'
+  return '${h.station.registry?.displayName ?? h.station.name}|${days[w.weekday - 1]} ${formatLocalHm(h.item.startUtc, zone)}-'
       '${formatLocalHm(h.item.endUtc, zone)}|${h.item.title}|${h.item.genres.join(',')}|'
       '${desc.length > 160 ? desc.substring(0, 160) : desc}';
 }

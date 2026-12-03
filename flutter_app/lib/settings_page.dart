@@ -293,7 +293,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                     key: const ValueKey('settings-ai-helper'),
                     title: tr('AI helper'),
                     description: tr(
-                      'Choose an AI agent or local LLM (Ollama, llama-server, LM Studio, or pi local models)',
+                      'Choose an AI agent or local LLM (Ollama, llama-server, or LM Studio)',
                     ),
                     value: aiHelperValue,
                     choices: aiHelperChoices,

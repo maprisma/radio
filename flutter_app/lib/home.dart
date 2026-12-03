@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:maprisma_core_kit/process.dart' show readBoundedText;
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
 import 'ask_ai_view.dart';
@@ -2882,13 +2883,19 @@ class _ImportPlaylistDialogState extends State<_ImportPlaylistDialog> {
                   OutlinedButton(
                     onPressed: () async {
                       try {
-                        final res = await Process.run('zenity', [
-                          '--file-selection',
-                          '--title=${tr('Import playlist (M3U / PLS / JSON)')}',
-                          '--file-filter=Playlists | *.m3u *.m3u8 *.pls *.json',
-                        ]);
-                        if (res.exitCode == 0 && mounted) {
-                          final picked = (res.stdout as String).trim();
+                        // a path is all it prints: output capped, the dialog may stay open a while
+                        final out = await readBoundedText(
+                          [
+                            'zenity',
+                            '--file-selection',
+                            '--title=${tr('Import playlist (M3U / PLS / JSON)')}',
+                            '--file-filter=Playlists | *.m3u *.m3u8 *.pls *.json',
+                          ],
+                          maxBytes: 16 * 1024,
+                          timeout: const Duration(minutes: 30),
+                        );
+                        if (out != null && mounted) {
+                          final picked = out.trim();
                           if (picked.isNotEmpty) {
                             _pathCtrl.text = picked;
                             setState(() => _errorText = null);

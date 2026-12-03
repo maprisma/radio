@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build and install Maprisma Radio and its bar icon (tray + COSMIC applet) for this user (no sudo):
+# Build and install Maprisma Radio and its bar icon (tray + COSMIC applet) for this user (no root rights needed):
 #   tools/install-local [--no-build]
 #   tools/install-local --stage <dir>    build into <dir> only (used by tools/build-release.py)
 set -euo pipefail

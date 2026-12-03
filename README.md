@@ -65,6 +65,31 @@ Settings › **Programme guides & stations** has one row per continent (Europe, 
 - **Storage**: verified lists are kept in `~/.config/maprisma-radio/guides/` (folder `0700`, files `0600`, written atomically) with `state.json` (index version, and per continent the checksum, update times and the switch). An installed continent replaces the built-in entries of that continent; a switched-off continent shows no programme guides at all. Station updates replace that continent's entries in the station cache and keep the others.
 - **For the developer**: `tools/guides/mkguides.py data/programme_sources.json <out>` writes the continent lists and `index.json` (version + 1); `tools/guides/sign-guides.sh <out>` signs the index with `~/.ssh/radio-guides` and verifies it. Commit the folder as `guides/` on `main`.
 
+## Ask AI
+
+Ask AI is optional (**Settings › AI**: Automatic / On / Off; Off hides it and nothing is ever sent). It only sends something when you press Ask; it never runs tools, never opens URLs from an answer (action chips are checked against fixed lists), and the answer is shown as plain text.
+
+**What each mode sends.** Every request carries your typed question, the UI language and fixed instructions. With **Only send what I typed** on (Ask AI composer or **Settings › AI**), that is all (Programme & schedule adds only the 14-day calendar and its answer schema). With it off, the modes add, from public catalog stations only (custom streams and nicknames are left out):
+
+| Mode | Added when "Only send what I typed" is off |
+| --- | --- |
+| Topics scout | the playing station (name, place, language, up to 6 tags, live ICY title) or the playing on-demand episode (title, broadcaster, show, language, summary) |
+| Station finder | the same, plus up to 8 recently played stations |
+| Now playing | the playing station or episode, as in Topics scout |
+| Listening briefing | the playing station or episode, up to 8 recently played stations, up to 8 recently heard track titles, up to 6 on-demand queue titles |
+| Programme & schedule | the current time and zone, up to 60 public guide-registry station names for your locale, and Pass-2 candidate lines (see *Programme guides* above) |
+
+Saved favorites are never sent in the first four modes; in Programme & schedule only to a local model server, see *Saved favorites and AI* above.
+
+**Finding helpers** (at startup and on Refresh in **Settings › AI**): each agent CLI is looked up on `PATH`, in `~/.local/bin`, in `~/.npm-global/bin` or with `mise which <agent>` (only when a mise shim exists). Files read: `~/.config/maprisma-ai/settings.json` (the shared default helper), `~/.pi/agent/settings.json` (pi's default model, for its label only), the helper catalog `/usr/lib/maprisma/data/helpers.json` (or the built-in copy), and whether each agent's sign-in file exists (`~/.claude/.credentials.json`, `~/.codex/auth.json`, `~/.pi/agent/auth.json`, `~/.hermes/auth.json`; contents are never read) or its key variable is set. Local model servers are probed on `127.0.0.1` only (Ollama `:11434` `/api/tags`, llama-server `:8080` and LM Studio `:1234` `/v1/models`; 0.8 s, no proxy, no redirects), and only when every listener on that port belongs to you or a system service (`/proc/net/tcp`, `tcp6`).
+
+**Running a helper**: agents run with a fixed argv (no shell) under `setsid` and `prlimit --fsize=256M` in a private temporary folder, with a minimal environment (locale, `PATH`, proxy variables, `HOME` and only that agent's own key variables), tools, MCP servers and extensions turned off, a 180 s limit and a 256 KiB answer cap. Codex also runs under `bwrap` (read-only `/usr` and `/etc`, a private home on tmpfs with only `~/.codex/auth.json` bound, its own PID namespace, no D-Bus). Claude Code, Codex, pi and Hermes get the prompt on stdin; the other catalog helpers that take it as an argument (per the helper catalog) have it visible in the process list while they run. Local model servers get one JSON chat request over loopback HTTP.
+
+**Other outside programs and hosts**:
+- Topic Search (only when you search): `api.ardaudiothek.de` (ARD Audiothek), the podcast feeds of `www.deutschlandfunk.de`, `www.deutschlandfunkkultur.de`, `www.deutschlandfunknova.de`, `podcast.orf.at`, `www.srf.ch`, `podcasts.files.bbci.co.uk`, `feeds.npr.org`, `radiofrance-podcast.net`, `www.cbc.ca`, and `itunes.apple.com` (podcast search), all over HTTPS through the hardened client.
+- `xdg-open` for a station's website or a link you click (safe `https` URLs only), `zenity --file-selection` for Browse when importing a playlist (its output capped), `notify-send` for scheduled-start notices.
+- `bar/`: `maprisma-radio-tray` (status-notifier bar icon for KDE Plasma, Hyprland and Maprisma Shell) and `maprisma-radio-applet` (COSMIC panel applet). They read Maprisma Radio's own `settings.json` and playback/schedule state files (bounded, no links followed), and start or toggle `maprisma-radio` (argv only, no shell); they open no network connections.
+
 ## Keyboard Shortcuts
 
 - `/` — Focus global search

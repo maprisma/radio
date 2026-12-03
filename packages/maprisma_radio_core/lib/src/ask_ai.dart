@@ -1061,7 +1061,8 @@ class SystemRadioAskRunner implements RadioAskRunner {
       final remote =
           '${item['remote_host'] ?? ''}'.trim().isNotEmpty ||
           '${item['remote_model'] ?? ''}'.trim().isNotEmpty ||
-          _ollamaCloudTagRe.hasMatch(id);
+          _ollamaCloudTagRe.hasMatch(id) ||
+          _ollamaCloudTagRe.hasMatch('${item['model'] ?? ''}'.trim());
       if (remote || !_isValidChatModel(id) || out.contains(id)) continue;
       out.add(id);
     }

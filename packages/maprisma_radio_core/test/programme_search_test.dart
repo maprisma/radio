@@ -134,4 +134,67 @@ void main() {
     expect(iv, hasLength(1));
     expect(iv.single.$2 - iv.single.$1, 7 * 3600);
   });
+
+  group('Pass-2 rank pool: no favorites for agents', () {
+    final dlfSeed = buildSeedStations().firstWhere((s) => s.uuid == 'seed-dlf-de');
+    // a registry station played from a favorite with a private nickname
+    final dlfFav = RadioStation(
+      uuid: dlfSeed.uuid,
+      name: dlfSeed.name,
+      streamUrl: dlfSeed.streamUrl,
+      homepage: dlfSeed.homepage,
+      countryCode: 'DE',
+      customName: 'Mom Kitchen Radio',
+    );
+    // an AzuraCast stream saved as a favorite (no registry entry), with a private nickname
+    final azura = RadioStation(
+      uuid: 'fav-azura-1',
+      name: 'Hilltop Community FM',
+      streamUrl: 'https://radio.hilltop.example/listen/hilltop/radio.mp3',
+      countryCode: 'NL',
+      customName: 'Grandma Garden Stream',
+    );
+    final ks = buildKnownStations(registry, favorites: [dlfFav, azura]);
+    final dlfKnown = ks.firstWhere((k) => k.registry != null && k.station?.uuid == dlfSeed.uuid);
+    final azuraKnown = ks.firstWhere((k) => k.key == 'fav:fav-azura-1');
+    final foreign = ks.firstWhere((k) => k.registry != null && k.registry!.country.toUpperCase() != 'DE');
+    ProgrammeHit hit(KnownStation k, int i) => ProgrammeHit(
+      item: ProgrammeItem(
+        id: '${k.key}-$i',
+        stationUuid: k.station?.uuid ?? 'registry:${k.key}',
+        startUtc: 1796220000 + i * 1800,
+        endUtc: 1796221800 + i * 1800,
+        title: 'Show $i',
+        provider: 'test',
+      ),
+      station: k,
+      sourceLabel: 'test',
+    );
+    final hits = [
+      for (var i = 0; i < 20; i++) hit(azuraKnown, i),
+      for (var i = 0; i < 20; i++) hit(dlfKnown, i),
+      for (var i = 0; i < 20; i++) hit(foreign, i),
+    ];
+
+    test('an AzuraCast favorite with a nickname never reaches an agent, even when named', () {
+      expect(azuraKnown.registry, isNull);
+      final pool = programmeRankPool(hits, withFavorites: false, stationsNamed: true, localeCountry: 'DE');
+      expect(pool.any((h) => h.station.key.startsWith('fav:')), isFalse);
+      expect(pool, hasLength(40));
+      final lines = [for (final h in pool) programmeRankLine(h, berlin)].join('\n');
+      expect(lines, isNot(contains('Grandma Garden Stream')));
+      expect(lines, isNot(contains('Hilltop Community FM')));
+      expect(lines, isNot(contains('Mom Kitchen Radio')));
+      expect(lines, contains(dlfKnown.registry!.displayName));
+      // a local model server with confirmed favorites gets every hit
+      expect(programmeRankPool(hits, withFavorites: true, stationsNamed: true, localeCountry: 'DE'), hasLength(60));
+    });
+
+    test('no station named: locale-country registry stations only; unknown locale: nothing (ranked locally)', () {
+      final de = programmeRankPool(hits, withFavorites: false, stationsNamed: false, localeCountry: 'de');
+      expect(de, hasLength(20));
+      expect(de.every((h) => h.station.registry?.country.toUpperCase() == 'DE'), isTrue);
+      expect(programmeRankPool(hits, withFavorites: false, stationsNamed: false, localeCountry: ''), isEmpty);
+    });
+  });
 }

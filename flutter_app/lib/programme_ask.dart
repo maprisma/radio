@@ -378,15 +378,14 @@ class ProgrammeAsk {
     var ranked = const <ProgrammeHit>[];
     final h = helper;
     if (!typedOnly && res.totalMatches > 30 && h != null && current()) {
-      final loc = localeCountry().toUpperCase();
-      final rankPool = (includeFavorites || r.stationMatches.isNotEmpty)
-          ? res.hits
-          : [
-              for (final hit in res.hits)
-                if (hit.station.registry != null &&
-                    (loc.isEmpty || hit.station.registry!.country.toUpperCase() == loc))
-                  hit,
-            ];
+      // without saved favorites (always for an agent): public registry stations only, by their
+      // registry name; no station named and no locale country: ranked locally
+      final rankPool = programmeRankPool(
+        res.hits,
+        withFavorites: includeFavorites && radioHelperIsLocal(h.id),
+        stationsNamed: r.stationMatches.isNotEmpty,
+        localeCountry: localeCountry(),
+      );
       if (rankPool.length > 30) {
         final cands = rankPool.take(40).toList();
         final byId = {for (var i = 0; i < cands.length; i++) 'p$i': cands[i]};
