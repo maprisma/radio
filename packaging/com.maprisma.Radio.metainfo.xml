@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.3" date="2026-12-03">
+      <description>
+        <p>Cleaner multiline programme descriptions: collapsed two-line previews in the Programme dialog now join newline-separated items (such as Deutschlandfunk magazine sub-schedules) with " · ", and tapping the Now card expands and collapses its full description just like upcoming rows.</p>
+      </description>
+    </release>
     <release version="0.9.2" date="2026-12-02">
       <description>
         <p>Compact mini-player and hideable map column: new Settings › Window options to start in small view (Favorites/Stations list + Now Playing bar, with one click to expand) or hide the center map/3D globe column, plus a hide-map symbol on the map HUD and map/small-view toggles in the toolbar with tooltips pointing to the Settings options.</p>

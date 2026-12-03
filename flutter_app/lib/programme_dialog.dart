@@ -10,6 +10,15 @@ import 'scroll_row.dart';
 /// What the Programme dialog asks its caller to do after closing.
 enum ProgrammeDialogAction { openSchedule, scheduleStart, openWebsite }
 
+String _collapseDescription(String text) {
+  if (!text.contains('\n') && !text.contains('\r')) return text;
+  return text
+      .split(RegExp(r'\r?\n'))
+      .map((line) => line.trim())
+      .where((line) => line.isNotEmpty)
+      .join(' · ');
+}
+
 /// Station menu "Programme…": the station's guide (SPEC §6) with a day switcher, a Now
 /// card, the upcoming list with "Start at this time" toggles, the source line, Refresh,
 /// and "Open schedule". Stations without a guide get "Schedule a start…" / "Open website".
@@ -307,43 +316,50 @@ class _ProgrammeDialogState extends State<ProgrammeDialog> {
     final scheme = theme.colorScheme;
     final progress = ((now - it.startUtc) / it.durationSeconds).clamp(0.0, 1.0);
     final left = ((it.endUtc - now) / 60).ceil();
+    final expanded = _expanded.contains(it.id);
     return Card(
       key: const ValueKey('programme-now'),
       margin: const EdgeInsets.only(bottom: 8),
       color: scheme.primaryContainer,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${tr('Now')} · ${_range(it)}',
-              style: theme.textTheme.labelMedium?.copyWith(color: scheme.onPrimaryContainer),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              it.title,
-              style: theme.textTheme.titleMedium?.copyWith(color: scheme.onPrimaryContainer),
-            ),
-            if (it.subtitle != null)
-              Text(it.subtitle!, style: theme.textTheme.bodySmall?.copyWith(color: scheme.onPrimaryContainer)),
-            if (it.description != null) ...[
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: it.description == null
+            ? null
+            : () => setState(() => expanded ? _expanded.remove(it.id) : _expanded.add(it.id)),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${tr('Now')} · ${_range(it)}',
+                style: theme.textTheme.labelMedium?.copyWith(color: scheme.onPrimaryContainer),
+              ),
               const SizedBox(height: 4),
               Text(
-                it.description!,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onPrimaryContainer),
+                it.title,
+                style: theme.textTheme.titleMedium?.copyWith(color: scheme.onPrimaryContainer),
+              ),
+              if (it.subtitle != null)
+                Text(it.subtitle!, style: theme.textTheme.bodySmall?.copyWith(color: scheme.onPrimaryContainer)),
+              if (it.description != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  expanded ? it.description! : _collapseDescription(it.description!),
+                  maxLines: expanded ? 30 : 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(color: scheme.onPrimaryContainer),
+                ),
+              ],
+              const SizedBox(height: 8),
+              LinearProgressIndicator(value: progress),
+              const SizedBox(height: 4),
+              Text(
+                trf('{0} min left', [left]),
+                style: theme.textTheme.labelSmall?.copyWith(color: scheme.onPrimaryContainer),
               ),
             ],
-            const SizedBox(height: 8),
-            LinearProgressIndicator(value: progress),
-            const SizedBox(height: 4),
-            Text(
-              trf('{0} min left', [left]),
-              style: theme.textTheme.labelSmall?.copyWith(color: scheme.onPrimaryContainer),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -377,7 +393,7 @@ class _ProgrammeDialogState extends State<ProgrammeDialog> {
                   if (it.subtitle != null) Text(it.subtitle!, style: theme.textTheme.bodySmall),
                   if (it.description != null)
                     Text(
-                      it.description!,
+                      expanded ? it.description! : _collapseDescription(it.description!),
                       maxLines: expanded ? 30 : 2,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),

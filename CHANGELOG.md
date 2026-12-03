@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.3 — 2026-12-03
+
+Cleaner multiline programme descriptions (e.g. Deutschlandfunk):
+
+- **Programme dialog:** collapsed descriptions now join newline-separated lines with ` · ` for a denser two-line preview instead of two short half-empty lines; tapping expands to the full multi-line list.
+- **Expandable Now card:** the currently airing **Now** card can now be tapped to expand and collapse its full description, matching upcoming rows.
+
 ## 0.9.2 — 2026-12-02
 
 Compact mini-player mode and hideable map column:

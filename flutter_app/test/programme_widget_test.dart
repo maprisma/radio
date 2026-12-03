@@ -189,4 +189,27 @@ void main() {
     await pumpUi(tester);
     expect(find.text('Schedule a start'), findsOneWidget);
   });
+
+  testWidgets('multiline DLF descriptions collapse newlines until tapped', (tester) async {
+    // 02:00 Berlin: "Deutschlandfunk Radionacht" (00:05-06:00) is on air with a multiline description
+    now = DateTime.utc(2026, 12, 2, 1, 0).millisecondsSinceEpoch ~/ 1000;
+    await pumpApp(tester);
+    await openProgramme(tester, dlf);
+
+    final nowCard = find.byKey(const ValueKey('programme-now'));
+    Text findDescIn(Finder scope) => tester
+        .widgetList<Text>(find.descendant(of: scope, matching: find.byType(Text)))
+        .firstWhere((t) => (t.data ?? '').contains('Fazit'));
+
+    final collapsed = findDescIn(nowCard);
+    expect(collapsed.data, isNot(contains('\n')));
+    expect(collapsed.data, contains(' · '));
+    expect(collapsed.maxLines, 2);
+
+    await tester.tap(nowCard);
+    await pumpUi(tester);
+    final expanded = findDescIn(nowCard);
+    expect(expanded.data, contains('\n'));
+    expect(expanded.maxLines, 30);
+  });
 }
