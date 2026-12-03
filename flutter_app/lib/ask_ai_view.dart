@@ -483,7 +483,7 @@ class _AskAiViewState extends State<AskAiView> {
                         const SizedBox(height: 4),
                         Text(
                           trf(
-                            'This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.',
+                            'This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent.',
                             [activeHelper.name],
                           ),
                           style: theme.textTheme.bodySmall?.copyWith(

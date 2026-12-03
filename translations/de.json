@@ -449,7 +449,7 @@
   "The stream sent invalid response headers": "Der Stream hat ungültige Antwort-Header gesendet",
   "The update failed. Nothing was changed.": "Das Update ist fehlgeschlagen. Nichts wurde geändert.",
   "The window drew nothing.": "Das Fenster hat nichts gezeichnet.",
-  "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.": "Dadurch werden die Namen deiner gespeicherten Favoriten (inkl. eigener Spitznamen) in Programm-&-Zeitplan-Anfragen an {0} (lokales LLM) gesendet. Ohne diese Option werden Favoriten nicht gesendet und weiterhin lokal zugeordnet.",
+  "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent.": "Dadurch werden die Namen deiner gespeicherten Favoriten (inkl. eigener Spitznamen) in Programm-&-Zeitplan-Anfragen an {0} (lokales LLM) gesendet. Ohne diese Option werden Favoriten nicht gesendet.",
   "This start never happens.": "Dieser Start findet nie statt.",
   "This time is in the past.": "Diese Zeit liegt in der Vergangenheit.",
   "Thu": "Do",

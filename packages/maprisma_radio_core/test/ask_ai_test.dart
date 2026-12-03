@@ -697,6 +697,31 @@ Check out Deutschlandfunk and BBC World Service!
       expect(hits, 0);
     });
 
+    test('an OpenAI-style local server lists at most 40 models', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        req.response
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({
+            'data': [
+              for (var i = 0; i < 55; i++) {'id': 'model-$i'},
+            ],
+          }));
+        await req.response.close();
+      });
+      final runner = SystemRadioAskRunner(
+        home: '/nonexistent-radio-test-home',
+        environment: const {'PATH': '/usr/bin:/bin'},
+        ollamaPort: 0,
+        llamaPort: server.port,
+        lmStudioPort: 0,
+        trustPort: (_) => true,
+      );
+      final llama = (await runner.discoverHelpers()).where((h) => h.id.startsWith('llama:')).toList();
+      expect(llama, hasLength(40));
+    });
+
     test('loopbackPortTrusted reads the listener owners of /proc/net/tcp and tcp6', () {
       final tmp = Directory.systemTemp.createTempSync('radio-procnet-');
       addTearDown(() => tmp.deleteSync(recursive: true));

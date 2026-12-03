@@ -1095,7 +1095,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
         ),
       );
     }
-    return out;
+    return out.take(40).toList();
   }
 
   static bool _isValidChatModel(String id) =>

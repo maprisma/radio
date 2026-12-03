@@ -449,7 +449,7 @@
   "The stream sent invalid response headers": "De stream stuurde ongeldige antwoordheaders",
   "The update failed. Nothing was changed.": "De update is mislukt. Er is niets gewijzigd.",
   "The window drew nothing.": "Het venster heeft niets getekend.",
-  "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.": "Dit stuurt je opgeslagen favoriete zendernamen (inclusief eigen bijnamen) mee in Programma & planning-prompts naar {0} (lokaal LLM). Zonder dit worden favorieten niet verzonden en toch lokaal herkend.",
+  "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent.": "Dit stuurt je opgeslagen favoriete zendernamen (inclusief eigen bijnamen) mee in Programma & planning-prompts naar {0} (lokaal LLM). Zonder dit worden favorieten niet verzonden.",
   "This start never happens.": "Deze start vindt nooit plaats.",
   "This time is in the past.": "Deze tijd ligt in het verleden.",
   "Thu": "do",

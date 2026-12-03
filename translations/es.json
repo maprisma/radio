@@ -449,7 +449,7 @@
   "The stream sent invalid response headers": "La emisión envió cabeceras de respuesta no válidas",
   "The update failed. Nothing was changed.": "La actualización ha fallado. No se ha cambiado nada.",
   "The window drew nothing.": "La ventana no dibujó nada.",
-  "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.": "Esto incluye los nombres de tus emisoras favoritas guardadas (incluidos apodos propios) en las consultas de Programa y horarios enviadas a {0} (LLM local). Sin esto, tus favoritos no se envían y siguen coincidiendo localmente.",
+  "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent.": "Esto incluye los nombres de tus emisoras favoritas guardadas (incluidos apodos propios) en las consultas de Programa y horarios enviadas a {0} (LLM local). Sin esto, tus favoritos no se envían.",
   "This start never happens.": "Este inicio nunca ocurre.",
   "This time is in the past.": "Esta hora ya ha pasado.",
   "Thu": "jue",

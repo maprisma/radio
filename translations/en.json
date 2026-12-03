@@ -449,7 +449,7 @@
   "The stream sent invalid response headers": "The stream sent invalid response headers",
   "The update failed. Nothing was changed.": "The update failed. Nothing was changed.",
   "The window drew nothing.": "The window drew nothing.",
-  "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.": "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.",
+  "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent.": "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent.",
   "This start never happens.": "This start never happens.",
   "This time is in the past.": "This time is in the past.",
   "Thu": "Thu",
