@@ -174,7 +174,7 @@ class ProgrammeAsk {
     // with a local model server; otherwise (always for an agent) stations resolve through the
     // public registry alone, so nothing an AI call carries is derived from favorites.
     final h = helper;
-    final withFavorites = includeFavorites && h != null && radioHelperIsLocal(h.id);
+    withFavorites = includeFavorites && h != null && radioHelperIsLocal(h.id);
     known = buildKnownStations(registry, favorites: withFavorites ? model.favorites : const []);
     index = ProgrammeStationIndex(known);
     parser = ProgrammeRuleParser(index, registry: registry);
@@ -190,6 +190,10 @@ class ProgrammeAsk {
   /// only a local model server may answer (an agent is refused before it runs and the
   /// rule parser answers instead).
   final bool includeFavorites;
+
+  /// [includeFavorites] and a local model server: only then do saved favorites take part
+  /// (station index, search scope, prompts, Pass-2 ranking).
+  late final bool withFavorites;
 
   /// False once the request was cancelled or replaced; renewed for every follow-up step
   /// (pick chips) by the model.
@@ -214,7 +218,7 @@ class ProgrammeAsk {
         registry: registry,
         favorites: model.favorites,
         localeCountry: localeCountry(),
-        includeFavorites: includeFavorites,
+        includeFavorites: withFavorites,
         typedOnly: typedOnly,
       );
       String? previousError;
@@ -387,7 +391,7 @@ class ProgrammeAsk {
       // registry name; no station named and no locale country: ranked locally
       final rankPool = programmeRankPool(
         res.hits,
-        withFavorites: includeFavorites && radioHelperIsLocal(h.id),
+        withFavorites: withFavorites,
         stationsNamed: r.stationMatches.isNotEmpty,
         localeCountry: localeCountry(),
       );

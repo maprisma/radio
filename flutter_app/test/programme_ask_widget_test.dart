@@ -429,6 +429,9 @@ void main() {
   testWidgets('a programme ask with favorites never reaches an agent: the rule parser answers', (tester) async {
     ai.helpers = const [RadioAiHelper(id: 'pi', name: 'pi · gemma3-4b', installed: true, ready: true)];
     final model = await pumpAskAi(tester);
+    model.toggleFavorite(dlf);
+    model.renameFavorite(dlf.uuid, 'Mom Kitchen Radio');
+    await pumpUi(tester);
     final request = ProgrammeAsk(
       model,
       helper: ai.helpers.single,
@@ -441,6 +444,9 @@ void main() {
     // refused before it ran (FakeRadioAskRunner applies the runner's requireLocal rule)
     expect(ai.rawCalls.single.requireLocal, isTrue);
     expect(ai.rawCalls.single.helperId, 'pi');
+    // a misconfigured agent call does not even format favorite names into its prompt
+    expect(request.withFavorites, isFalse);
+    expect(ai.rawCalls.single.prompt, isNot(contains('Mom Kitchen Radio')));
     expect(result!.ruleParser, isTrue);
   });
 

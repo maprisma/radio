@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.6" date="2026-12-04">
+      <description>
+        <p>Programme &amp; schedule: favorite names are no longer even written into a prompt for an AI agent, also when a caller asks with favorites by mistake (such a call is refused before it runs anyway).</p>
+      </description>
+    </release>
     <release version="0.9.5" date="2026-12-03">
       <description>
         <p>Saved favorites and AI, one rule: saved favorite names and custom station nicknames only ever go to a local model server on this PC (llama-server, Ollama, LM Studio) that Maprisma Radio talks to itself over loopback, after you confirm it for that server. AI agents (Claude Code, Codex, Hermes, pi and all others) never get them, whatever model they use; the option is greyed out while an agent is chosen. Ollama cloud models are no longer listed or used, and a local model server port held by another user is never asked.</p>

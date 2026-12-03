@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.6 — 2026-12-04
+
+- **Programme & schedule prompts:** the station-name list of an AI call takes saved favorites only when they are shared with a local model server (`ProgrammeAsk.withFavorites`, the same rule as the station index and Pass-2 ranking), so a misconfigured call with favorites for an agent does not even format their names into its prompt (it was already refused before running).
+
 ## 0.9.5 — 2026-12-03
 
 Saved favorites and AI, one rule (port of Earth Radio Map 0.7.8):
