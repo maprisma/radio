@@ -28,6 +28,7 @@ import 'package:path/path.dart' as p;
 import 'ai_settings.dart';
 import 'categories.dart';
 import 'history_store.dart';
+import 'loopback_owner.dart';
 import 'mpv_player.dart';
 import 'song_log_store.dart';
 import 'station.dart';
@@ -798,69 +799,30 @@ final RegExp _nonChatModelRe = RegExp(
   r'tts|whisper|embed|rerank|tokenizer|mmproj|clip|vae|diffusion|flux|sdxl|stable-?diffusion|speech|asr|vision-encoder',
   caseSensitive: false,
 );
-const Set<String> _loopbackHosts = {'127.0.0.1', 'localhost', '::1'};
+final RegExp _ollamaCloudTagRe = RegExp(r'[:-]cloud$', caseSensitive: false);
 
-typedef _PiLocalModel = ({String provider, String model, String host, int port});
+/// Error of a request with saved favorites or private station names to an AI agent:
+/// those only ever go to a local model server ([radioHelperIsLocal]).
+const String radioAiLocalOnlyError =
+    'Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.';
 
-(String, int)? _parseLoopbackUrl(Object? value) {
-  final uri = Uri.tryParse('${value ?? ''}');
-  if (uri == null || !_loopbackHosts.contains(uri.host)) return null;
-  return (uri.host, uri.hasPort ? uri.port : (uri.scheme == 'https' ? 443 : 80));
-}
-
-String _piLocalHelperId(_PiLocalModel m) => 'pi:${m.provider}/${m.model}';
-
-({List<_PiLocalModel> local, String? provider, String? model}) _discoverPiLocalModels(
-  String home,
-) {
-  if (home.isEmpty) return (local: const [], provider: null, model: null);
-  Map<dynamic, dynamic>? readJson(String name) {
-    final bytes = readRegularBytes(
-      p.join(home, '.pi', 'agent', name),
-      maxBytes: 1024 * 1024,
-      follow: false,
-    );
-    if (bytes == null) return null;
-    try {
-      final decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
-      return decoded is Map ? decoded : null;
-    } on FormatException {
-      return null;
-    }
-  }
-
-  final local = <_PiLocalModel>[];
-  final providers = readJson('models.json')?['providers'];
-  if (providers is Map) {
-    for (final entry in providers.entries) {
-      final provider = '${entry.key}';
-      final conf = entry.value;
-      if (conf is! Map || !_localModelNameRe.hasMatch(provider)) continue;
-      final where = _parseLoopbackUrl(conf['baseUrl']);
-      if (where == null) continue;
-      final seen = <String>{};
-      final models = conf['models'];
-      for (final m in models is List ? models : const []) {
-        final id = m is Map ? '${m['id'] ?? ''}' : '$m';
-        if (!_localModelNameRe.hasMatch(id) ||
-            _nonChatModelRe.hasMatch(id) ||
-            !seen.add(id)) {
-          continue;
-        }
-        local.add((provider: provider, model: id, host: where.$1, port: where.$2));
-      }
-    }
-  }
-  final settings = readJson('settings.json');
-  final provider = settings?['defaultProvider'];
-  final model = settings?['defaultModel'];
-  return (
-    local: local.take(40).toList(),
-    provider: provider is String && _localModelNameRe.hasMatch(provider)
-        ? provider
-        : null,
-    model: model is String && _localModelNameRe.hasMatch(model) ? model : null,
+/// pi's default model name (`defaultModel` in `~/.pi/agent/settings.json`), for the
+/// helper's label only: pi is an agent and never counts as local, whatever it uses.
+String? _piDefaultModel(String home) {
+  if (home.isEmpty) return null;
+  final bytes = readRegularBytes(
+    p.join(home, '.pi', 'agent', 'settings.json'),
+    maxBytes: 1024 * 1024,
+    follow: false,
   );
+  if (bytes == null) return null;
+  try {
+    final decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+    final model = decoded is Map ? decoded['defaultModel'] : null;
+    return model is String && _localModelNameRe.hasMatch(model) ? model : null;
+  } on FormatException {
+    return null;
+  }
 }
 
 final int Function(int, int)? _linuxKill = Platform.isLinux
@@ -902,12 +864,15 @@ abstract class RadioAskRunner {
   /// One raw request for the "Programme & schedule" category: [prompt] as built by the
   /// caller, [schema] as structured output for local servers (llama.cpp / LM Studio
   /// `response_format: json_schema`, ollama `format`), temperature 0. Agent CLIs get the
-  /// schema inside the prompt. Returns the bounded raw reply text.
+  /// schema inside the prompt. Returns the bounded raw reply text. [requireLocal]: only a
+  /// local model server may answer ([radioHelperIsLocal]); an agent id is refused with
+  /// [radioAiLocalOnlyError] before anything runs (set whenever saved favorites are in it).
   Future<String> askRaw({
     required String helperId,
     required String helperName,
     required String prompt,
     Map<String, Object?>? schema,
+    bool requireLocal = false,
   });
 
   void cancel();
@@ -919,8 +884,7 @@ abstract class RadioAskRunner {
 
 /// True for helpers that take a JSON schema as structured output (local loopback servers);
 /// agent CLIs need the schema in the prompt.
-bool radioHelperTakesSchema(String helperId) =>
-    helperId.startsWith('ollama:') || helperId.startsWith('llama:') || helperId.startsWith('lmstudio:');
+bool radioHelperTakesSchema(String helperId) => radioHelperIsLocal(helperId);
 
 final class _AskToken {
   bool cancelled = false;
@@ -940,6 +904,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
     this.lmStudioPort = 1234,
     this.probeLocalServers = true,
     this.catalogOverride,
+    this.trustPort,
   }) : environment = Map.unmodifiable(environment ?? Platform.environment),
        home = home ?? (environment ?? Platform.environment)['HOME'] ?? '';
 
@@ -953,6 +918,9 @@ class SystemRadioAskRunner implements RadioAskRunner {
   final int lmStudioPort;
   final bool probeLocalServers;
   final HelpersCatalog? catalogOverride;
+
+  /// Who listens on a loopback port ([loopbackPortTrusted] by default).
+  final bool? Function(int port)? trustPort;
 
   Process? _activeProcess;
   bool _activeProcessIsSessionLeader = false;
@@ -1006,13 +974,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       for (var i = 0; i < commands.length; i++) commands[i]: foundPaths[i],
     };
     final hasBwrap = whichCommand('bwrap', environment) != null;
-    final hasPi = found['pi'] != null;
-    final piInfo = hasPi ? _discoverPiLocalModels(home) : null;
-    final piDefaultIsLocal =
-        piInfo != null &&
-        piInfo.local.any(
-          (m) => m.provider == piInfo.provider && m.model == piInfo.model,
-        );
+    final piModel = found['pi'] != null ? _piDefaultModel(home) : null;
 
     final out = <RadioAiHelper>[];
     for (final s in specs) {
@@ -1031,19 +993,14 @@ class SystemRadioAskRunner implements RadioAskRunner {
                     ) !=
                     FileSystemEntityType.notFound,
           );
-      var name = s.name;
-      var isLocal = false;
-      if (s.id == 'pi' && piInfo?.model != null) {
-        name = 'pi · ${piInfo!.model}';
-        isLocal = piDefaultIsLocal;
-      }
+      // an agent is an agent, whatever model it uses (never local; the label only)
+      final name = s.id == 'pi' && piModel != null ? 'pi · $piModel' : s.name;
       out.add(
         RadioAiHelper(
           id: s.id,
           name: name,
           installed: installed,
-          ready: installed && (signedIn || isLocal),
-          local: isLocal,
+          ready: installed && signedIn,
           note: (bin != null && !jailSatisfied)
               ? 'Needs bubblewrap (bwrap) to run jailed.'
               : s.note,
@@ -1052,39 +1009,20 @@ class SystemRadioAskRunner implements RadioAskRunner {
       );
     }
 
-    final seenLocalPortModel = <String>{};
-    for (final m in piInfo?.local ?? const <_PiLocalModel>[]) {
-      seenLocalPortModel.add('${m.port}|${m.model}');
-      if (m.provider == piInfo!.provider && m.model == piInfo.model) continue;
-      out.add(
-        RadioAiHelper(
-          id: _piLocalHelperId(m),
-          name: 'pi · ${m.model}',
-          installed: true,
-          ready: true,
-          local: true,
-          note: 'Local model (${m.provider}).',
-          verified: true,
-        ),
-      );
-    }
-
     if (probeLocalServers) {
       final localLists = await Future.wait([
-        _probeOllama(seenLocalPortModel),
+        _probeOllama(),
         _probeOpenAiServer(
           port: llamaPort,
           prefix: 'llama',
           labelPrefix: 'Local LLM',
           note: 'Direct local llama-server model (127.0.0.1:$llamaPort).',
-          seenPortModel: seenLocalPortModel,
         ),
         _probeOpenAiServer(
           port: lmStudioPort,
           prefix: 'lmstudio',
           labelPrefix: 'LM Studio',
           note: 'Direct local LM Studio model (127.0.0.1:$lmStudioPort).',
-          seenPortModel: seenLocalPortModel,
         ),
       ]);
       for (final list in localLists) {
@@ -1095,43 +1033,39 @@ class SystemRadioAskRunner implements RadioAskRunner {
     return out;
   }
 
-  Future<List<RadioAiHelper>> _probeOllama(Set<String> seenPortModel) async {
+  Future<List<RadioAiHelper>> _probeOllama() async {
     if (ollamaPort <= 0 || ollamaPort >= 65536) return const [];
-    final data = await _probeLoopbackJson(ollamaPort, '/api/tags');
-    final models = data is Map ? data['models'] : null;
-    if (models is! List) return const [];
-    final out = <RadioAiHelper>[];
-    final seen = <String>{};
-    for (final item in models.whereType<Map>()) {
-      final id = '${item['name'] ?? item['model'] ?? ''}'.trim();
-      if (!_isValidChatModel(id) ||
-          !seen.add(id) ||
-          !seenPortModel.add('$ollamaPort|$id')) {
-        continue;
-      }
-      final remoteHost = '${item['remote_host'] ?? ''}'.trim();
-      final remoteModel = '${item['remote_model'] ?? ''}'.trim();
-      final lowerId = id.toLowerCase();
-      final isRemote =
-          remoteHost.isNotEmpty ||
-          remoteModel.isNotEmpty ||
-          lowerId.endsWith(':cloud') ||
-          lowerId.endsWith('-cloud');
-      out.add(
+    return [
+      for (final id in await _ollamaLocalModels())
         RadioAiHelper(
           id: 'ollama:$id',
           name: 'Ollama · $id',
           installed: true,
           ready: true,
-          local: !isRemote,
-          note: isRemote
-              ? 'Ollama cloud-backed model via 127.0.0.1:$ollamaPort.'
-              : 'Direct local Ollama model (127.0.0.1:$ollamaPort).',
+          note: 'Direct local Ollama model (127.0.0.1:$ollamaPort).',
           verified: true,
         ),
-      );
+    ];
+  }
+
+  /// The chat models Ollama has on this PC. Its cloud models (`remote_host` /
+  /// `remote_model`, a `-cloud` / `:cloud` tag) are left out: Ollama forwards those to
+  /// ollama.com, off this PC, so they are neither listed nor used.
+  Future<List<String>> _ollamaLocalModels() async {
+    final data = await _probeLoopbackJson(ollamaPort, '/api/tags');
+    final models = data is Map ? data['models'] : null;
+    if (models is! List) return const [];
+    final out = <String>[];
+    for (final item in models.whereType<Map>()) {
+      final id = '${item['name'] ?? item['model'] ?? ''}'.trim();
+      final remote =
+          '${item['remote_host'] ?? ''}'.trim().isNotEmpty ||
+          '${item['remote_model'] ?? ''}'.trim().isNotEmpty ||
+          _ollamaCloudTagRe.hasMatch(id);
+      if (remote || !_isValidChatModel(id) || out.contains(id)) continue;
+      out.add(id);
     }
-    return out;
+    return out.take(40).toList();
   }
 
   Future<List<RadioAiHelper>> _probeOpenAiServer({
@@ -1139,7 +1073,6 @@ class SystemRadioAskRunner implements RadioAskRunner {
     required String prefix,
     required String labelPrefix,
     required String note,
-    required Set<String> seenPortModel,
   }) async {
     if (port <= 0 || port >= 65536) return const [];
     final data = await _probeLoopbackJson(port, '/v1/models');
@@ -1149,18 +1082,13 @@ class SystemRadioAskRunner implements RadioAskRunner {
     final seen = <String>{};
     for (final item in items.whereType<Map>()) {
       final id = '${item['id'] ?? ''}'.trim();
-      if (!_isValidChatModel(id) ||
-          !seen.add(id) ||
-          !seenPortModel.add('$port|$id')) {
-        continue;
-      }
+      if (!_isValidChatModel(id) || !seen.add(id)) continue;
       out.add(
         RadioAiHelper(
           id: '$prefix:$id',
           name: '$labelPrefix · $id',
           installed: true,
           ready: true,
-          local: true,
           note: note,
           verified: true,
         ),
@@ -1174,7 +1102,13 @@ class SystemRadioAskRunner implements RadioAskRunner {
       _localModelNameRe.hasMatch(id) &&
       !_nonChatModelRe.hasMatch(id);
 
+  /// Whether the listener on loopback [port] is this user's or a system service's
+  /// (injectable for tests; Linux `/proc/net`).
+  bool _portTrusted(int port) => (trustPort ?? loopbackPortTrusted)(port) == true;
+
   Future<Object?> _probeLoopbackJson(int port, String path) async {
+    // another user's program on the port is never asked (nor listed)
+    if (!_portTrusted(port)) return null;
     final client = HttpClient()
       ..connectionTimeout = probeTimeout
       ..findProxy = (_) => 'DIRECT';
@@ -1225,6 +1159,10 @@ class SystemRadioAskRunner implements RadioAskRunner {
       } on Object {
         // Fall through to busy check below.
       }
+    }
+    // saved favorites and private station names only ever go to a local model server
+    if ((includeFavorites || includePrivateNames) && !radioHelperIsLocal(helperId)) {
+      throw RadioAiError(radioAiLocalOnlyError);
     }
     if (_busy) throw RadioAiError('Another Ask AI request is already running.');
     final trimmedPrompt = userPrompt.trim();
@@ -1308,7 +1246,12 @@ class SystemRadioAskRunner implements RadioAskRunner {
     required String helperName,
     required String prompt,
     Map<String, Object?>? schema,
+    bool requireLocal = false,
   }) async {
+    // agents are never local, whatever model they use: refused before anything runs
+    if (requireLocal && !radioHelperIsLocal(helperId)) {
+      throw RadioAiError(radioAiLocalOnlyError);
+    }
     if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
       try {
         await _activeCleanup!.timeout(const Duration(seconds: 3));
@@ -1386,7 +1329,18 @@ class SystemRadioAskRunner implements RadioAskRunner {
     if (port <= 0 || port >= 65536) {
       throw RadioAiError('Invalid local LLM port.');
     }
+    final trusted = (trustPort ?? loopbackPortTrusted)(port);
+    if (trusted == null) throw RadioAiError('The local LLM server is not running.');
+    if (!trusted) throw RadioAiError('Port $port is not your local LLM server.');
     final isOllama = kind == 'ollama';
+    if (isOllama) {
+      // only a model Ollama has on this PC: it forwards its cloud models to ollama.com
+      final have = await _ollamaLocalModels();
+      if (token.cancelled) throw RadioAiError('Request cancelled.');
+      if (!have.contains(model) && !have.contains('$model:latest')) {
+        throw RadioAiError('Ollama: not a model on this PC (cloud models are not used).');
+      }
+    }
     final path = isOllama ? '/api/chat' : '/v1/chat/completions';
     final structured = schema != null;
     final payload = isOllama
@@ -1652,27 +1606,10 @@ class SystemRadioAskRunner implements RadioAskRunner {
     String prompt,
     _AskToken token,
   ) async {
-    final baseId = helperId.startsWith('pi:') ? 'pi' : helperId;
     final spec = _allCliHelpers(catalogOverride)
-        .where((h) => h.id == baseId)
+        .where((h) => h.id == helperId)
         .firstOrNull;
     if (spec == null) throw RadioAiError('Unknown AI helper.');
-
-    final extraArgs = <String>[];
-    if (helperId.startsWith('pi:')) {
-      final local = _discoverPiLocalModels(home)
-          .local
-          .where((m) => _piLocalHelperId(m) == helperId)
-          .firstOrNull;
-      if (local == null) throw RadioAiError('Unknown local model.');
-      extraArgs.addAll([
-        '--offline',
-        '--provider',
-        local.provider,
-        '--model',
-        local.model,
-      ]);
-    }
 
     final binary = await findHelperCommand(spec.argv.first, home, environment);
     if (binary == null) throw RadioAiError('AI helper is not installed.');
@@ -1698,7 +1635,6 @@ class SystemRadioAskRunner implements RadioAskRunner {
           binary,
           for (final arg in spec.argv.skip(1))
             arg == '{answer}' ? answerFile : arg,
-          ...extraArgs,
         ];
         if (spec.jail != null) {
           argv = await _wrapBubblewrap(spec, argv, work);
@@ -1935,7 +1871,6 @@ class FakeRadioAskRunner implements RadioAskRunner {
         name: 'Claude Code',
         installed: true,
         ready: true,
-        local: false,
         verified: true,
       ),
     ],
@@ -1966,8 +1901,9 @@ class FakeRadioAskRunner implements RadioAskRunner {
     Map<String, Object?>? schema,
   })? onAskRaw;
 
-  /// Every [askRaw] call (prompt, schema, helper).
-  final List<({String prompt, Map<String, Object?>? schema, String helperId})> rawCalls = [];
+  /// Every [askRaw] call (prompt, schema, helper, requireLocal).
+  final List<({String prompt, Map<String, Object?>? schema, String helperId, bool requireLocal})> rawCalls =
+      [];
   bool _busy = false;
   _AskToken? _activeToken;
   Completer<void>? _pendingDelay;
@@ -2010,7 +1946,12 @@ class FakeRadioAskRunner implements RadioAskRunner {
     required String helperName,
     required String prompt,
     Map<String, Object?>? schema,
+    bool requireLocal = false,
   }) async {
+    rawCalls.add((prompt: prompt, schema: schema, helperId: helperId, requireLocal: requireLocal));
+    if (requireLocal && !radioHelperIsLocal(helperId)) {
+      throw RadioAiError(radioAiLocalOnlyError);
+    }
     if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
       await _activeCleanup;
     }
@@ -2020,7 +1961,6 @@ class FakeRadioAskRunner implements RadioAskRunner {
     _busy = true;
     _activeToken = token;
     _activeCleanup = cleanupDone.future;
-    rawCalls.add((prompt: prompt, schema: schema, helperId: helperId));
     try {
       if (delay > Duration.zero) {
         final c = _pendingDelay = Completer<void>();

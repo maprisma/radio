@@ -12,6 +12,7 @@ export 'src/favorites_store.dart';
 export 'src/filter_engine.dart';
 export 'src/globe_math.dart';
 export 'src/history_store.dart';
+export 'src/loopback_owner.dart';
 export 'src/i18n.dart';
 export 'src/iana_zone.dart';
 export 'src/map_skins.dart';

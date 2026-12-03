@@ -329,19 +329,15 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   void setSetting(String key, Object? value) {
     try {
       if (key == 'ai_share_favorites') {
-        if (value == true) {
-          final active = model.activeAiHelper(settings);
-          if (active != null && active.id.trim().isNotEmpty) {
-            widget.services.settings.setMany({
-              'ai_share_favorites': true,
-              'ai_share_favorites_helper': aiHelperConsentKey(active),
-            });
-          } else {
-            widget.services.settings.setMany({
-              'ai_share_favorites': false,
-              'ai_share_favorites_helper': '',
-            });
-          }
+        // consent exists only for a local model server (agents never get favorites)
+        final consent = value == true
+            ? aiHelperConsentKey(model.activeAiHelper(settings))
+            : '';
+        if (consent.isNotEmpty) {
+          widget.services.settings.setMany({
+            'ai_share_favorites': true,
+            'ai_share_favorites_helper': consent,
+          });
         } else {
           widget.services.settings.setMany({
             'ai_share_favorites': false,

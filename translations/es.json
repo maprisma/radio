@@ -363,7 +363,6 @@
   "Search topics": "Buscar temas",
   "Searching Radio Browser…": "Buscando en Radio Browser…",
   "Searching radio archives & podcasts…": "Buscando en archivos de radio y podcasts…",
-  "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts": "Enviar nombres de emisoras favoritas guardadas (incluidos apodos propios) en consultas de IA de Programa y horarios",
   "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.": "Enviar nombres de emisoras favoritas guardadas (incluidos apodos propios) en consultas de IA de Programa y horarios.",
   "Send saved favorites to {0}?": "¿Enviar favoritos guardados a {0}?",
   "Set group": "Asignar grupo",
@@ -451,7 +450,6 @@
   "The update failed. Nothing was changed.": "La actualización ha fallado. No se ha cambiado nada.",
   "The window drew nothing.": "La ventana no dibujó nada.",
   "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.": "Esto incluye los nombres de tus emisoras favoritas guardadas (incluidos apodos propios) en las consultas de Programa y horarios enviadas a {0} (LLM local). Sin esto, tus favoritos no se envían y siguen coincidiendo localmente.",
-  "This sends your saved favorite station names (including custom nicknames) to {0} (cloud helper) with Programme & schedule requests. Without this, saved favorites are never sent and are still matched locally.": "Esto envía los nombres de tus emisoras favoritas guardadas (incluidos apodos propios) a {0} (asistente en la nube) con las solicitudes de Programa y horarios. Sin esto, los favoritos nunca se envían y siguen coincidiendo localmente.",
   "This start never happens.": "Este inicio nunca ocurre.",
   "This time is in the past.": "Esta hora ya ha pasado.",
   "Thu": "jue",
@@ -523,5 +521,6 @@
   "{0} stations on globe": "{0} emisoras en el globo",
   "{0} stations · {1}": "{0} emisoras · {1}",
   "{0} · Local": "{0} · Local",
-  "{0}: stations {1}/{2}…": "{0}: emisoras {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: emisoras {1}/{2}…",
+  "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.": "Los favoritos guardados solo se envían a un servidor de modelos local en este PC (llama-server, Ollama, LM Studio), nunca a agentes de IA."
 }

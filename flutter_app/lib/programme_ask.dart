@@ -180,6 +180,10 @@ class ProgrammeAsk {
   final String prompt;
   final String language;
   final bool typedOnly;
+
+  /// Saved favorites are in the prompts: every AI call is sent with `requireLocal`, so
+  /// only a local model server may answer (an agent is refused before it runs and the
+  /// rule parser answers instead).
   final bool includeFavorites;
 
   /// False once the request was cancelled or replaced; renewed for every follow-up step
@@ -224,6 +228,7 @@ class ProgrammeAsk {
               previousError: previousError,
             ),
             schema: takesSchema ? programmeIntentSchemaForLocalServers() : null,
+            requireLocal: includeFavorites,
           );
           if (!current()) return const ProgrammeUnclearAnswer();
           aiIntent = parseProgrammeIntentReply(reply);
@@ -394,6 +399,7 @@ class ProgrammeAsk {
               candidates: [for (final e in byId.entries) (id: e.key, line: programmeRankLine(e.value, zone))],
               languageCode: language,
             ),
+            requireLocal: includeFavorites,
           );
           final pick = parseProgrammeRankReply(reply, byId.keys.toSet());
           ranked = [for (final id in pick.ids) byId[id]!.withReason(pick.reasons[id])];

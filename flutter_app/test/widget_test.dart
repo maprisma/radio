@@ -842,7 +842,6 @@ void main() {
             name: 'Claude Code',
             installed: true,
             ready: true,
-            local: false,
             verified: true,
           ),
           RadioAiHelper(
@@ -850,7 +849,6 @@ void main() {
             name: 'Ollama · llama3.2',
             installed: true,
             ready: true,
-            local: true,
             verified: true,
           ),
         ],
@@ -1034,6 +1032,21 @@ void main() {
       expect(find.byKey(const ValueKey('settings-ai-enabled')), findsOneWidget);
       expect(find.byKey(const ValueKey('settings-ai-helper')), findsOneWidget);
       expect(find.byKey(const ValueKey('settings-ai-token-hint')), findsOneWidget);
+
+      // Saved favorites never go to an agent (Claude Code here): the switch is greyed out
+      final shareFav = find.byKey(const ValueKey('settings-ai-share-favorites'));
+      await tester.ensureVisible(shareFav);
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(
+        tester.widget<Switch>(find.descendant(of: shareFav, matching: find.byType(Switch))).onChanged,
+        isNull,
+      );
+      expect(
+        find.text(
+          'Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.',
+        ),
+        findsOneWidget,
+      );
 
       // Toggle token usage hint off (the AI section sits below Programme guides & stations)
       await tester.ensureVisible(find.byKey(const ValueKey('settings-ai-token-hint')));

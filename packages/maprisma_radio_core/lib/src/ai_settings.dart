@@ -44,23 +44,39 @@ bool validAiSetting(String key, Object? value) => switch (key) {
   _ => false,
 };
 
-/// Consent key binding favorites sharing to both the helper's ID and locality
-/// (so switching helpers or reconfiguring a helper from local to cloud requires
-/// fresh confirmation).
-String aiHelperConsentKey(RadioAiHelper helper) =>
-    '${helper.id}|${helper.local ? 'local' : 'cloud'}';
+/// Whether [helperId] is a local model server (llama-server, Ollama, LM Studio) that
+/// Maprisma Radio itself talks to over loopback HTTP: decided by the id alone.
+///
+/// AI agents (Claude Code, Codex, Hermes, pi and every other CLI) are never local,
+/// whatever model they are set up with: their final endpoint is theirs to choose, so
+/// saved favorites and private station names never go to them.
+bool radioHelperIsLocal(String helperId) {
+  for (final prefix in const ['ollama:', 'llama:', 'lmstudio:']) {
+    if (helperId.startsWith(prefix) && helperId.length > prefix.length) return true;
+  }
+  return false;
+}
 
-/// Whether saved favorites sharing was confirmed for [activeHelper] (matching
-/// both helper ID and locality).
+/// Consent key for saved favorites sharing with [helper]: only local model servers
+/// have one (`'<id>|local'`); agents get `''` (there is nothing to consent to).
+/// Switching helpers needs fresh confirmation; consents saved for agents by older
+/// versions (`'pi|local'`, `'claude|cloud'` …) never match again and are cleared.
+String aiHelperConsentKey(RadioAiHelper? helper) {
+  final id = helper?.id.trim() ?? '';
+  return id.isNotEmpty && radioHelperIsLocal(id) ? '$id|local' : '';
+}
+
+/// Whether saved favorites sharing was confirmed for [activeHelper], a local model
+/// server (always false for agents).
 bool aiShareFavoritesMatchesHelper(
   Map<String, dynamic> settings,
   RadioAiHelper? activeHelper,
 ) {
   if (settings['ai_share_favorites'] != true) return false;
-  if (activeHelper == null || activeHelper.id.trim().isEmpty) return false;
+  final key = aiHelperConsentKey(activeHelper);
+  if (key.isEmpty) return false;
   final raw = settings['ai_share_favorites_helper'];
-  if (raw is! String || raw.trim().isEmpty) return false;
-  return raw.trim() == aiHelperConsentKey(activeHelper);
+  return raw is String && raw.trim() == key;
 }
 
 /// Whether saved favorites sharing is effectively active for [activeHelper].
@@ -83,7 +99,6 @@ class RadioAiHelper {
     required this.name,
     this.installed = false,
     this.ready = false,
-    this.local = false,
     this.note = '',
     this.verified = false,
   });
@@ -92,8 +107,10 @@ class RadioAiHelper {
   final String name;
   final bool installed;
   final bool ready;
-  final bool local;
   final String note;
+
+  /// A local model server (by id only, [radioHelperIsLocal]); agents never are.
+  bool get local => radioHelperIsLocal(id);
   final bool verified;
 
   @override
@@ -104,12 +121,11 @@ class RadioAiHelper {
           other.name == name &&
           other.installed == installed &&
           other.ready == ready &&
-          other.local == local &&
           other.note == note &&
           other.verified == verified);
 
   @override
-  int get hashCode => Object.hash(id, name, installed, ready, local, note, verified);
+  int get hashCode => Object.hash(id, name, installed, ready, note, verified);
 }
 
 /// Returns only helpers that are ready to answer right now.

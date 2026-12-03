@@ -217,8 +217,18 @@ void main() {
       Future<HttpServer> serve(String name, Object reply) async {
         final s = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         s.listen((req) async {
-          bodies[name] = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
           req.response.headers.contentType = ContentType.json;
+          if (req.uri.path == '/api/tags') {
+            // the ask checks first that the model is one Ollama has on this PC (not a cloud model)
+            req.response.write(jsonEncode({
+              'models': [
+                {'name': 'm'},
+              ],
+            }));
+            await req.response.close();
+            return;
+          }
+          bodies[name] = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
           req.response.write(jsonEncode(reply));
           await req.response.close();
         });

@@ -363,7 +363,6 @@
   "Search topics": "Onderwerpen zoeken",
   "Searching Radio Browser…": "Zoeken op Radio Browser…",
   "Searching radio archives & podcasts…": "Radioarchieven & podcasts doorzoeken…",
-  "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts": "Verzend opgeslagen favoriete zendernamen (inclusief eigen bijnamen) bij Programma & planning-AI-verzoeken",
   "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.": "Verzend opgeslagen favoriete zendernamen (inclusief eigen bijnamen) bij Programma & planning-AI-verzoeken.",
   "Send saved favorites to {0}?": "Opgeslagen favorieten naar {0} verzenden?",
   "Set group": "Groep instellen",
@@ -451,7 +450,6 @@
   "The update failed. Nothing was changed.": "De update is mislukt. Er is niets gewijzigd.",
   "The window drew nothing.": "Het venster heeft niets getekend.",
   "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.": "Dit stuurt je opgeslagen favoriete zendernamen (inclusief eigen bijnamen) mee in Programma & planning-prompts naar {0} (lokaal LLM). Zonder dit worden favorieten niet verzonden en toch lokaal herkend.",
-  "This sends your saved favorite station names (including custom nicknames) to {0} (cloud helper) with Programme & schedule requests. Without this, saved favorites are never sent and are still matched locally.": "Dit verzendt je opgeslagen favoriete zendernamen (inclusief eigen bijnamen) naar {0} (cloudhelper) bij Programma & planning-verzoeken. Zonder dit worden favorieten nooit verzonden en toch lokaal herkend.",
   "This start never happens.": "Deze start vindt nooit plaats.",
   "This time is in the past.": "Deze tijd ligt in het verleden.",
   "Thu": "do",
@@ -523,5 +521,6 @@
   "{0} stations on globe": "{0} zenders op de globe",
   "{0} stations · {1}": "{0} zenders · {1}",
   "{0} · Local": "{0} · Lokaal",
-  "{0}: stations {1}/{2}…": "{0}: zenders {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: zenders {1}/{2}…",
+  "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.": "Opgeslagen favorieten gaan alleen naar een lokale modelserver op deze pc (llama-server, Ollama, LM Studio), nooit naar AI-agents."
 }

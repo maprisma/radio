@@ -235,15 +235,16 @@ class _AskAiViewState extends State<AskAiView> {
       widget.settings,
       activeHelper,
     );
-    final activeConsentKey = activeHelper != null
-        ? aiHelperConsentKey(activeHelper)
-        : null;
+    // saved favorites only ever go to a local model server, never to an agent
+    final activeConsentKey = aiHelperConsentKey(activeHelper);
+    final favoritesAllowed = activeConsentKey.isNotEmpty;
     final showFavConfirm =
         !busy &&
         !typedOnly &&
         !shareFavorites &&
         _category == RadioAiCategory.programme &&
         activeHelper != null &&
+        favoritesAllowed &&
         _pendingFavConfirmKey != null &&
         _pendingFavConfirmKey == activeConsentKey;
     final contextSummary = _activeContextSummary(model.playback);
@@ -481,15 +482,10 @@ class _AskAiViewState extends State<AskAiView> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          activeHelper.local
-                              ? trf(
-                                  'This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.',
-                                  [activeHelper.name],
-                                )
-                              : trf(
-                                  'This sends your saved favorite station names (including custom nicknames) to {0} (cloud helper) with Programme & schedule requests. Without this, saved favorites are never sent and are still matched locally.',
-                                  [activeHelper.name],
-                                ),
+                          trf(
+                            'This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.',
+                            [activeHelper.name],
+                          ),
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: scheme.onSurfaceVariant,
                           ),
@@ -619,12 +615,16 @@ class _AskAiViewState extends State<AskAiView> {
                           if (_category == RadioAiCategory.programme &&
                               activeHelper != null)
                             Tooltip(
-                              message: tr(
-                                'Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.',
-                              ),
+                              message: favoritesAllowed
+                                  ? tr(
+                                      'Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.',
+                                    )
+                                  : tr(
+                                      'Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.',
+                                    ),
                               child: InkWell(
                                 borderRadius: BorderRadius.circular(6),
-                                onTap: (busy || typedOnly)
+                                onTap: (busy || typedOnly || !favoritesAllowed)
                                     ? null
                                     : () {
                                         if (shareFavorites) {
@@ -651,7 +651,7 @@ class _AskAiViewState extends State<AskAiView> {
                                       ),
                                       value: shareFavorites,
                                       visualDensity: VisualDensity.compact,
-                                      onChanged: (busy || typedOnly)
+                                      onChanged: (busy || typedOnly || !favoritesAllowed)
                                           ? null
                                           : (v) {
                                               if (v == true) {
@@ -674,7 +674,7 @@ class _AskAiViewState extends State<AskAiView> {
                                     Text(
                                       tr('Include saved favorites'),
                                       style: theme.textTheme.bodySmall?.copyWith(
-                                        color: typedOnly
+                                        color: (typedOnly || !favoritesAllowed)
                                             ? scheme.onSurfaceVariant
                                             : null,
                                       ),

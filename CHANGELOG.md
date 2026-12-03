@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.5 — 2026-12-03
+
+Saved favorites and AI, one rule (port of Earth Radio Map 0.7.8):
+
+- **Saved favorites only to a local model server:** saved favorite names and custom station nicknames only ever go to llama-server, Ollama or LM Studio, which Maprisma Radio itself talks to over loopback HTTP (no proxy, no redirects), and only after you confirm **Include saved favorites** for that server. AI agents (Claude Code, Codex, Hermes, pi and every other one) never get them, whatever model they are set up with: locality is decided by the helper id alone (`radioHelperIsLocal()`).
+- **Refused before anything runs:** `askRaw(requireLocal: true)` and `ask()` with favorites or private names refuse every agent id before a process starts; Programme & schedule sends every AI call with `requireLocal` whenever favorites are included (the rule parser answers instead).
+- **Greyed out for agents:** the **Include saved favorites** switch (Settings › AI) and checkbox (Ask AI) are disabled while an agent is chosen, with "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents." (8 languages). Consents saved for agents by older versions are cleared.
+- **pi is only an agent:** the `pi:<provider>/<model>` helpers, pi's local-model detection (`~/.pi/agent/models.json`) and the `--offline --provider --model` pinning are gone; pi shows its default model in its label only and needs its own sign-in.
+- **No Ollama cloud models:** models with a `-cloud` / `:cloud` tag or a `remote_host` / `remote_model` are neither listed nor used; an ask re-checks that the model is one Ollama has on this PC.
+- **Listener owner check:** a local model server port is only listed and asked when every loopback listener on it belongs to you or a system service (`/proc/net/tcp`, `tcp6`).
+
 ## 0.9.4 — 2026-12-03
 
 Ask AI privacy controls and systemd unit ownership checks:

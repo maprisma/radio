@@ -64,13 +64,13 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
       settings,
       activeHelper,
     );
-    final activeConsentKey = activeHelper != null
-        ? aiHelperConsentKey(activeHelper)
-        : null;
+    // saved favorites only ever go to a local model server, never to an agent
+    final activeConsentKey = aiHelperConsentKey(activeHelper);
     final showFavConfirm =
         !aiTypedOnly &&
         !aiShareFavorites &&
         activeHelper != null &&
+        activeConsentKey.isNotEmpty &&
         _pendingFavConfirmKey != null &&
         _pendingFavConfirmKey == activeConsentKey;
     final readyHelpers = model.readyAiHelpers;
@@ -343,10 +343,10 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                     key: const ValueKey('settings-ai-share-favorites'),
                     title: tr('Include saved favorites in Ask AI'),
                     description: tr(
-                      'Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts',
+                      'Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.',
                     ),
                     value: aiShareFavorites,
-                    onChanged: (aiTypedOnly || activeHelper == null)
+                    onChanged: (aiTypedOnly || activeConsentKey.isEmpty)
                         ? null
                         : (v) {
                             if (v) {
@@ -385,15 +385,10 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              activeHelper.local
-                                  ? trf(
-                                      'This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.',
-                                      [activeHelper.name],
-                                    )
-                                  : trf(
-                                      'This sends your saved favorite station names (including custom nicknames) to {0} (cloud helper) with Programme & schedule requests. Without this, saved favorites are never sent and are still matched locally.',
-                                      [activeHelper.name],
-                                    ),
+                              trf(
+                                'This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.',
+                                [activeHelper.name],
+                              ),
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),

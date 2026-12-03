@@ -363,7 +363,6 @@
   "Search topics": "Search topics",
   "Searching Radio Browser…": "Searching Radio Browser…",
   "Searching radio archives & podcasts…": "Searching radio archives & podcasts…",
-  "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts": "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts",
   "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.": "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.",
   "Send saved favorites to {0}?": "Send saved favorites to {0}?",
   "Set group": "Set group",
@@ -451,7 +450,6 @@
   "The update failed. Nothing was changed.": "The update failed. Nothing was changed.",
   "The window drew nothing.": "The window drew nothing.",
   "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.": "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.",
-  "This sends your saved favorite station names (including custom nicknames) to {0} (cloud helper) with Programme & schedule requests. Without this, saved favorites are never sent and are still matched locally.": "This sends your saved favorite station names (including custom nicknames) to {0} (cloud helper) with Programme & schedule requests. Without this, saved favorites are never sent and are still matched locally.",
   "This start never happens.": "This start never happens.",
   "This time is in the past.": "This time is in the past.",
   "Thu": "Thu",
@@ -523,5 +521,6 @@
   "{0} stations on globe": "{0} stations on globe",
   "{0} stations · {1}": "{0} stations · {1}",
   "{0} · Local": "{0} · Local",
-  "{0}: stations {1}/{2}…": "{0}: stations {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: stations {1}/{2}…",
+  "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.": "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents."
 }

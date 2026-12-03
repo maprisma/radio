@@ -68,14 +68,12 @@ void main() {
           name: 'Ollama · llama3.2',
           installed: true,
           ready: true,
-          local: true,
         ),
         RadioAiHelper(
           id: 'lmstudio:mistral',
           name: 'LM Studio · mistral',
           installed: true,
           ready: true,
-          local: true,
         ),
       ];
 
@@ -264,7 +262,7 @@ Check out Deutschlandfunk and BBC World Service!
   });
 
   group('SystemRadioAskRunner loopback LLMs & CLI execution', () {
-    test('discovers Ollama, llama-server, LM Studio, and pi local models and chats over loopback', () async {
+    test('discovers Ollama, llama-server and LM Studio (no cloud models, pi is only an agent) and chats over loopback', () async {
       final ollamaServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final llamaServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final lmStudioServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -366,6 +364,8 @@ Check out Deutschlandfunk and BBC World Service!
 
       final piAgentDir = Directory(p.join(tmpHome.path, '.pi', 'agent'))
         ..createSync(recursive: true);
+      File(p.join(piAgentDir.path, 'settings.json'))
+          .writeAsStringSync(jsonEncode({'defaultProvider': 'local-vllm', 'defaultModel': 'gemma3-4b'}));
       File(p.join(piAgentDir.path, 'models.json')).writeAsStringSync(jsonEncode({
         'providers': {
           'local-vllm': {
@@ -393,16 +393,23 @@ Check out Deutschlandfunk and BBC World Service!
         discovered.firstWhere((h) => h.id == 'ollama:llama3.2:latest').local,
         isTrue,
       );
-      expect(
-        discovered.firstWhere((h) => h.id == 'ollama:deepseek-v3:cloud').local,
-        isFalse,
-      );
+      // Ollama's cloud models are neither listed nor used
+      expect(discovered.any((h) => h.id == 'ollama:deepseek-v3:cloud'), isFalse);
       expect(readyIds, isNot(contains('ollama:nomic-embed-text')));
       expect(readyIds, contains('llama:qwen3-8b'));
       expect(readyIds, isNot(contains('llama:whisper-large')));
       expect(readyIds, contains('lmstudio:mistral-7b-instruct'));
-      expect(readyIds, contains('pi:local-vllm/gemma3-4b'));
-      expect(readyIds, isNot(contains('pi:local-vllm/tts-kokoro')));
+      // pi with a loopback model: still an agent (no pi:<provider>/<model> helpers, never local,
+      // not ready without its own sign-in), the model only in its label
+      expect(discovered.any((h) => h.id.startsWith('pi:')), isFalse);
+      final pi = discovered.firstWhere((h) => h.id == 'pi');
+      expect(pi.name, 'pi · gemma3-4b');
+      expect(pi.local, isFalse);
+      expect(pi.ready, isFalse);
+      await expectLater(
+        runner.askRaw(helperId: 'ollama:deepseek-v3:cloud', helperName: 'x', prompt: 'hi'),
+        throwsA(isA<RadioAiError>().having((e) => e.message, 'message', contains('cloud models'))),
+      );
 
       final ollamaAns = await runner.ask(
         helperId: 'ollama:llama3.2:latest',
@@ -561,7 +568,7 @@ Check out Deutschlandfunk and BBC World Service!
   });
 
   group('Ask AI favorites consent, private names, and typed-only scope', () {
-    test('per-helper + locality consent binding and setting validation', () {
+    test('favorites consent exists only for local model servers (decided by id)', () {
       expect(aiSettingDefaults['ai_share_favorites'], isFalse);
       expect(aiSettingDefaults['ai_share_favorites_helper'], '');
       expect(aiSettingDefaults['ai_typed_only'], isFalse);
@@ -569,25 +576,152 @@ Check out Deutschlandfunk and BBC World Service!
       expect(validAiSetting('ai_share_favorites', 'yes'), isFalse);
       expect(validAiSetting('ai_typed_only', true), isTrue);
       expect(validAiSetting('ai_typed_only', 1), isFalse);
-      expect(validAiSetting('ai_share_favorites_helper', 'claude|cloud'), isTrue);
+      expect(validAiSetting('ai_share_favorites_helper', 'llama:qwen|local'), isTrue);
       expect(validAiSetting('ai_share_favorites_helper', 'bad\x00id'), isFalse);
 
-      const localPi = RadioAiHelper(id: 'pi', name: 'pi', ready: true, local: true);
-      const cloudPi = RadioAiHelper(id: 'pi', name: 'pi', ready: true, local: false);
-      const claude = RadioAiHelper(id: 'claude', name: 'Claude', ready: true, local: false);
+      for (final id in ['ollama:llama3.2', 'llama:qwen', 'lmstudio:mistral']) {
+        expect(radioHelperIsLocal(id), isTrue, reason: id);
+      }
+      for (final id in ['pi', 'pi:local-vllm/gemma3-4b', 'hermes', 'claude', 'codex', 'ollama:', 'xollama:a', '']) {
+        expect(radioHelperIsLocal(id), isFalse, reason: id);
+      }
+
+      const ollama = RadioAiHelper(id: 'ollama:llama3.2', name: 'Ollama', ready: true);
+      const llama = RadioAiHelper(id: 'llama:qwen', name: 'llama', ready: true);
+      const pi = RadioAiHelper(id: 'pi', name: 'pi · gemma3-4b', ready: true);
+      const hermes = RadioAiHelper(id: 'hermes', name: 'Hermes', ready: true);
+      expect(ollama.local, isTrue);
+      expect(pi.local, isFalse);
+      expect(hermes.local, isFalse);
+      expect(aiHelperConsentKey(ollama), 'ollama:llama3.2|local');
+      expect(aiHelperConsentKey(pi), isEmpty);
+      expect(aiHelperConsentKey(hermes), isEmpty);
+      expect(aiHelperConsentKey(null), isEmpty);
 
       final cfg = <String, dynamic>{
         'ai_share_favorites': true,
-        'ai_share_favorites_helper': aiHelperConsentKey(localPi),
+        'ai_share_favorites_helper': aiHelperConsentKey(ollama),
         'ai_typed_only': false,
       };
-      expect(effectiveAiShareFavorites(cfg, localPi), isTrue);
-      // Reconfiguring pi from local to cloud invalidates prior local consent
-      expect(effectiveAiShareFavorites(cfg, cloudPi), isFalse);
-      // Different helper invalidates consent
-      expect(effectiveAiShareFavorites(cfg, claude), isFalse);
+      expect(effectiveAiShareFavorites(cfg, ollama), isTrue);
+      // a different helper needs fresh confirmation
+      expect(effectiveAiShareFavorites(cfg, llama), isFalse);
       // typed_only overrides favorites sharing
-      expect(effectiveAiShareFavorites({...cfg, 'ai_typed_only': true}, localPi), isFalse);
+      expect(effectiveAiShareFavorites({...cfg, 'ai_typed_only': true}, ollama), isFalse);
+      // consents saved for agents by <= 0.9.4 never count again
+      for (final legacy in ['pi|local', 'hermes|local', 'claude|cloud']) {
+        final old = {...cfg, 'ai_share_favorites_helper': legacy};
+        expect(effectiveAiShareFavorites(old, pi), isFalse, reason: legacy);
+        expect(effectiveAiShareFavorites(old, hermes), isFalse, reason: legacy);
+        expect(aiShareFavoritesMatchesHelper(old, const RadioAiHelper(id: 'claude', name: 'C')), isFalse);
+      }
+    });
+
+    test('requireLocal / favorites: agents are refused before anything runs', () async {
+      final tmp = Directory.systemTemp.createTempSync('radio-ai-local-only-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final binDir = Directory(p.join(tmp.path, 'bin'))..createSync();
+      final marker = p.join(tmp.path, 'ran');
+      for (final name in ['pi', 'hermes', 'claude']) {
+        final stub = File(p.join(binDir.path, name))
+          ..writeAsStringSync('#!/bin/sh\ncat >/dev/null\ntouch "$marker"\necho "agent reply"\n');
+        chmodPath(stub.path, 0x1ed);
+      }
+      Directory(p.join(tmp.path, '.claude')).createSync();
+      File(p.join(tmp.path, '.claude', '.credentials.json')).writeAsStringSync('{}');
+      final runner = SystemRadioAskRunner(
+        home: tmp.path,
+        environment: {'HOME': tmp.path, 'PATH': '${binDir.path}:/usr/bin:/bin'},
+        probeLocalServers: false,
+      );
+      for (final id in ['pi', 'hermes', 'claude', 'pi:local-vllm/gemma3-4b']) {
+        await expectLater(
+          runner.askRaw(helperId: id, helperName: id, prompt: 'Favorites: Secret Kitchen Radio', requireLocal: true),
+          throwsA(isA<RadioAiError>().having((e) => e.message, 'message', radioAiLocalOnlyError)),
+        );
+        for (final (fav, priv) in [(true, false), (false, true)]) {
+          await expectLater(
+            runner.ask(
+              helperId: id,
+              helperName: id,
+              category: RadioAiCategory.programme,
+              userPrompt: 'What is on?',
+              languageCode: 'en',
+              includeFavorites: fav,
+              includePrivateNames: priv,
+            ),
+            throwsA(isA<RadioAiError>().having((e) => e.message, 'message', radioAiLocalOnlyError)),
+          );
+        }
+      }
+      expect(File(marker).existsSync(), isFalse, reason: 'no agent was started');
+      expect(runner.busy, isFalse);
+      // without favorites an agent still answers
+      expect(await runner.askRaw(helperId: 'claude', helperName: 'Claude', prompt: 'hi'), contains('agent reply'));
+      expect(File(marker).existsSync(), isTrue);
+      // a pi:<provider>/<model> id of <= 0.9.4 is no helper any more
+      await expectLater(
+        runner.askRaw(helperId: 'pi:local-vllm/gemma3-4b', helperName: 'pi', prompt: 'hi'),
+        throwsA(isA<RadioAiError>()),
+      );
+    });
+
+    test('a loopback port held by another user is neither listed nor asked', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var hits = 0;
+      server.listen((req) async {
+        hits++;
+        req.response
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({
+            'data': [
+              {'id': 'qwen3-8b'},
+            ],
+          }));
+        await req.response.close();
+      });
+      final runner = SystemRadioAskRunner(
+        home: '/nonexistent-radio-test-home',
+        environment: const {'PATH': '/usr/bin:/bin'},
+        ollamaPort: 0,
+        llamaPort: server.port,
+        lmStudioPort: 0,
+        trustPort: (_) => false,
+      );
+      expect((await runner.discoverHelpers()).where((h) => h.local), isEmpty);
+      await expectLater(
+        runner.askRaw(helperId: 'llama:qwen3-8b', helperName: 'x', prompt: 'hi', requireLocal: true),
+        throwsA(isA<RadioAiError>().having((e) => e.message, 'message', contains('not your local LLM'))),
+      );
+      expect(hits, 0);
+    });
+
+    test('loopbackPortTrusted reads the listener owners of /proc/net/tcp and tcp6', () {
+      final tmp = Directory.systemTemp.createTempSync('radio-procnet-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      const head = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n';
+      String row(String addr, int port, String st, int uid) =>
+          '   0: $addr:${port.toRadixString(16).toUpperCase().padLeft(4, '0')} 00000000:0000 $st '
+          '00000000:00000000 00:00000000 00000000  $uid        0 1 1 0000000000000000 100 0 0 10 0\n';
+      File(p.join(tmp.path, 'tcp')).writeAsStringSync(
+        head +
+            row('0100007F', 8080, '0A', 1000) + // 127.0.0.1, mine
+            row('0100007F', 1234, '0A', 1001) + // another user
+            row('0100007F', 9000, '01', 1001) + // not listening
+            row('0101A8C0', 9000, '0A', 1001) + // 192.168.1.1: not loopback-reachable
+            row('00000000', 11434, '0A', 977), // 0.0.0.0, a system service
+      );
+      File(p.join(tmp.path, 'tcp6')).writeAsStringSync(
+        head + row('00000000000000000000000001000000', 8080, '0A', 1002), // ::1, another user
+      );
+      expect(loopbackListeners(8080, procNet: tmp.path), [1000, 1002]);
+      expect(loopbackPortTrusted(8080, procNet: tmp.path, uid: 1000), isFalse);
+      expect(loopbackPortTrusted(1234, procNet: tmp.path, uid: 1000), isFalse);
+      expect(loopbackPortTrusted(1234, procNet: tmp.path, uid: 1001), isTrue);
+      expect(loopbackPortTrusted(11434, procNet: tmp.path, uid: 1000), isTrue);
+      expect(loopbackPortTrusted(9000, procNet: tmp.path, uid: 1000), isNull);
+      expect(loopbackPortTrusted(8080, procNet: p.join(tmp.path, 'missing'), uid: 1000), isFalse);
     });
 
     test('buildRadioAiPrompt omits favorites, private nicknames, custom streams, and context in typedOnly', () {
