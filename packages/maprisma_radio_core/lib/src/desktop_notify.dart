@@ -39,8 +39,8 @@ class NotifySendNotifier implements DesktopNotifier {
   Future<void> notify(String summary, String body) async {
     final tool = whichCommand('notify-send');
     if (tool == null) return;
-    final s = cleanLabelText(summary, maxLength: 200);
-    // the body may be rendered as markup by the notification daemon: escape it
+    // summary and body may be rendered as markup by the notification daemon: escape both
+    final s = escapeNotificationMarkup(cleanLabelText(summary, maxLength: 200));
     final b = escapeNotificationMarkup(cleanLabelText(body, maxLength: 400));
     if (s.isEmpty) return;
     await runBounded(

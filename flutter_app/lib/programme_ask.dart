@@ -170,7 +170,12 @@ class ProgrammeAsk {
     this.typedOnly = false,
     this.includeFavorites = false,
   }) : registry = model.programmes.registry {
-    known = buildKnownStations(registry, favorites: model.favorites);
+    // Saved favorites (names, nicknames, their stations) only take part when they are shared
+    // with a local model server; otherwise (always for an agent) stations resolve through the
+    // public registry alone, so nothing an AI call carries is derived from favorites.
+    final h = helper;
+    final withFavorites = includeFavorites && h != null && radioHelperIsLocal(h.id);
+    known = buildKnownStations(registry, favorites: withFavorites ? model.favorites : const []);
     index = ProgrammeStationIndex(known);
     parser = ProgrammeRuleParser(index, registry: registry);
   }

@@ -362,12 +362,13 @@ void main() {
     model.renameFavorite(dlf.uuid, 'Mom Kitchen Radio');
     await pumpUi(tester);
 
-    // 1. Claude Code (an agent): favorites are never sent, yet a typed favorite resolves locally
+    // 1. Claude Code (an agent): favorites are never sent, and a nickname never resolves a station
+    //    (stations resolve through the public registry alone)
     await ask(tester, 'What is on Mom Kitchen Radio today?');
     expect(prompts, hasLength(1));
     expect(prompts.single, isNot(contains('1. Mom Kitchen Radio')));
     expect(ai.rawCalls.first.requireLocal, isFalse);
-    expect(model.programmeAnswer, isA<ProgrammeSearchAnswer>());
+    expect(model.programmeAnswer, isA<ProgrammeNoStationAnswer>());
     expect(services.settings.read()['ai_share_favorites'], isNot(true));
 
     // 2. The checkbox is greyed out for an agent, with the explanation; tapping does nothing
@@ -421,7 +422,8 @@ void main() {
     prompts.clear();
     await ask(tester, 'What is on Mom Kitchen Radio today?');
     expect(prompts.first, isNot(contains('KNOWN STATIONS:')));
-    expect(model.programmeAnswer, isA<ProgrammeSearchAnswer>());
+    // favorites are not shared in this mode: the nickname resolves nothing
+    expect(model.programmeAnswer, isA<ProgrammeNoStationAnswer>());
   });
 
   testWidgets('a programme ask with favorites never reaches an agent: the rule parser answers', (tester) async {
@@ -440,5 +442,87 @@ void main() {
     expect(ai.rawCalls.single.requireLocal, isTrue);
     expect(ai.rawCalls.single.helperId, 'pi');
     expect(result!.ruleParser, isTrue);
+  });
+
+  testWidgets('agent + more than 30 hits: a nickname (typed or substring) never names a station via favorites', (tester) async {
+    // 60 ten-minute DLF programmes this afternoon, so Pass 2 would run (> 30 hits)
+    final buf = StringBuffer()
+      ..writeln('<?xml version="1.0" encoding="UTF-8"?>')
+      ..writeln('<epg xmlns="http://www.worlddab.org/schemas/spi/31"><schedule originator="DLR">')
+      ..writeln('<scope startTime="2026-12-02T00:00:00+01:00" stopTime="2026-12-03T00:00:00+01:00">'
+          '<serviceScope id="dab:de0.10bc.d210.0"/></scope>');
+    for (var i = 0; i < 60; i++) {
+      final m = 14 * 60 + 30 + i * 10;
+      final hh = (m ~/ 60).toString().padLeft(2, '0');
+      final mm = (m % 60).toString().padLeft(2, '0');
+      buf.writeln('<programme id="crid://dradio.de/dlf/t$i" shortId="$i">'
+          '<mediumName xml:lang="de"><![CDATA[Sendung $i]]></mediumName>'
+          '<location><time time="2026-12-02T$hh:$mm:00+01:00" duration="PT10M"/></location></programme>');
+    }
+    buf.writeln('</schedule></epg>');
+    http.routes['${dlfBase}20261202_PI.xml'] = ProgrammeHttpResponse(200, buf.toString());
+
+    var named = 'Mom Kitchen Radio';
+    ai.helpers = const [
+      RadioAiHelper(id: 'claude', name: 'Claude Code', installed: true, ready: true),
+      RadioAiHelper(id: 'ollama:llama3.2', name: 'Ollama · llama3.2', installed: true, ready: true),
+    ];
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async => prompt.contains('<epg_data>')
+        ? jsonEncode({'ids': ['p1'], 'reasons': <String, String>{}})
+        : intentJson({
+            'intent': 'search_programmes',
+            'stations': [named],
+            'day_from': '2026-12-02',
+            'day_to': '2026-12-02',
+          });
+    final model = await pumpAskAi(tester);
+    model.toggleFavorite(dlf);
+    model.renameFavorite(dlf.uuid, 'Mom Kitchen Radio');
+    await pumpUi(tester);
+
+    // the agent path: neither the typed nickname nor a generic word inside it resolves DLF
+    for (final (question, reply) in [
+      ('What is on Mom Kitchen Radio today?', 'Mom Kitchen Radio'),
+      ('What is on in the kitchen today?', 'kitchen'),
+    ]) {
+      named = reply;
+      ai.rawCalls.clear();
+      await ask(tester, question);
+      expect(ai.rawCalls, hasLength(1), reason: 'no Pass 2 for "$reply"');
+      expect(ai.rawCalls.single.helperId, 'claude');
+      expect(model.programmeAnswer, isNot(isA<ProgrammeSearchAnswer>()), reason: reply);
+    }
+    final agentAsk = ProgrammeAsk(
+      model,
+      helper: ai.helpers.first,
+      prompt: 'x',
+      language: 'en',
+      current: () => true,
+    );
+    expect(agentAsk.index.lookup('Mom Kitchen Radio'), isEmpty);
+    expect(agentAsk.index.lookup('kitchen'), isEmpty);
+    expect(agentAsk.known.any((k) => k.station != null || k.key.startsWith('fav:')), isFalse);
+
+    // the local server with confirmed favorites: the nickname resolves, Pass 2 runs (local only)
+    named = 'Mom Kitchen Radio';
+    services.settings.setMany({
+      'ai_helper': 'ollama:llama3.2',
+      'ai_share_favorites': true,
+      'ai_share_favorites_helper': 'ollama:llama3.2|local',
+    });
+    final localAsk = ProgrammeAsk(
+      model,
+      helper: ai.helpers.last,
+      prompt: 'What is on Mom Kitchen Radio today?',
+      language: 'en',
+      current: () => true,
+      includeFavorites: true,
+    );
+    expect(localAsk.index.lookup('Mom Kitchen Radio'), isNotEmpty);
+    ai.rawCalls.clear();
+    final result = await tester.runAsync(localAsk.run);
+    expect(result, isA<ProgrammeSearchAnswer>());
+    expect(ai.rawCalls, hasLength(2));
+    expect(ai.rawCalls.every((c) => c.requireLocal && c.helperId == 'ollama:llama3.2'), isTrue);
   });
 }
