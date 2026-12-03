@@ -559,4 +559,152 @@ Check out Deutschlandfunk and BBC World Service!
       expect(sw.elapsedMilliseconds, lessThan(3000));
     });
   });
+
+  group('Ask AI favorites consent, private names, and typed-only scope', () {
+    test('per-helper + locality consent binding and setting validation', () {
+      expect(aiSettingDefaults['ai_share_favorites'], isFalse);
+      expect(aiSettingDefaults['ai_share_favorites_helper'], '');
+      expect(aiSettingDefaults['ai_typed_only'], isFalse);
+      expect(validAiSetting('ai_share_favorites', false), isTrue);
+      expect(validAiSetting('ai_share_favorites', 'yes'), isFalse);
+      expect(validAiSetting('ai_typed_only', true), isTrue);
+      expect(validAiSetting('ai_typed_only', 1), isFalse);
+      expect(validAiSetting('ai_share_favorites_helper', 'claude|cloud'), isTrue);
+      expect(validAiSetting('ai_share_favorites_helper', 'bad\x00id'), isFalse);
+
+      const localPi = RadioAiHelper(id: 'pi', name: 'pi', ready: true, local: true);
+      const cloudPi = RadioAiHelper(id: 'pi', name: 'pi', ready: true, local: false);
+      const claude = RadioAiHelper(id: 'claude', name: 'Claude', ready: true, local: false);
+
+      final cfg = <String, dynamic>{
+        'ai_share_favorites': true,
+        'ai_share_favorites_helper': aiHelperConsentKey(localPi),
+        'ai_typed_only': false,
+      };
+      expect(effectiveAiShareFavorites(cfg, localPi), isTrue);
+      // Reconfiguring pi from local to cloud invalidates prior local consent
+      expect(effectiveAiShareFavorites(cfg, cloudPi), isFalse);
+      // Different helper invalidates consent
+      expect(effectiveAiShareFavorites(cfg, claude), isFalse);
+      // typed_only overrides favorites sharing
+      expect(effectiveAiShareFavorites({...cfg, 'ai_typed_only': true}, localPi), isFalse);
+    });
+
+    test('buildRadioAiPrompt omits favorites, private nicknames, custom streams, and context in typedOnly', () {
+      final nickStation = RadioStation(
+        uuid: 'pub-1',
+        name: 'Deutschlandfunk',
+        customName: 'Secret Kitchen Radio',
+        streamUrl: 'https://st01.sslstream.dlf.de/dlf/01/128/mp3/stream.mp3',
+        country: 'Germany',
+        countryCode: 'DE',
+      );
+      final customStation = RadioStation(
+        uuid: 'custom-0123456789abcdef',
+        name: 'Private Family Stream',
+        streamUrl: 'https://example.org/family.mp3',
+      );
+      final snap = PlaybackSnapshot(
+        status: PlaybackStatus.playing,
+        station: nickStation,
+        streamTitle: 'Miles Davis - So What',
+      );
+      final hist = [
+        HistoryEntry(station: nickStation, playedAtMs: 10),
+        HistoryEntry(station: customStation, playedAtMs: 9),
+      ];
+
+      // Default (includeFavorites=false, includePrivateNames=false): no favorites or nicknames
+      final briefing = buildRadioAiPrompt(
+        category: RadioAiCategory.briefing,
+        userPrompt: 'Weekend briefing',
+        languageCode: 'en',
+        playback: snap,
+        favorites: [nickStation, customStation],
+        recentHistory: hist,
+        recentSongs: const [
+          SongLogEntry(title: 'Blue in Green', stationName: 'Secret Kitchen Radio', stationUuid: 'pub-1', heardAtMs: 1),
+        ],
+      );
+      expect(briefing, isNot(contains('Favorite stations:')));
+      expect(briefing, isNot(contains('Secret Kitchen Radio')));
+      expect(briefing, isNot(contains('Private Family Stream')));
+      expect(briefing, contains('Deutschlandfunk'));
+
+      // typedOnly=true: strips <untrusted_context> completely
+      final typed = buildRadioAiPrompt(
+        category: RadioAiCategory.briefing,
+        userPrompt: 'Recommend jazz shows',
+        languageCode: 'en',
+        playback: snap,
+        favorites: [nickStation],
+        recentHistory: hist,
+        recentSongs: const [
+          SongLogEntry(title: 'Blue in Green', stationName: 'FIP', stationUuid: 'pub-2', heardAtMs: 1),
+        ],
+        typedOnly: true,
+        includeFavorites: true,
+        includePrivateNames: true,
+      );
+      expect(typed, isNot(contains('\n<untrusted_context>\n')));
+      expect(typed, isNot(contains('Deutschlandfunk')));
+      expect(typed, isNot(contains('Miles Davis')));
+      expect(typed, isNot(contains('Blue in Green')));
+      expect(typed, contains('<user_request>\nRecommend jazz shows\n</user_request>'));
+    });
+
+    test('promptProgrammeStationNames and buildProgrammeIntentPrompt respect opt-in and typedOnly', () {
+      final reg = ProgrammeRegistry.builtIn;
+      final favNick = RadioStation(
+        uuid: 'pub-dlf',
+        name: 'Deutschlandfunk',
+        customName: 'Mom Kitchen Radio',
+        streamUrl: 'https://st01.sslstream.dlf.de/dlf/01/128/mp3/stream.mp3',
+        countryCode: 'DE',
+      );
+      final favCustomAu = RadioStation(
+        uuid: 'custom-deadbeef',
+        name: 'Private Office Stream',
+        streamUrl: 'https://example.org/office.mp3',
+        countryCode: 'AU',
+      );
+
+      final defaultNames = promptProgrammeStationNames(
+        registry: reg,
+        favorites: [favNick, favCustomAu],
+        localeCountry: 'DE',
+      );
+      expect(defaultNames, isNotEmpty);
+      expect(defaultNames.join('\n'), isNot(contains('Mom Kitchen Radio')));
+      expect(defaultNames.join('\n'), isNot(contains('Private Office Stream')));
+      expect(defaultNames.join('\n'), isNot(contains('ABC Classic')));
+
+      final typedNames = promptProgrammeStationNames(
+        registry: reg,
+        favorites: [favNick],
+        localeCountry: 'DE',
+        includeFavorites: true,
+        typedOnly: true,
+      );
+      expect(typedNames, isEmpty);
+      final typedPrompt = buildProgrammeIntentPrompt(
+        userPrompt: 'What is on tonight?',
+        now: 1796217600,
+        zone: const EuRuleZone(3600, 'Europe/Berlin'),
+        stationNames: typedNames,
+        languageCode: 'en',
+      );
+      expect(typedPrompt, isNot(contains('KNOWN STATIONS:')));
+      expect(typedPrompt, contains('<request>What is on tonight?</request>'));
+
+      final optInNames = promptProgrammeStationNames(
+        registry: reg,
+        favorites: [favNick, favCustomAu],
+        localeCountry: 'DE',
+        includeFavorites: true,
+      );
+      expect(optInNames, contains('Mom Kitchen Radio'));
+      expect(optInNames, contains('Private Office Stream'));
+    });
+  });
 }

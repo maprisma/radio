@@ -372,12 +372,15 @@ String buildProgrammeIntentPrompt({
     ..writeln('when_text: the exact time/date words of the request.')
     ..writeln('User language: ${_languageNames[languageCode] ?? 'English'}.')
     ..writeln()
-    ..writeln(buildProgrammeCalendar(now, zone))
-    ..writeln()
-    ..writeln('KNOWN STATIONS:');
+    ..writeln(buildProgrammeCalendar(now, zone));
   final names = stationNames.take(60).toList();
-  for (var i = 0; i < names.length; i++) {
-    b.writeln('  ${i + 1}. ${_promptSafe(names[i], 80)}');
+  if (names.isNotEmpty) {
+    b
+      ..writeln()
+      ..writeln('KNOWN STATIONS:');
+    for (var i = 0; i < names.length; i++) {
+      b.writeln('  ${i + 1}. ${_promptSafe(names[i], 80)}');
+    }
   }
   if (schemaInPrompt) {
     b
@@ -476,6 +479,51 @@ class KnownStation {
   final List<String> aliases;
   final RegistryStation? registry;
   final RadioStation? station;
+}
+
+/// Station names included in the Pass-1 AI prompt.
+///
+/// - [typedOnly] = true: returns an empty list so only the user's typed text is sent.
+/// - [includeFavorites] = false (default): never includes saved favorites, private
+///   station nicknames, or favorite-only countries — only public guide-registry stations
+///   for [localeCountry] (or all registry stations if locale is unknown).
+/// - [includeFavorites] = true (explicit user opt-in): includes saved favorites' display
+///   names first, followed by public guide-registry stations for [localeCountry] and
+///   favorites' countries.
+List<String> promptProgrammeStationNames({
+  required ProgrammeRegistry registry,
+  List<RadioStation> favorites = const [],
+  String localeCountry = '',
+  bool includeFavorites = false,
+  bool typedOnly = false,
+}) {
+  if (typedOnly) return const [];
+  final out = <String>[];
+  final seen = <String>{};
+  void addName(String raw) {
+    if (out.length >= 60) return;
+    final clean = _promptSafe(raw, 80);
+    if (clean.isEmpty || _urlLike.hasMatch(clean)) return;
+    if (seen.add(clean.toLowerCase())) out.add(clean);
+  }
+
+  final countries = <String>{};
+  final loc = localeCountry.trim().toUpperCase();
+  if (RegExp(r'^[A-Z]{2}$').hasMatch(loc)) countries.add(loc);
+
+  if (includeFavorites) {
+    for (final f in favorites) {
+      addName(f.displayName);
+      final cc = f.countryCode.trim().toUpperCase();
+      if (RegExp(r'^[A-Z]{2}$').hasMatch(cc)) countries.add(cc);
+    }
+  }
+  for (final s in registry.stations) {
+    if (countries.isNotEmpty && !countries.contains(s.country.toUpperCase())) continue;
+    addName(s.displayName);
+    if (out.length >= 60) break;
+  }
+  return out;
 }
 
 /// Favorites (with their registry match) first, then every registry station.

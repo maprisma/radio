@@ -24,6 +24,9 @@ const aiSettingDefaults = <String, Object?>{
   'ai_enabled': null,
   'ai_helper': '',
   'ai_token_hint': true,
+  'ai_share_favorites': false,
+  'ai_share_favorites_helper': '',
+  'ai_typed_only': false,
 };
 
 /// Whether [value] is valid for an AI setting [key].
@@ -33,8 +36,40 @@ bool validAiSetting(String key, Object? value) => switch (key) {
     value == null ||
         (value is String && value.length <= 160 && !value.contains('\x00')),
   'ai_token_hint' => value is bool,
+  'ai_share_favorites' => value is bool,
+  'ai_share_favorites_helper' =>
+    value == null ||
+        (value is String && value.length <= 180 && !value.contains('\x00')),
+  'ai_typed_only' => value is bool,
   _ => false,
 };
+
+/// Consent key binding favorites sharing to both the helper's ID and locality
+/// (so switching helpers or reconfiguring a helper from local to cloud requires
+/// fresh confirmation).
+String aiHelperConsentKey(RadioAiHelper helper) =>
+    '${helper.id}|${helper.local ? 'local' : 'cloud'}';
+
+/// Whether saved favorites sharing was confirmed for [activeHelper] (matching
+/// both helper ID and locality).
+bool aiShareFavoritesMatchesHelper(
+  Map<String, dynamic> settings,
+  RadioAiHelper? activeHelper,
+) {
+  if (settings['ai_share_favorites'] != true) return false;
+  if (activeHelper == null || activeHelper.id.trim().isEmpty) return false;
+  final raw = settings['ai_share_favorites_helper'];
+  if (raw is! String || raw.trim().isEmpty) return false;
+  return raw.trim() == aiHelperConsentKey(activeHelper);
+}
+
+/// Whether saved favorites sharing is effectively active for [activeHelper].
+bool effectiveAiShareFavorites(
+  Map<String, dynamic> settings,
+  RadioAiHelper? activeHelper,
+) =>
+    settings['ai_typed_only'] != true &&
+    aiShareFavoritesMatchesHelper(settings, activeHelper);
 
 /// Whether Ask AI is effectively active given the persisted `ai_enabled`
 /// [setting] and currently [readyHelpers].

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.4 — 2026-12-03
+
+Ask AI privacy controls and systemd unit ownership checks:
+
+- **Ask AI favorites opt-in & per-helper consent:** saved favorites, private station nicknames (`custom_name`), and favorite-only countries are no longer sent with Ask AI prompts by default. Turning on **Include saved favorites** (in Ask AI › Programme & schedule or **Settings › AI**) asks for explicit confirmation naming the active helper (local LLM vs. cloud helper), binds consent to both helper ID and locality, and clears it when switching helpers.
+- **Only send what I typed:** new toggle in the Ask AI composer and **Settings › AI** limits every Ask AI request strictly to your typed text (no playing station, recent songs, history, station list, or Pass-2 programme ranking).
+- **Private nickname scrubbing:** playback context and listening history omit custom nicknames and `custom-*` stream names by default.
+- **Systemd user unit ownership confirmation:** `ScheduleTimerSync` verifies both `maprisma-radio-schedule.service` and `.timer` are user-owned regular files carrying Maprisma Radio's marker (or legacy 0.9.x signature) before modifying, replacing, disabling, or deleting either file, and creates absent units exclusively.
+- All new UI texts translated across all 8 languages.
+
 ## 0.9.3 — 2026-12-03
 
 Cleaner multiline programme descriptions (e.g. Deutschlandfunk):

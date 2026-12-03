@@ -167,6 +167,8 @@ class ProgrammeAsk {
     required this.prompt,
     required this.language,
     required this.current,
+    this.typedOnly = false,
+    this.includeFavorites = false,
   }) : registry = model.programmes.registry {
     known = buildKnownStations(registry, favorites: model.favorites);
     index = ProgrammeStationIndex(known);
@@ -177,6 +179,8 @@ class ProgrammeAsk {
   final RadioAiHelper? helper;
   final String prompt;
   final String language;
+  final bool typedOnly;
+  final bool includeFavorites;
 
   /// False once the request was cancelled or replaced; renewed for every follow-up step
   /// (pick chips) by the model.
@@ -197,6 +201,13 @@ class ProgrammeAsk {
     final h = helper;
     if (h != null) {
       final takesSchema = radioHelperTakesSchema(h.id);
+      final promptStations = promptProgrammeStationNames(
+        registry: registry,
+        favorites: model.favorites,
+        localeCountry: localeCountry(),
+        includeFavorites: includeFavorites,
+        typedOnly: typedOnly,
+      );
       String? previousError;
       for (var attempt = 0; attempt < 2 && aiIntent == null; attempt++) {
         try {
@@ -207,7 +218,7 @@ class ProgrammeAsk {
               userPrompt: prompt,
               now: now,
               zone: zone,
-              stationNames: [for (final k in known) k.name],
+              stationNames: promptStations,
               languageCode: language,
               schemaInPrompt: !takesSchema,
               previousError: previousError,
@@ -361,23 +372,34 @@ class ProgrammeAsk {
     );
     var ranked = const <ProgrammeHit>[];
     final h = helper;
-    if (res.totalMatches > 30 && h != null && current()) {
-      final cands = res.hits.take(40).toList();
-      final byId = {for (var i = 0; i < cands.length; i++) 'p$i': cands[i]};
-      try {
-        final reply = await runner.askRaw(
-          helperId: h.id,
-          helperName: h.name,
-          prompt: buildProgrammeRankPrompt(
-            userPrompt: prompt,
-            candidates: [for (final e in byId.entries) (id: e.key, line: programmeRankLine(e.value, zone))],
-            languageCode: language,
-          ),
-        );
-        final pick = parseProgrammeRankReply(reply, byId.keys.toSet());
-        ranked = [for (final id in pick.ids) byId[id]!.withReason(pick.reasons[id])];
-      } on Object {
-        // unranked results are fine
+    if (!typedOnly && res.totalMatches > 30 && h != null && current()) {
+      final loc = localeCountry().toUpperCase();
+      final rankPool = (includeFavorites || r.stationMatches.isNotEmpty)
+          ? res.hits
+          : [
+              for (final hit in res.hits)
+                if (hit.station.registry != null &&
+                    (loc.isEmpty || hit.station.registry!.country.toUpperCase() == loc))
+                  hit,
+            ];
+      if (rankPool.length > 30) {
+        final cands = rankPool.take(40).toList();
+        final byId = {for (var i = 0; i < cands.length; i++) 'p$i': cands[i]};
+        try {
+          final reply = await runner.askRaw(
+            helperId: h.id,
+            helperName: h.name,
+            prompt: buildProgrammeRankPrompt(
+              userPrompt: prompt,
+              candidates: [for (final e in byId.entries) (id: e.key, line: programmeRankLine(e.value, zone))],
+              languageCode: language,
+            ),
+          );
+          final pick = parseProgrammeRankReply(reply, byId.keys.toSet());
+          ranked = [for (final id in pick.ids) byId[id]!.withReason(pick.reasons[id])];
+        } on Object {
+          // unranked results are fine
+        }
       }
     }
     return ProgrammeSearchAnswer(result: res, ranked: ranked, assumed: r.assumed, ruleParser: ruleParser);

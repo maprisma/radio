@@ -10,6 +10,7 @@ const Set<String> _stringSettings = {
   'corners',
   'map_skin',
   'last_view',
+  'ai_share_favorites_helper',
 };
 const Set<String> _boolSettings = {
   'show_borders',
@@ -19,6 +20,8 @@ const Set<String> _boolSettings = {
   'favorites_open',
   'drawer_open',
   'ai_token_hint',
+  'ai_share_favorites',
+  'ai_typed_only',
   'muted',
   'programme_stop_at_end',
   'start_small_view',
@@ -61,16 +64,20 @@ class SettingsStore {
     return {};
   }
 
-  void set(String key, Object? value) {
+  void set(String key, Object? value) => setMany({key: value});
+
+  void setMany(Map<String, Object?> updates) {
     final parent = File(filePath).parent.path;
     makePrivateFolder(parent);
     withFileLock('$filePath.lock', () {
       final current = read();
-      if (value == null) {
-        current.remove(key);
-      } else {
-        current[key] = value;
-      }
+      updates.forEach((key, value) {
+        if (value == null) {
+          current.remove(key);
+        } else {
+          current[key] = value;
+        }
+      });
       atomicPrivateWrite(filePath, jsonEncode(current));
     });
   }

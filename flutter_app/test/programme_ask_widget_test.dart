@@ -339,4 +339,68 @@ void main() {
     expect(find.text('Schedule a start'), findsOneWidget);
     expect(find.text('13:00'), findsWidgets);
   });
+
+  testWidgets('favorites consent asks before sending, clears on helper switch, and typed-only limits prompt', (tester) async {
+    final prompts = <String>[];
+    ai.helpers = const [
+      RadioAiHelper(id: 'claude', name: 'Claude Code', installed: true, ready: true, local: false),
+      RadioAiHelper(id: 'ollama:llama3.2', name: 'Ollama · llama3.2', installed: true, ready: true, local: true),
+    ];
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async {
+      prompts.add(prompt);
+      return intentJson({
+        'intent': 'search_programmes',
+        'stations': ['Mom Kitchen Radio'],
+        'day_from': '2026-12-02',
+        'day_to': '2026-12-02',
+      });
+    };
+    final model = await pumpAskAi(tester);
+    model.toggleFavorite(dlf);
+    model.renameFavorite(dlf.uuid, 'Mom Kitchen Radio');
+    await pumpUi(tester);
+
+    // 1. Default: favorites are NOT sent to Claude Code, yet a user-typed favorite resolves locally
+    await ask(tester, 'What is on Mom Kitchen Radio today?');
+    expect(prompts, hasLength(1));
+    expect(prompts.single, isNot(contains('1. Mom Kitchen Radio')));
+    expect(model.programmeAnswer, isA<ProgrammeSearchAnswer>());
+
+    // 2. Clicking "Include saved favorites" must show inline confirmation naming Claude Code (cloud)
+    final favChk = find.byKey(const ValueKey('ask-ai-share-favorites'));
+    await tester.ensureVisible(favChk);
+    await tester.tap(favChk);
+    await pumpUi(tester);
+    expect(find.byKey(const ValueKey('ask-ai-fav-confirm')), findsOneWidget);
+    expect(find.text('Send saved favorites to Claude Code?'), findsOneWidget);
+    expect(services.settings.read()['ai_share_favorites'], isNot(true));
+
+    // Cancel keeps it off
+    await tester.tap(find.byKey(const ValueKey('ask-ai-fav-cancel')));
+    await pumpUi(tester);
+    expect(find.byKey(const ValueKey('ask-ai-fav-confirm')), findsNothing);
+    expect(services.settings.read()['ai_share_favorites'], isNot(true));
+
+    // Accept enables it for claude|cloud and sends favorites in Pass-1
+    await tester.tap(favChk);
+    await pumpUi(tester);
+    await tester.tap(find.byKey(const ValueKey('ask-ai-fav-accept')));
+    await pumpUi(tester);
+    expect(services.settings.read()['ai_share_favorites'], isTrue);
+    expect(services.settings.read()['ai_share_favorites_helper'], 'claude|cloud');
+    prompts.clear();
+    await ask(tester, 'What is on today?');
+    expect(prompts.first, contains('Mom Kitchen Radio'));
+
+    // 3. Tapping "Only send what I typed" omits KNOWN STATIONS completely and disables favorites checkbox
+    final typedChk = find.byKey(const ValueKey('ask-ai-typed-only'));
+    await tester.ensureVisible(typedChk);
+    await tester.tap(typedChk);
+    await pumpUi(tester);
+    expect(services.settings.read()['ai_typed_only'], isTrue);
+    prompts.clear();
+    await ask(tester, 'What is on Mom Kitchen Radio today?');
+    expect(prompts.first, isNot(contains('KNOWN STATIONS:')));
+    expect(model.programmeAnswer, isA<ProgrammeSearchAnswer>());
+  });
 }

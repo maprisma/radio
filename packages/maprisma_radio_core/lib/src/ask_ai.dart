@@ -390,6 +390,9 @@ String buildRadioAiPrompt({
   List<HistoryEntry> recentHistory = const [],
   List<SongLogEntry> recentSongs = const [],
   List<AudioContribution> topicQueue = const [],
+  bool typedOnly = false,
+  bool includeFavorites = false,
+  bool includePrivateNames = false,
 }) {
   final langKey = languageCode.trim().toLowerCase();
   final langName = _uiLanguageNames[langKey] ?? 'English';
@@ -414,8 +417,14 @@ String buildRadioAiPrompt({
       'Role: Radio programme guide. Answer briefly about radio programmes and scheduled starts.',
   };
 
+  String stationPromptName(RadioStation st) {
+    if (includePrivateNames) return _sanitizeContext(st.displayName, 140);
+    if (st.uuid.startsWith('custom-')) return '';
+    return _sanitizeContext(st.name, 140);
+  }
+
   final contextLines = <String>[];
-  if (playback != null) {
+  if (!typedOnly && playback != null) {
     if (playback.isOnDemand && playback.contribution != null) {
       final c = playback.contribution!;
       contextLines.add('Active on-demand episode:');
@@ -434,8 +443,11 @@ String buildRadioAiPrompt({
       }
     } else if (playback.station != null) {
       final st = playback.station!;
+      final stName = stationPromptName(st);
       contextLines.add('Active live radio station:');
-      contextLines.add('- Station: ${_sanitizeContext(st.displayName, 140)}');
+      if (stName.isNotEmpty) {
+        contextLines.add('- Station: $stName');
+      }
       if (st.locationLabel.isNotEmpty) {
         contextLines.add('- Location: ${_sanitizeContext(st.locationLabel, 100)}');
       }
@@ -458,9 +470,10 @@ String buildRadioAiPrompt({
     }
   }
 
-  if (category == RadioAiCategory.briefing ||
-      category == RadioAiCategory.stations) {
-    if (favorites.isNotEmpty) {
+  if (!typedOnly &&
+      (category == RadioAiCategory.briefing ||
+          category == RadioAiCategory.stations)) {
+    if (includeFavorites && favorites.isNotEmpty) {
       final names = favorites
           .take(8)
           .map((s) => _sanitizeContext(s.displayName, 60))
@@ -471,14 +484,14 @@ String buildRadioAiPrompt({
     if (recentHistory.isNotEmpty) {
       final items = recentHistory
           .take(8)
-          .map((h) => _sanitizeContext(h.station.displayName, 60))
+          .map((h) => _clampSafe(stationPromptName(h.station), 60))
           .where((s) => s.isNotEmpty)
           .join(', ');
       if (items.isNotEmpty) contextLines.add('Recently played stations: $items');
     }
   }
 
-  if (category == RadioAiCategory.briefing) {
+  if (!typedOnly && category == RadioAiCategory.briefing) {
     if (recentSongs.isNotEmpty) {
       final items = recentSongs
           .take(8)
@@ -860,6 +873,9 @@ abstract class RadioAskRunner {
     List<HistoryEntry> recentHistory = const [],
     List<SongLogEntry> recentSongs = const [],
     List<AudioContribution> topicQueue = const [],
+    bool typedOnly = false,
+    bool includeFavorites = false,
+    bool includePrivateNames = false,
   });
 
   /// One raw request for the "Programme & schedule" category: [prompt] as built by the
@@ -1176,6 +1192,9 @@ class SystemRadioAskRunner implements RadioAskRunner {
     List<HistoryEntry> recentHistory = const [],
     List<SongLogEntry> recentSongs = const [],
     List<AudioContribution> topicQueue = const [],
+    bool typedOnly = false,
+    bool includeFavorites = false,
+    bool includePrivateNames = false,
   }) async {
     // If the previous request was just cancelled, wait briefly for its cleanup to finish.
     if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
@@ -1204,6 +1223,9 @@ class SystemRadioAskRunner implements RadioAskRunner {
         recentHistory: recentHistory,
         recentSongs: recentSongs,
         topicQueue: topicQueue,
+        typedOnly: typedOnly,
+        includeFavorites: includeFavorites,
+        includePrivateNames: includePrivateNames,
       );
 
       final String raw;
@@ -2016,6 +2038,9 @@ class FakeRadioAskRunner implements RadioAskRunner {
     List<HistoryEntry> recentHistory = const [],
     List<SongLogEntry> recentSongs = const [],
     List<AudioContribution> topicQueue = const [],
+    bool typedOnly = false,
+    bool includeFavorites = false,
+    bool includePrivateNames = false,
   }) async {
     if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
       await _activeCleanup;

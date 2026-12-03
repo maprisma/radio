@@ -115,6 +115,12 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     );
     model.addListener(_syncBusy);
     _syncBusy();
+    _syncBusyInitialized = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && model.aiHelpersLoaded && !model.aiHelpersLoading) {
+        _reconcileFavoritesConsent();
+      }
+    });
     model.onScheduleNotice = _scheduleNotice;
     model.onScheduledStopDone = () {
       // a hidden start by the schedule ends with its "stop after"
@@ -211,13 +217,37 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     await AppWindow.close();
   }
 
+  bool _syncBusyInitialized = false;
+
   void _syncBusy() {
     _mpris?.update(model.playback);
+    if (_syncBusyInitialized && model.aiHelpersLoaded && !model.aiHelpersLoading) {
+      _reconcileFavoritesConsent();
+    }
     final active = model.playback.isActive;
     if (active != _busy) {
       _busy = active;
       unawaited(AppWindow.busy(_busy));
     }
+  }
+
+  void _reconcileFavoritesConsent() {
+    if (settings['ai_share_favorites'] != true) return;
+    if (aiShareFavoritesMatchesHelper(settings, model.activeAiHelper(settings))) {
+      return;
+    }
+    try {
+      widget.services.settings.setMany({
+        'ai_share_favorites': false,
+        'ai_share_favorites_helper': '',
+      });
+    } on Object {
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      settings = widget.services.settings.read();
+    });
   }
 
   @override
@@ -298,7 +328,29 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
 
   void setSetting(String key, Object? value) {
     try {
-      widget.services.settings.set(key, value);
+      if (key == 'ai_share_favorites') {
+        if (value == true) {
+          final active = model.activeAiHelper(settings);
+          if (active != null && active.id.trim().isNotEmpty) {
+            widget.services.settings.setMany({
+              'ai_share_favorites': true,
+              'ai_share_favorites_helper': aiHelperConsentKey(active),
+            });
+          } else {
+            widget.services.settings.setMany({
+              'ai_share_favorites': false,
+              'ai_share_favorites_helper': '',
+            });
+          }
+        } else {
+          widget.services.settings.setMany({
+            'ai_share_favorites': false,
+            'ai_share_favorites_helper': '',
+          });
+        }
+      } else {
+        widget.services.settings.set(key, value);
+      }
     } on Object {
       _toast(tr('Could not save the setting.'));
       return;
@@ -309,6 +361,9 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
         configureLanguage(settings['language'] as String?);
       }
     });
+    if (key == 'ai_helper' && model.aiHelpersLoaded && !model.aiHelpersLoading) {
+      _reconcileFavoritesConsent();
+    }
     if (key == 'ai_token_hint' && value != false) {
       model.resetTokenHintDismissed();
     }

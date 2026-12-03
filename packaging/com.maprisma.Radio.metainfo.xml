@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.4" date="2026-12-03">
+      <description>
+        <p>Ask AI privacy controls and systemd unit ownership checks: saved favorites and private station nicknames are off by default in Ask AI prompts and require explicit per-helper confirmation before sending; a new "Only send what I typed" toggle limits any Ask AI request to the text you type; and scheduled-start systemd user units now verify ownership before writing, replacing, disabling, or deleting either unit file.</p>
+      </description>
+    </release>
     <release version="0.9.3" date="2026-12-03">
       <description>
         <p>Cleaner multiline programme descriptions: collapsed two-line previews in the Programme dialog now join newline-separated items (such as Deutschlandfunk magazine sub-schedules) with " · ", and tapping the Now card expands and collapses its full description just like upcoming rows.</p>

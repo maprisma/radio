@@ -266,6 +266,9 @@ class RadioModel extends ChangeNotifier {
         helpers: _aiHelpers,
       );
 
+  bool effectiveShareFavorites(Map<String, dynamic> settings) =>
+      effectiveAiShareFavorites(settings, activeAiHelper(settings));
+
   bool showAiTokenHint(Map<String, dynamic> settings) {
     if (_tokenHintDismissed || settings['ai_token_hint'] == false) return false;
     if (!effectiveAiEnabled(settings)) return false;
@@ -348,6 +351,9 @@ class RadioModel extends ChangeNotifier {
     _programmeProgress = null;
     notifyListeners();
 
+    final typedOnly = cfg['ai_typed_only'] == true;
+    final shareFavorites = !typedOnly && effectiveShareFavorites(cfg);
+
     if (category == RadioAiCategory.programme) {
       final ask = _programmeAsk = ProgrammeAsk(
         this,
@@ -355,6 +361,8 @@ class RadioModel extends ChangeNotifier {
         prompt: trimmed,
         language: language ?? currentLanguage,
         current: () => !_disposed && seq == _aiAskSeq,
+        typedOnly: typedOnly,
+        includeFavorites: shareFavorites,
       );
       await _runProgrammeStep(seq, ask.run);
       return;
@@ -367,11 +375,14 @@ class RadioModel extends ChangeNotifier {
         category: category,
         userPrompt: trimmed,
         languageCode: language ?? currentLanguage,
-        playback: _playback,
-        favorites: _favorites.items,
-        recentHistory: _history.items,
-        recentSongs: _songLog.items,
-        topicQueue: _topicQueue.items,
+        playback: typedOnly ? null : _playback,
+        favorites: const [],
+        recentHistory: typedOnly ? const [] : _history.items,
+        recentSongs: typedOnly ? const [] : _songLog.items,
+        topicQueue: typedOnly ? const [] : _topicQueue.items,
+        typedOnly: typedOnly,
+        includeFavorites: false,
+        includePrivateNames: false,
       );
       if (_disposed || seq != _aiAskSeq) return;
       _aiAnswer = answer;

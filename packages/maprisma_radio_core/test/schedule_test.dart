@@ -454,6 +454,70 @@ void main() {
       expect(File(sync.servicePath).existsSync(), isFalse);
       expect(installedRadioExecutable('/usr/bin/dart'), isNull);
     });
+
+    test('confirms ownership before modifying or removing unit files', () async {
+      Directory(sync.unitDir).createSync(recursive: true);
+      final target = bookWith(utc(2026, 12, 3, 15, 35));
+
+      // Foreign regular service unit is never overwritten or removed
+      File(sync.servicePath).writeAsStringSync('[Unit]\nDescription=User custom service\n');
+      expect(await sync.sync(target), ScheduleTimerSyncOutcome.conflict);
+      expect(await sync.sync(ScheduleBook.empty), ScheduleTimerSyncOutcome.conflict);
+      expect(File(sync.servicePath).readAsStringSync(), '[Unit]\nDescription=User custom service\n');
+      expect(File(sync.timerPath).existsSync(), isFalse);
+      expect(calls, isEmpty);
+
+      // Symlink at timer path is never followed, unlinked, or overwritten
+      File(sync.servicePath).deleteSync();
+      final victim = File('${tmp.path}/victim.txt')..writeAsStringSync('keep');
+      Link(sync.timerPath).createSync(victim.path);
+      expect(await sync.sync(target), ScheduleTimerSyncOutcome.conflict);
+      expect(await sync.sync(ScheduleBook.empty), ScheduleTimerSyncOutcome.conflict);
+      expect(Link(sync.timerPath).existsSync(), isTrue);
+      expect(victim.readAsStringSync(), 'keep');
+      expect(File(sync.servicePath).existsSync(), isFalse);
+      expect(calls, isEmpty);
+      Link(sync.timerPath).deleteSync();
+
+      // Directory at timer path is refused safely
+      Directory(sync.timerPath).createSync();
+      expect(await sync.sync(target), ScheduleTimerSyncOutcome.conflict);
+      expect(await sync.sync(ScheduleBook.empty), ScheduleTimerSyncOutcome.conflict);
+      expect(Directory(sync.timerPath).existsSync(), isTrue);
+      expect(calls, isEmpty);
+      Directory(sync.timerPath).deleteSync();
+
+      // Legacy 0.9.0-0.9.3 unit files are recognized as owned, upgraded, and cleanly removed
+      File(sync.servicePath).writeAsStringSync(
+        '[Unit]\n'
+        'Description=Maprisma Radio scheduled start\n'
+        'Documentation=https://github.com/maprisma/radio\n'
+        'ConditionPathExists=/home/u/.local/share/maprisma-radio/app/maprisma-radio\n'
+        '\n'
+        '[Service]\n'
+        'Type=simple\n'
+        'ExecStart=/home/u/.local/share/maprisma-radio/app/maprisma-radio --control run-scheduled\n',
+      );
+      File(sync.timerPath).writeAsStringSync(
+        '[Unit]\n'
+        'Description=Maprisma Radio scheduled start timer\n'
+        '\n'
+        '[Timer]\n'
+        'OnCalendar=2026-12-03 15:00:00 UTC\n'
+        'AccuracySec=1s\n'
+        'Persistent=true\n'
+        '\n'
+        '[Install]\n'
+        'WantedBy=timers.target\n',
+      );
+      expect(await sync.sync(target), ScheduleTimerSyncOutcome.armed);
+      expect(File(sync.servicePath).readAsStringSync(), startsWith(scheduleServiceMarker));
+      expect(File(sync.timerPath).readAsStringSync(), startsWith(scheduleTimerMarker));
+      calls.clear();
+      expect(await sync.sync(ScheduleBook.empty), ScheduleTimerSyncOutcome.removed);
+      expect(File(sync.servicePath).existsSync(), isFalse);
+      expect(File(sync.timerPath).existsSync(), isFalse);
+    });
   });
 
   test('notification body is escaped', () {

@@ -8,7 +8,7 @@ import 'guide_updates_section.dart';
 import 'radio_model.dart';
 
 /// Maprisma-standard settings page for Maprisma Radio.
-class RadioSettingsPage extends StatelessWidget {
+class RadioSettingsPage extends StatefulWidget {
   const RadioSettingsPage({
     super.key,
     required this.settings,
@@ -23,6 +23,19 @@ class RadioSettingsPage extends StatelessWidget {
   final void Function(String key, Object? value) onSetting;
   final VoidCallback onBack;
   final VoidCallback? onSyncEarthRadioMap;
+
+  @override
+  State<RadioSettingsPage> createState() => _RadioSettingsPageState();
+}
+
+class _RadioSettingsPageState extends State<RadioSettingsPage> {
+  String? _pendingFavConfirmKey;
+
+  Map<String, dynamic> get settings => widget.settings;
+  RadioModel get model => widget.model;
+  void Function(String key, Object? value) get onSetting => widget.onSetting;
+  VoidCallback get onBack => widget.onBack;
+  VoidCallback? get onSyncEarthRadioMap => widget.onSyncEarthRadioMap;
 
   @override
   Widget build(BuildContext context) {
@@ -45,6 +58,21 @@ class RadioSettingsPage extends StatelessWidget {
         : (rawAiEnabled == false ? 'off' : 'auto');
     final aiHelperValue = normalizeAiHelperSetting(settings['ai_helper']);
     final aiTokenHint = settings['ai_token_hint'] != false;
+    final aiTypedOnly = settings['ai_typed_only'] == true;
+    final activeHelper = model.activeAiHelper(settings);
+    final aiShareFavorites = aiShareFavoritesMatchesHelper(
+      settings,
+      activeHelper,
+    );
+    final activeConsentKey = activeHelper != null
+        ? aiHelperConsentKey(activeHelper)
+        : null;
+    final showFavConfirm =
+        !aiTypedOnly &&
+        !aiShareFavorites &&
+        activeHelper != null &&
+        _pendingFavConfirmKey != null &&
+        _pendingFavConfirmKey == activeConsentKey;
     final readyHelpers = model.readyAiHelpers;
     final autoResolved = resolveRadioAiHelper(
       sharedHelper: model.sharedAiHelper,
@@ -299,6 +327,105 @@ class RadioSettingsPage extends StatelessWidget {
                     value: aiTokenHint,
                     onChanged: (v) => onSetting('ai_token_hint', v),
                   ),
+                  SettingsToggle(
+                    key: const ValueKey('settings-ai-typed-only'),
+                    title: tr('Only send what I typed'),
+                    description: tr(
+                      'Limit Ask AI requests to the text you type — no playing station, recent songs, or station list',
+                    ),
+                    value: aiTypedOnly,
+                    onChanged: (v) {
+                      if (v) setState(() => _pendingFavConfirmKey = null);
+                      onSetting('ai_typed_only', v);
+                    },
+                  ),
+                  SettingsToggle(
+                    key: const ValueKey('settings-ai-share-favorites'),
+                    title: tr('Include saved favorites in Ask AI'),
+                    description: tr(
+                      'Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts',
+                    ),
+                    value: aiShareFavorites,
+                    onChanged: (aiTypedOnly || activeHelper == null)
+                        ? null
+                        : (v) {
+                            if (v) {
+                              setState(
+                                () => _pendingFavConfirmKey = activeConsentKey,
+                              );
+                            } else {
+                              setState(() => _pendingFavConfirmKey = null);
+                              onSetting('ai_share_favorites', false);
+                            }
+                          },
+                  ),
+                  if (showFavConfirm)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                      child: Container(
+                        key: const ValueKey('settings-ai-fav-confirm'),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: scheme.primary.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: scheme.primary.withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              trf('Send saved favorites to {0}?', [
+                                activeHelper.name,
+                              ]),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              activeHelper.local
+                                  ? trf(
+                                      'This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.',
+                                      [activeHelper.name],
+                                    )
+                                  : trf(
+                                      'This sends your saved favorite station names (including custom nicknames) to {0} (cloud helper) with Programme & schedule requests. Without this, saved favorites are never sent and are still matched locally.',
+                                      [activeHelper.name],
+                                    ),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                OutlinedButton(
+                                  key: const ValueKey('settings-ai-fav-cancel'),
+                                  onPressed: () => setState(
+                                    () => _pendingFavConfirmKey = null,
+                                  ),
+                                  child: Text(tr('Cancel')),
+                                ),
+                                FilledButton(
+                                  key: const ValueKey('settings-ai-fav-accept'),
+                                  onPressed: () {
+                                    setState(
+                                      () => _pendingFavConfirmKey = null,
+                                    );
+                                    onSetting('ai_share_favorites', true);
+                                  },
+                                  child: Text(tr('Include favorites')),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                 ],
               ),
               Padding(

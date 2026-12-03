@@ -44,13 +44,27 @@ String? installedRadioExecutable([String? resolved]) {
   }
 }
 
+/// Header markers confirming ownership of Maprisma Radio's own systemd user units.
+const String scheduleServiceMarker =
+    '# Written by Maprisma Radio (com.maprisma.Radio): starts scheduled radio starts.\n';
+const String scheduleTimerMarker =
+    '# Written by Maprisma Radio (com.maprisma.Radio): '
+    'the earliest scheduled start (rewritten after every change).\n';
+
+/// Result of one [ScheduleTimerSync.sync] run.
+enum ScheduleTimerSyncOutcome { armed, unchanged, removed, absent, conflict }
+
+enum _UnitOwnership { absent, owned, foreign }
+
 /// Keeps one systemd user timer armed for the earliest scheduled start, so starts also
 /// happen while the app is closed.
 ///
 /// `maprisma-radio-schedule.service` is static (no user data): it runs the canonical app
 /// binary with `--control run-scheduled` in the graphical session.
 /// `maprisma-radio-schedule.timer` holds only `OnCalendar=<UTC time>` of the earliest
-/// start. Nothing enabled (or paused) → the timer is disabled and both files deleted.
+/// start. Nothing enabled (or paused) → the owned timer is disabled and both owned files
+/// deleted. Ownership of both unit paths is verified before changing or removing either
+/// file; foreign local units or symlinks are never overwritten, disabled, or deleted.
 /// Every `systemctl` call goes through [runner]; calls are serialized.
 class ScheduleTimerSync {
   ScheduleTimerSync({
@@ -69,7 +83,7 @@ class ScheduleTimerSync {
   final String executable;
   final SystemctlRunner runner;
   final int Function() clock;
-  Future<void> _queue = Future.value();
+  Future<ScheduleTimerSyncOutcome> _queue = Future.value(ScheduleTimerSyncOutcome.absent);
 
   String get servicePath => p.join(unitDir, scheduleServiceName);
   String get timerPath => p.join(unitDir, scheduleTimerName);
@@ -78,7 +92,8 @@ class ScheduleTimerSync {
     if (!isSafeUnitExecPath(executable)) {
       throw ArgumentError.value(executable, 'executable', 'unsafe path for a unit file');
     }
-    return '[Unit]\n'
+    return '$scheduleServiceMarker'
+        '[Unit]\n'
         'Description=Maprisma Radio scheduled start\n'
         'Documentation=https://github.com/maprisma/radio\n'
         'ConditionPathExists=$executable\n'
@@ -97,6 +112,7 @@ class ScheduleTimerSync {
   }
 
   String timerText(int epochSeconds) =>
+      '$scheduleTimerMarker'
       '[Unit]\n'
       'Description=Maprisma Radio scheduled start timer\n'
       '\n'
@@ -110,40 +126,80 @@ class ScheduleTimerSync {
 
   /// Arms, moves or removes the timer for [book]. With [force] the units are rewritten and
   /// the timer re-enabled even when the files did not change (app start).
-  Future<void> sync(ScheduleBook book, {bool force = false}) {
-    final next = _queue.then((_) => _sync(book, force: force)).catchError((Object _) {});
+  Future<ScheduleTimerSyncOutcome> sync(ScheduleBook book, {bool force = false}) {
+    final next = _queue
+        .then((_) => _sync(book, force: force))
+        .catchError((Object _) => ScheduleTimerSyncOutcome.conflict);
     _queue = next;
     return next;
   }
 
-  Future<void> _sync(ScheduleBook book, {required bool force}) async {
+  Future<ScheduleTimerSyncOutcome> _sync(ScheduleBook book, {required bool force}) async {
+    final (svcState, svcCur) = _classifyUnit(servicePath, isTimer: false);
+    final (tmrState, tmrCur) = _classifyUnit(timerPath, isTimer: true);
+    if (svcState == _UnitOwnership.foreign || tmrState == _UnitOwnership.foreign) {
+      return ScheduleTimerSyncOutcome.conflict;
+    }
+
     var earliest = book.earliestFire;
     if (earliest <= 0) {
-      await _remove();
-      return;
+      return _remove(svcState: svcState, tmrState: tmrState);
     }
     // an overdue start runs at once (the dispatcher decides about grace)
     final now = clock();
     if (earliest <= now) earliest = now + 2;
     final service = serviceText();
     final timer = timerText(earliest);
-    final changed = _differs(servicePath, service) | _differs(timerPath, timer);
-    if (!changed && !force) return;
+    final changed = svcCur != service || tmrCur != timer;
+    if (!changed && !force) return ScheduleTimerSyncOutcome.unchanged;
     makePrivateFolder(unitDir);
-    atomicPrivateWrite(servicePath, service);
-    atomicPrivateWrite(timerPath, timer);
+    var createdSvc = false;
+    if (svcCur != service) {
+      if (svcState == _UnitOwnership.absent) {
+        if (!_createUnitExclusively(servicePath, service)) {
+          return ScheduleTimerSyncOutcome.conflict;
+        }
+        createdSvc = true;
+      } else {
+        atomicPrivateWrite(servicePath, service);
+      }
+    }
+    if (tmrCur != timer) {
+      if (tmrState == _UnitOwnership.absent) {
+        if (!_createUnitExclusively(timerPath, timer)) {
+          if (createdSvc) {
+            try {
+              File(servicePath).deleteSync();
+            } on Object {
+              // ignore cleanup failure
+            }
+          }
+          return ScheduleTimerSyncOutcome.conflict;
+        }
+      } else {
+        atomicPrivateWrite(timerPath, timer);
+      }
+    }
     await runner(['daemon-reload']);
     await runner(['enable', scheduleTimerName]);
     await runner(['restart', scheduleTimerName]);
+    return ScheduleTimerSyncOutcome.armed;
   }
 
-  Future<void> _remove() async {
-    final exists = _exists(timerPath) || _exists(servicePath);
-    if (!exists) return;
-    await runner(['disable', '--now', scheduleTimerName]);
-    for (final path in [timerPath, servicePath]) {
+  Future<ScheduleTimerSyncOutcome> _remove({
+    required _UnitOwnership svcState,
+    required _UnitOwnership tmrState,
+  }) async {
+    if (svcState == _UnitOwnership.absent && tmrState == _UnitOwnership.absent) {
+      return ScheduleTimerSyncOutcome.absent;
+    }
+    if (tmrState == _UnitOwnership.owned) {
+      await runner(['disable', '--now', scheduleTimerName]);
+    }
+    for (final (path, state) in [(timerPath, tmrState), (servicePath, svcState)]) {
+      if (state != _UnitOwnership.owned) continue;
       try {
-        if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound) {
+        if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.file) {
           File(path).deleteSync();
         }
       } on Object {
@@ -151,16 +207,47 @@ class ScheduleTimerSync {
       }
     }
     await runner(['daemon-reload']);
+    return ScheduleTimerSyncOutcome.removed;
   }
 
-  static bool _exists(String path) =>
-      FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.notFound;
-
-  static bool _differs(String path, String text) {
+  static (_UnitOwnership, String?) _classifyUnit(String path, {required bool isTimer}) {
+    final type = FileSystemEntity.typeSync(path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return (_UnitOwnership.absent, null);
+    if (type != FileSystemEntityType.file) return (_UnitOwnership.foreign, null);
+    final String text;
     try {
-      return readRegularNoFollow(path, maxBytes: 16 * 1024) != text;
+      text = readRegularNoFollow(path, maxBytes: 16 * 1024);
     } on Object {
-      return true;
+      return (_UnitOwnership.foreign, null);
     }
+    if (text.isEmpty) return (_UnitOwnership.foreign, null);
+    final lines = text.split('\n');
+    if (isTimer) {
+      final hasNewMarker = text.startsWith(scheduleTimerMarker) &&
+          lines.contains('Description=Maprisma Radio scheduled start timer');
+      final hasLegacySig = text.startsWith('[Unit]\nDescription=Maprisma Radio scheduled start timer\n') &&
+          lines.contains('Persistent=true') &&
+          lines.contains('WantedBy=timers.target');
+      return (hasNewMarker || hasLegacySig) ? (_UnitOwnership.owned, text) : (_UnitOwnership.foreign, null);
+    } else {
+      final hasNewMarker = text.startsWith(scheduleServiceMarker) &&
+          lines.contains('Description=Maprisma Radio scheduled start');
+      final hasLegacySig = text.startsWith('[Unit]\nDescription=Maprisma Radio scheduled start\n') &&
+          lines.contains('Documentation=https://github.com/maprisma/radio') &&
+          lines.any((l) => l.startsWith('ExecStart=') && l.endsWith(' --control run-scheduled'));
+      return (hasNewMarker || hasLegacySig) ? (_UnitOwnership.owned, text) : (_UnitOwnership.foreign, null);
+    }
+  }
+
+  /// Creates an absent unit file exclusively (`O_CREAT|O_EXCL`) so a concurrent local
+  /// unit or symlink is never overwritten, then replaces it atomically with [text].
+  static bool _createUnitExclusively(String path, String text) {
+    try {
+      File(path).createSync(exclusive: true);
+    } on FileSystemException {
+      return false;
+    }
+    atomicPrivateWrite(path, text);
+    return true;
   }
 }

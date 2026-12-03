@@ -50,6 +50,7 @@ class _AskAiViewState extends State<AskAiView> {
     text: widget.model.aiDraft,
   );
   final _focusNode = FocusNode(debugLabel: 'radio-ask-ai-prompt');
+  String? _pendingFavConfirmKey;
 
   RadioAiCategory get _category => widget.model.aiCategory;
 
@@ -229,6 +230,22 @@ class _AskAiViewState extends State<AskAiView> {
     final activeHelper = model.activeAiHelper(widget.settings);
     final canAsk = enabled && activeHelper != null && !busy;
     final showTokenHint = model.showAiTokenHint(widget.settings);
+    final typedOnly = widget.settings['ai_typed_only'] == true;
+    final shareFavorites = aiShareFavoritesMatchesHelper(
+      widget.settings,
+      activeHelper,
+    );
+    final activeConsentKey = activeHelper != null
+        ? aiHelperConsentKey(activeHelper)
+        : null;
+    final showFavConfirm =
+        !busy &&
+        !typedOnly &&
+        !shareFavorites &&
+        _category == RadioAiCategory.programme &&
+        activeHelper != null &&
+        _pendingFavConfirmKey != null &&
+        _pendingFavConfirmKey == activeConsentKey;
     final contextSummary = _activeContextSummary(model.playback);
     final examples = _examples(_category);
 
@@ -353,8 +370,8 @@ class _AskAiViewState extends State<AskAiView> {
                 ),
                 const SizedBox(height: 10),
 
-                // Active playback context card
-                if (contextSummary.isNotEmpty) ...[
+                // Active playback context card (hidden when Only send what I typed is on)
+                if (contextSummary.isNotEmpty && !typedOnly) ...[
                   Container(
                     key: const ValueKey('ask-ai-context'),
                     padding: const EdgeInsets.symmetric(
@@ -441,6 +458,69 @@ class _AskAiViewState extends State<AskAiView> {
                 ),
                 const SizedBox(height: 10),
 
+                // Inline confirmation before sending saved favorites to an AI helper
+                if (showFavConfirm) ...[
+                  Container(
+                    key: const ValueKey('ask-ai-fav-confirm'),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(radii.control),
+                      border: Border.all(
+                        color: scheme.primary.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          trf('Send saved favorites to {0}?', [activeHelper.name]),
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          activeHelper.local
+                              ? trf(
+                                  'This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.',
+                                  [activeHelper.name],
+                                )
+                              : trf(
+                                  'This sends your saved favorite station names (including custom nicknames) to {0} (cloud helper) with Programme & schedule requests. Without this, saved favorites are never sent and are still matched locally.',
+                                  [activeHelper.name],
+                                ),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            OutlinedButton(
+                              key: const ValueKey('ask-ai-fav-cancel'),
+                              onPressed: () =>
+                                  setState(() => _pendingFavConfirmKey = null),
+                              child: Text(tr('Cancel')),
+                            ),
+                            FilledButton(
+                              key: const ValueKey('ask-ai-fav-accept'),
+                              onPressed: () {
+                                setState(() => _pendingFavConfirmKey = null);
+                                widget.onSetting('ai_share_favorites', true);
+                              },
+                              child: Text(tr('Include favorites')),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+
                 // Prompt composer
                 Container(
                   padding: const EdgeInsets.all(12),
@@ -481,7 +561,132 @@ class _AskAiViewState extends State<AskAiView> {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Tooltip(
+                            message: tr(
+                              'Limit the request to the text you type — no playing station, recent songs, or station list.',
+                            ),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(6),
+                              onTap: busy
+                                  ? null
+                                  : () {
+                                      final next = !typedOnly;
+                                      if (next) {
+                                        setState(
+                                          () => _pendingFavConfirmKey = null,
+                                        );
+                                      }
+                                      widget.onSetting('ai_typed_only', next);
+                                    },
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Checkbox(
+                                    key: const ValueKey('ask-ai-typed-only'),
+                                    value: typedOnly,
+                                    visualDensity: VisualDensity.compact,
+                                    onChanged: busy
+                                        ? null
+                                        : (v) {
+                                            final next = v == true;
+                                            if (next) {
+                                              setState(
+                                                () =>
+                                                    _pendingFavConfirmKey = null,
+                                              );
+                                            }
+                                            widget.onSetting(
+                                              'ai_typed_only',
+                                              next,
+                                            );
+                                          },
+                                  ),
+                                  Text(
+                                    tr('Only send what I typed'),
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (_category == RadioAiCategory.programme &&
+                              activeHelper != null)
+                            Tooltip(
+                              message: tr(
+                                'Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.',
+                              ),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: (busy || typedOnly)
+                                    ? null
+                                    : () {
+                                        if (shareFavorites) {
+                                          setState(
+                                            () => _pendingFavConfirmKey = null,
+                                          );
+                                          widget.onSetting(
+                                            'ai_share_favorites',
+                                            false,
+                                          );
+                                        } else {
+                                          setState(
+                                            () => _pendingFavConfirmKey =
+                                                activeConsentKey,
+                                          );
+                                        }
+                                      },
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Checkbox(
+                                      key: const ValueKey(
+                                        'ask-ai-share-favorites',
+                                      ),
+                                      value: shareFavorites,
+                                      visualDensity: VisualDensity.compact,
+                                      onChanged: (busy || typedOnly)
+                                          ? null
+                                          : (v) {
+                                              if (v == true) {
+                                                setState(
+                                                  () => _pendingFavConfirmKey =
+                                                      activeConsentKey,
+                                                );
+                                              } else {
+                                                setState(
+                                                  () => _pendingFavConfirmKey =
+                                                      null,
+                                                );
+                                                widget.onSetting(
+                                                  'ai_share_favorites',
+                                                  false,
+                                                );
+                                              }
+                                            },
+                                    ),
+                                    Text(
+                                      tr('Include saved favorites'),
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        color: typedOnly
+                                            ? scheme.onSurfaceVariant
+                                            : null,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
                       Wrap(
                         spacing: 8,
                         runSpacing: 6,
