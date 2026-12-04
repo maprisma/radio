@@ -304,7 +304,8 @@ class _AskAiViewState extends State<AskAiView> {
                       helpers: model.readyAiHelpers,
                       activeHelper: activeHelper,
                       sharedHelperId: model.sharedAiHelper,
-                      missingHelperId: missingHelper,
+                      helpersReady:
+                          model.aiHelpersLoaded && !model.aiHelpersLoading,
                       selectedHelperId: normalizeAiHelperSetting(
                         widget.settings['ai_helper'],
                       ),
@@ -822,7 +823,7 @@ class _HelperSelectorBar extends StatelessWidget {
     required this.helpers,
     required this.activeHelper,
     required this.sharedHelperId,
-    this.missingHelperId,
+    required this.helpersReady,
     required this.selectedHelperId,
     required this.loading,
     required this.busy,
@@ -834,9 +835,7 @@ class _HelperSelectorBar extends StatelessWidget {
   final List<RadioAiHelper> helpers;
   final RadioAiHelper? activeHelper;
   final String sharedHelperId;
-
-  /// The chosen helper (here or in Maprisma Settings) when it is not ready, else null.
-  final String? missingHelperId;
+  final bool helpersReady;
   final String selectedHelperId;
   final bool loading;
   final bool busy;
@@ -860,16 +859,16 @@ class _HelperSelectorBar extends StatelessWidget {
             selectedHelperId == 'shared')
         ? ''
         : selectedHelperId;
+    final normalizedShared = normalizeAiHelperSetting(sharedHelperId);
 
     final autoResolved = resolveRadioAiHelper(
-      sharedHelper: sharedHelperId,
+      sharedHelper: normalizedShared,
       helpers: helpers,
     );
-    final missing = missingHelperId;
-    final autoLabel = normalizedSelected.isEmpty && missing != null
-        ? trf('{0} (not available)', [missing])
-        : autoResolved != null
+    final autoLabel = autoResolved != null
         ? trf('Automatic ({0})', [_helperDisplayLabel(autoResolved)])
+        : (helpersReady && normalizedShared.isNotEmpty)
+        ? trf('{0} (not available)', [normalizedShared])
         : tr('Automatic');
 
     // the bool: a model server (llama-server, LM Studio, Ollama), for its icon only
@@ -879,7 +878,13 @@ class _HelperSelectorBar extends StatelessWidget {
     ];
     if (normalizedSelected.isNotEmpty &&
         !choices.any((c) => c.$1 == normalizedSelected)) {
-      choices.add((normalizedSelected, normalizedSelected, false));
+      choices.add((
+        normalizedSelected,
+        helpersReady
+            ? trf('{0} (not available)', [normalizedSelected])
+            : normalizedSelected,
+        false,
+      ));
     }
 
     return LayoutBuilder(

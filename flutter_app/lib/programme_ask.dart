@@ -265,6 +265,10 @@ class ProgrammeAsk {
   late final ProgrammeStationIndex index;
   late final ProgrammeRuleParser parser;
 
+  /// True only once Pass 1 returned a usable AI intent (never after a [RadioAiError]
+  /// or rule-parser fallback).
+  bool _pass1Succeeded = false;
+
   LocalZone get zone => model.scheduleZone;
   int get now => model.scheduleNow;
   RadioAskRunner get runner => model.services.askAi;
@@ -272,6 +276,7 @@ class ProgrammeAsk {
   /// Pass 1 with the helper (re-asked once on an invalid reply), the rule parser when the
   /// helper fails or the reply stays invalid; then [act].
   Future<ProgrammeAskResult> run() async {
+    _pass1Succeeded = false;
     ProgrammeIntent? aiIntent;
     final h = helper;
     if (h != null) {
@@ -316,14 +321,19 @@ class ProgrammeAsk {
     final parsed = parser.parse(prompt, now: now, zone: zone);
     if (aiIntent != null &&
         !(aiIntent.intent == ProgrammeIntentKind.unclear && parsed.intent.intent != ProgrammeIntentKind.unclear)) {
+      _pass1Succeeded = true;
       final r = resolveProgrammeIntent(aiIntent, now: now, zone: zone, index: index, crossCheck: parser);
       return act(r, ruleParser: false);
     }
     final r = resolveProgrammeIntent(parsed.intent, now: now, zone: zone, index: index, parsed: parsed);
-    return act(r, ruleParser: true);
+    return act(r, ruleParser: true, allowRank: false);
   }
 
-  Future<ProgrammeAskResult> act(ResolvedProgrammeRequest r, {required bool ruleParser}) async {
+  Future<ProgrammeAskResult> act(
+    ResolvedProgrammeRequest r, {
+    required bool ruleParser,
+    bool allowRank = true,
+  }) async {
     switch (r.intent) {
       case ProgrammeIntentKind.unclear:
         return ProgrammeUnclearAnswer(ruleParser: ruleParser);
@@ -351,20 +361,21 @@ class ProgrammeAsk {
         }
         return modifyEntry(matches.single, r, ruleParser: ruleParser);
       case ProgrammeIntentKind.searchProgrammes:
-        return _stationProblem(r, ruleParser) ?? await _search(r, ruleParser);
+        return _stationProblem(r, ruleParser) ??
+            await _search(r, ruleParser, allowRank: allowRank);
       case ProgrammeIntentKind.scheduleStart:
         return _stationProblem(r, ruleParser) ?? _schedule(r, ruleParser);
     }
   }
 
-  /// Goes on with [k] picked for the ambiguous name of [a].
+  /// Goes on with [k] picked for the ambiguous name of [a] (no new AI call).
   Future<ProgrammeAskResult> chooseStation(ProgrammeChooseStationAnswer a, KnownStation k) {
     final r = a.request;
     final matches = [
       for (final m in r.stationMatches)
         if (m.length > 1 && identical(m, a.candidates)) [k] else m,
     ];
-    return act(_withMatches(r, matches), ruleParser: a.ruleParser);
+    return act(_withMatches(r, matches), ruleParser: a.ruleParser, allowRank: false);
   }
 
   /// Goes on with one start picked for a delete / change.
@@ -443,7 +454,11 @@ class ProgrammeAsk {
     );
   }
 
-  Future<ProgrammeAskResult> _search(ResolvedProgrammeRequest r, bool ruleParser) async {
+  Future<ProgrammeAskResult> _search(
+    ResolvedProgrammeRequest r,
+    bool ruleParser, {
+    required bool allowRank,
+  }) async {
     final scope = programmeSearchScope(r, known, userCountry: localeCountry());
     final res = await searchProgrammes(
       request: r,
@@ -454,7 +469,13 @@ class ProgrammeAsk {
     );
     var ranked = const <ProgrammeHit>[];
     final h = helper;
-    if (!typedOnly && res.totalMatches > 30 && h != null && current()) {
+    if (_pass1Succeeded &&
+        allowRank &&
+        !ruleParser &&
+        !typedOnly &&
+        res.totalMatches > 30 &&
+        h != null &&
+        current()) {
       // without saved favorites (no approval for this helper): public registry stations only, by their
       // registry name; no station named and no locale country: ranked locally
       final rankPool = programmeRankPool(

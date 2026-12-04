@@ -75,8 +75,13 @@ const radioOllamaPort = 11434;
 /// The server behind a model-server helper id (`llama-server`, `LM Studio`, `Ollama`), or
 /// null for an AI agent.
 String? radioHelperServerName(String helperId) {
-  if (helperId.startsWith('llama:')) return 'llama-server';
-  if (helperId.startsWith('lmstudio:')) return 'LM Studio';
+  if (helperId.startsWith('llama:') && helperId.length > 'llama:'.length) {
+    return 'llama-server';
+  }
+  if (helperId.startsWith('lmstudio:') &&
+      helperId.length > 'lmstudio:'.length) {
+    return 'LM Studio';
+  }
   if (radioHelperIsOllama(helperId)) return 'Ollama';
   return null;
 }

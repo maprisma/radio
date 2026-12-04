@@ -1141,4 +1141,83 @@ void main() {
       expect(find.byKey(const ValueKey('view-ask_ai')), findsNothing);
     },
   );
+
+  testWidgets(
+    'Unavailable shared and app-chosen helpers are labeled "(not available)" in AskAiView and SettingsPage',
+    (tester) async {
+      final paths = RadioPaths(
+        configDir: p.join(tmp.path, 'config-ai-unavail'),
+        cacheDir: p.join(tmp.path, 'cache-ai-unavail'),
+        runtimeDir: p.join(tmp.path, 'run-ai-unavail'),
+      );
+      final fakeAi = FakeRadioAskRunner(
+        helpers: const [
+          RadioAiHelper(
+            id: 'claude',
+            name: 'Claude Code',
+            installed: true,
+            ready: true,
+          ),
+        ],
+        sharedHelper: 'llama:gone',
+      );
+      services = RadioServices(
+        paths: paths,
+        settings: SettingsStore(paths.settingsFile),
+        favorites: FavoritesStore(paths.favoritesFile),
+        lastStation: LastStationStore(paths.lastStationFile),
+        playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
+        client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
+        player: fakePlayer,
+        askAi: fakeAi,
+        readLook: () async => const {},
+        autoLoadCatalog: false,
+      );
+
+      // 1. Unavailable shared helper (ai_helper == ''): both AskAiView and SettingsPage label it
+      await pumpRadioApp(tester, size: const Size(1400, 900));
+      final askTab = find.byKey(const ValueKey('view-ask_ai'));
+      await tester.ensureVisible(askTab);
+      await tester.tap(askTab);
+      await tester.pumpAndSettle();
+      expect(find.text('llama:gone (not available)'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('ask-ai-open-settings')));
+      await tester.pumpAndSettle();
+      final settingsScroll = find.byType(Scrollable).first;
+      await tester.drag(settingsScroll, const Offset(0, -600));
+      await tester.pumpAndSettle();
+      final helperSetting = find.byKey(const ValueKey('settings-ai-helper'));
+      await tester.ensureVisible(helperSetting);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: helperSetting,
+          matching: find.text('llama:gone (not available)'),
+        ),
+        findsOneWidget,
+      );
+
+      // 2. Unavailable explicit app-chosen helper: both SettingsPage and AskAiView label it
+      fakeAi.sharedHelper = '';
+      final state = tester.state<RadioAppState>(find.byType(RadioApp));
+      state.setSetting('ai_helper', 'codex');
+      await tester.runAsync(state.model.refreshAiHelpers);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: helperSetting,
+          matching: find.text('codex (not available)'),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Back to globe'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AskAiView), findsOneWidget);
+      expect(find.text('codex (not available)'), findsOneWidget);
+      expect(find.byKey(const ValueKey('ask-ai-missing-helper')), findsOneWidget);
+    },
+  );
 }

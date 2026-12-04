@@ -244,6 +244,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     } on Object {
       return;
     }
+    model.clearProgrammeAnswer();
     if (!mounted) return;
     setState(() {
       settings = widget.services.settings.read();
@@ -359,6 +360,11 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     });
     if (key == 'ai_helper' && model.aiHelpersLoaded && !model.aiHelpersLoading) {
       _reconcileFavoritesConsent();
+    }
+    if (key == 'ai_helper' ||
+        key == 'ai_share_favorites' ||
+        key == 'ai_typed_only') {
+      model.clearProgrammeAnswer();
     }
     if (key == 'ai_token_hint' && value != false) {
       model.resetTokenHintDismissed();

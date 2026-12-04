@@ -450,12 +450,37 @@ class RadioModel extends ChangeNotifier {
   }
 
   void clearAiAnswer() {
-    if (_aiAnswer == null && _aiError == null && _aiQuestion == null && _programmeAnswer == null) return;
+    if (_aiAnswer == null &&
+        _aiError == null &&
+        _aiQuestion == null &&
+        _programmeAnswer == null &&
+        _programmeAsk == null) {
+      return;
+    }
     _aiAnswer = null;
     _aiQuestion = null;
     _aiError = null;
     _programmeAnswer = null;
     _programmeAsk = null;
+    _programmeProgress = null;
+    notifyListeners();
+  }
+
+  /// Clears any pending programme ask/answer (e.g. when AI helper, favorites sharing,
+  /// or typed-only settings change, so follow-up chips never run with stale settings).
+  void clearProgrammeAnswer() {
+    if (_programmeAsk == null &&
+        _programmeAnswer == null &&
+        _programmeProgress == null) {
+      return;
+    }
+    if (_aiBusy && _programmeAsk != null) {
+      _aiAskSeq++;
+      services.askAi.cancel();
+      _aiBusy = false;
+    }
+    _programmeAsk = null;
+    _programmeAnswer = null;
     _programmeProgress = null;
     notifyListeners();
   }

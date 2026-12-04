@@ -735,4 +735,138 @@ void main() {
     expect(ai.rawCalls, hasLength(2));
     expect(ai.rawCalls.every((c) => c.withFavorites && c.favoritesApprovedFor == 'llama:qwen3' && c.helperId == 'llama:qwen3'), isTrue);
   });
+
+  testWidgets('Pass-1 RadioAiError (503) or invalid reply fallback never runs Pass-2 ranking on >30 hits', (tester) async {
+    final buf = StringBuffer()
+      ..writeln('<?xml version="1.0" encoding="UTF-8"?>')
+      ..writeln('<epg xmlns="http://www.worlddab.org/schemas/spi/31"><schedule originator="DLR">')
+      ..writeln('<scope startTime="2026-12-02T00:00:00+01:00" stopTime="2026-12-03T00:00:00+01:00">'
+          '<serviceScope id="dab:de0.10bc.d210.0"/></scope>');
+    for (var i = 0; i < 60; i++) {
+      final m = 14 * 60 + 30 + i * 10;
+      final hh = (m ~/ 60).toString().padLeft(2, '0');
+      final mm = (m % 60).toString().padLeft(2, '0');
+      buf.writeln('<programme id="crid://dradio.de/dlf/s$i" shortId="$i">'
+          '<mediumName xml:lang="de"><![CDATA[Sendung $i]]></mediumName>'
+          '<location><time time="2026-12-02T$hh:$mm:00+01:00" duration="PT10M"/></location></programme>');
+    }
+    buf.writeln('</schedule></epg>');
+    http.routes['${dlfBase}20261202_PI.xml'] = ProgrammeHttpResponse(200, buf.toString());
+
+    ai.helpers = const [
+      RadioAiHelper(id: 'llama:qwen3', name: 'llama-server · qwen3', installed: true, ready: true),
+    ];
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async =>
+        throw RadioAiError('llama-server returned HTTP 503.');
+    final model = await pumpAskAi(tester);
+    await ask(tester, 'Was läuft heute im Deutschlandfunk?');
+
+    // One Pass-1 try, fell back to rule parser; >30 hits must NOT trigger a Pass-2 resend
+    expect(ai.rawCalls, hasLength(1));
+    expect(model.programmeAnswer, isA<ProgrammeSearchAnswer>());
+    final ans503 = model.programmeAnswer! as ProgrammeSearchAnswer;
+    expect(ans503.ruleParser, isTrue);
+    expect(ans503.result.totalMatches, greaterThan(30));
+    expect(ans503.ranked, isEmpty);
+
+    // Invalid replies twice -> rule parser fallback: also no Pass-2 ranking call
+    ai.rawCalls.clear();
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async => 'not json at all';
+    await ask(tester, 'Was läuft heute im Deutschlandfunk?');
+    expect(ai.rawCalls, hasLength(2));
+    expect(model.programmeAnswer, isA<ProgrammeSearchAnswer>());
+    final ansBad = model.programmeAnswer! as ProgrammeSearchAnswer;
+    expect(ansBad.ruleParser, isTrue);
+    expect(ansBad.result.totalMatches, greaterThan(30));
+    expect(ansBad.ranked, isEmpty);
+  });
+
+  testWidgets('station pick chip makes no Pass-2 AI call on >30 hits, and AI setting changes clear pending programme answers', (tester) async {
+    const rbbRadio3Pi =
+        'https://derbb.radiodns.ard.de/radiodns/spi/3.1/id/derbb.radiodns.ard.de/ebu450derbb/20261202_PI.xml';
+    final buf = StringBuffer()
+      ..writeln('<?xml version="1.0" encoding="UTF-8"?>')
+      ..writeln('<epg xmlns="http://www.worlddab.org/schemas/spi/31"><schedule originator="rbb">')
+      ..writeln('<scope startTime="2026-12-02T00:00:00+01:00" stopTime="2026-12-03T00:00:00+01:00">'
+          '<serviceScope id="id:derbb.radiodns.ard.de/ebu450derbb"/></scope>');
+    for (var i = 0; i < 60; i++) {
+      final m = 14 * 60 + 30 + i * 10;
+      final hh = (m ~/ 60).toString().padLeft(2, '0');
+      final mm = (m % 60).toString().padLeft(2, '0');
+      buf.writeln('<programme id="crid://rbb/r3/s$i" shortId="$i">'
+          '<mediumName xml:lang="de"><![CDATA[Konzert $i]]></mediumName>'
+          '<location><time time="2026-12-02T$hh:$mm:00+01:00" duration="PT10M"/></location></programme>');
+    }
+    buf.writeln('</schedule></epg>');
+    http.routes[rbbRadio3Pi] = ProgrammeHttpResponse(200, buf.toString());
+
+    ai.helpers = const [
+      RadioAiHelper(id: 'claude', name: 'Claude Code', installed: true, ready: true),
+      RadioAiHelper(id: 'ollama:llama3.2', name: 'Ollama · llama3.2', installed: true, ready: true),
+    ];
+    services.settings.setMany({
+      'ai_helper': 'claude',
+      'ai_share_favorites': true,
+      'ai_share_favorites_helper': 'claude|approved',
+    });
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async => intentJson({
+      'intent': 'search_programmes',
+      'stations': ['Radio 3'],
+      'day_from': '2026-12-02',
+      'day_to': '2026-12-02',
+    });
+    final model = await pumpAskAi(tester);
+
+    // 1. Ambiguous station -> pick chip with >30 hits must NOT run Pass-2 AI ranking
+    await ask(tester, "What's on Radio 3 today?");
+    expect(model.programmeAnswer, isA<ProgrammeChooseStationAnswer>());
+    final pickAnswer = model.programmeAnswer! as ProgrammeChooseStationAnswer;
+    final rbbIndex = pickAnswer.candidates.indexWhere((c) => c.key == 'rbb_radio3');
+    expect(rbbIndex, isNonNegative);
+    await tester.tap(find.byKey(ValueKey('programme-pick-station-$rbbIndex')));
+    await settle(tester);
+    expect(ai.rawCalls, hasLength(1));
+    expect(model.programmeAnswer, isA<ProgrammeSearchAnswer>());
+    final pickedResult = model.programmeAnswer! as ProgrammeSearchAnswer;
+    expect(pickedResult.result.totalMatches, greaterThan(30));
+    expect(pickedResult.ranked, isEmpty);
+
+    // 2. Revoking "Include saved favorites" clears pending _programmeAsk / _programmeAnswer
+    ai.rawCalls.clear();
+    await ask(tester, "What's on Radio 3 today?");
+    expect(model.programmeAnswer, isA<ProgrammeChooseStationAnswer>());
+    expect(model.programmeAsk, isNotNull);
+    final favChk = find.byKey(const ValueKey('ask-ai-share-favorites'));
+    await tester.ensureVisible(favChk);
+    await tester.tap(favChk);
+    await pumpUi(tester);
+    expect(model.programmeAnswer, isNull);
+    expect(model.programmeAsk, isNull);
+    expect(find.byKey(const ValueKey('programme-pick-station-0')), findsNothing);
+
+    // 3. Switching AI helper clears pending _programmeAsk / _programmeAnswer
+    await ask(tester, "What's on Radio 3 today?");
+    expect(model.programmeAnswer, isA<ProgrammeChooseStationAnswer>());
+    expect(model.programmeAsk, isNotNull);
+    await tester.ensureVisible(find.byKey(const ValueKey('ask-ai-helper-selector')));
+    await tester.tap(find.byKey(const ValueKey('ask-ai-helper-selector')));
+    await pumpUi(tester);
+    await tester.tap(find.text('Ollama · llama3.2').last);
+    await pumpUi(tester);
+    expect(services.settings.read()['ai_helper'], 'ollama:llama3.2');
+    expect(model.programmeAnswer, isNull);
+    expect(model.programmeAsk, isNull);
+
+    // 4. Enabling "Only send what I typed" clears pending _programmeAsk / _programmeAnswer
+    await ask(tester, "What's on Radio 3 today?");
+    expect(model.programmeAnswer, isA<ProgrammeChooseStationAnswer>());
+    expect(model.programmeAsk, isNotNull);
+    final typedChk = find.byKey(const ValueKey('ask-ai-typed-only'));
+    await tester.ensureVisible(typedChk);
+    await tester.tap(typedChk);
+    await pumpUi(tester);
+    expect(services.settings.read()['ai_typed_only'], isTrue);
+    expect(model.programmeAnswer, isNull);
+    expect(model.programmeAsk, isNull);
+  });
 }

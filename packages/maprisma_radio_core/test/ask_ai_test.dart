@@ -641,6 +641,14 @@ Check out Deutschlandfunk and BBC World Service!
       expect(radioHelperServerName('lmstudio:m'), 'LM Studio');
       expect(radioHelperServerName('ollama:llama3.2'), 'Ollama');
       expect(radioHelperServerName('claude'), isNull);
+      for (final bare in const ['llama:', 'lmstudio:', 'ollama:']) {
+        expect(radioHelperServerName(bare), isNull, reason: bare);
+        expect(radioHelperTakesSchema(bare), isFalse, reason: bare);
+        expect(radioHelperTier(bare), 2, reason: bare);
+        final h = RadioAiHelper(id: bare, name: bare, ready: true);
+        expect(h.modelServer, isFalse, reason: bare);
+        expect(h.destinationAddress, isEmpty, reason: bare);
+      }
       // the model servers still take a JSON schema (structured output), Ollama included
       expect(radioHelperTakesSchema('ollama:llama3.2'), isTrue);
       expect(radioHelperTakesSchema('llama:qwen'), isTrue);

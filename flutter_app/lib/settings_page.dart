@@ -75,25 +75,31 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
         _pendingFavConfirmKey != null &&
         _pendingFavConfirmKey == activeConsentKey;
     final readyHelpers = model.readyAiHelpers;
+    final helpersReady = model.aiHelpersLoaded && !model.aiHelpersLoading;
+    final sharedHelper = normalizeAiHelperSetting(model.sharedAiHelper);
     final autoResolved = resolveRadioAiHelper(
-      sharedHelper: model.sharedAiHelper,
+      sharedHelper: sharedHelper,
       helpers: readyHelpers,
     );
+    final autoLabel = autoResolved != null
+        ? trf('Automatic ({0})', [
+            autoResolved.name,
+          ])
+        : (helpersReady && sharedHelper.isNotEmpty
+              ? trf('{0} (not available)', [sharedHelper])
+              : tr('Automatic'));
     final aiHelperChoices = <(String, String)>[
-      (
-        '',
-        autoResolved != null
-            ? trf('Automatic ({0})', [
-                autoResolved.name,
-              ])
-            : tr('Automatic'),
-      ),
-      for (final h in readyHelpers)
-        (h.id, h.name),
+      ('', autoLabel),
+      for (final h in readyHelpers) (h.id, h.name),
     ];
     if (aiHelperValue.isNotEmpty &&
         !aiHelperChoices.any((c) => c.$1 == aiHelperValue)) {
-      aiHelperChoices.add((aiHelperValue, aiHelperValue));
+      aiHelperChoices.add((
+        aiHelperValue,
+        helpersReady
+            ? trf('{0} (not available)', [aiHelperValue])
+            : aiHelperValue,
+      ));
     }
     final readyNames = [for (final h in readyHelpers) h.name];
     final aiStatusDescription = model.aiHelpersLoading
