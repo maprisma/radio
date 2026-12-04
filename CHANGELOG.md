@@ -3,6 +3,7 @@
 ## 0.9.9 — 2026-12-04
 
 - **Programme & schedule: Undo is compare-and-undo** (port of Earth Radio Map 0.7.12, HANCORE #16741): Undo after Confirm no longer works by id. It compares under the schedule lock with the exact start that Confirm saved and writes nothing when anything changed meanwhile: a created start is deleted only while it is unchanged (`ScheduleStore.removeAllIfUnchanged`), a changed start is put back only while it is still the committed one (`ScheduleStore.revertIfUnchanged`), and deleted starts come back all or nothing, only while none of their ids is stored again — an existing start is never overwritten (`ScheduleStore.restoreAllIfAbsent`). A stale Undo turns the card into "Cannot undo: this scheduled start was changed in the meantime." (`ProgrammeUndoStaleAnswer`, new text in all 8 languages); Undo of a programme scheduled from the card's clock toggle does the same and says so in a toast.
+- **maprisma-kit v0.3.4** (was v0.3.0): every catalog AI helper gets the question only on stdin, never in its arguments (the `promptInArgv` path is gone); Antigravity CLI (`agy`) gets it as one stream-json message (`catalogAskStdin(…, helper:)`) and its answer is the final `result` event (`catalogAskAnswer`; agy's own error or a missing result is a helper error). Test: `kit_0_3_4_stdin_test`.
 
 ## 0.9.8 — 2026-12-04
 

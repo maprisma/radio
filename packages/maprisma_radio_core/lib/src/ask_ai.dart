@@ -1645,11 +1645,9 @@ class SystemRadioAskRunner implements RadioAskRunner {
     final binary = await findHelperCommand(spec.argv.first, home, environment);
     if (binary == null) throw RadioAiError('AI helper is not installed.');
 
+    // A catalog helper reads the question from stdin only, never from argv
+    // (which other local users can read in /proc).
     final catalog = spec.catalog;
-    final promptInArgv = catalog != null && !catalog.stdin;
-    if (promptInArgv && utf8.encode(prompt).length > argvPromptMax) {
-      throw RadioAiError('The question is too long for this helper.');
-    }
 
     final workDir = createPrivateTempDirectory(prefix: 'maprisma-radio-ask-');
     final work = workDir.path;
@@ -1660,7 +1658,11 @@ class SystemRadioAskRunner implements RadioAskRunner {
     try {
       List<String> argv;
       if (catalog != null) {
-        argv = catalogAskArgv(catalog, binary, prompt);
+        try {
+          argv = catalogAskArgv(catalog, binary);
+        } on ArgumentError {
+          throw RadioAiError('This AI helper cannot read the question from stdin.');
+        }
       } else {
         argv = [
           binary,
@@ -1743,9 +1745,11 @@ class SystemRadioAskRunner implements RadioAskRunner {
 
       proc.stdin.done.ignore();
       try {
-        if (!promptInArgv) {
-          proc.stdin.add(utf8.encode(prompt));
-        }
+        proc.stdin.add(
+          catalog != null
+              ? catalogAskStdin(prompt, helper: catalog)
+              : utf8.encode(prompt),
+        );
       } on Object {
         // Exit code reports failure.
       }
@@ -1789,7 +1793,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       }
 
       final usesAnswerFile = catalog == null && spec.argv.contains('{answer}');
-      final String text;
+      String text;
       if (usesAnswerFile &&
           FileSystemEntity.typeSync(answerFile, followLinks: false) !=
               FileSystemEntityType.notFound) {
@@ -1813,6 +1817,17 @@ class SystemRadioAskRunner implements RadioAskRunner {
         if (tail.isEmpty) tail = text.trim();
         if (tail.length > 400) tail = tail.substring(tail.length - 400);
         throw RadioAiError(tail.isEmpty ? 'Exit $code' : 'Exit $code: $tail');
+      }
+      if (catalog != null) {
+        // agy answers in stream-json: only its final result event's response
+        // is the answer; its own error or no result is a helper failure.
+        try {
+          text = catalogAskAnswer(catalog, text);
+        } on StateError catch (e) {
+          throw RadioAiError(e.message);
+        } on FormatException {
+          throw RadioAiError('The AI helper gave no answer.');
+        }
       }
       return text;
     } on ProcessException catch (e) {
