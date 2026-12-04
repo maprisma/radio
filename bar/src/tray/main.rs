@@ -413,7 +413,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .await
                 && proxy
-                    .call::<_, _, ()>("RegisterStatusNotifierItem", &(watcher_connection.unique_name().unwrap().as_str(),))
+                    .call::<_, _, ()>("RegisterStatusNotifierItem", &(TRAY_NAME,))
                     .await
                     .is_ok()
             {
