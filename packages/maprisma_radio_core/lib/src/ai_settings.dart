@@ -1,11 +1,12 @@
 /// Shared Ask AI settings rules across the Maprisma app family.
 ///
 /// - `ai_enabled`: `null` (or absent) = automatic (Ask AI is enabled whenever at
-///   least one CLI AI agent or local LLM server is ready); `true` = always on;
-///   `false` = always off (Ask AI UI hidden, nothing is ever sent).
+///   least one CLI AI agent or model server (llama-server, LM Studio, Ollama) is
+///   ready); `true` = always on; `false` = always off (Ask AI UI hidden, nothing is ever sent).
 /// - `ai_helper`: `''` (or absent / `'auto'`) = follow Maprisma shared AI
-///   settings (`~/.config/maprisma-ai/settings.json`) or fall back to the first
-///   ready helper; otherwise an explicit helper id (e.g. `'claude'`,
+///   settings (`~/.config/maprisma-ai/settings.json`; a helper chosen there that is not
+///   ready is an error, never replaced) or, when that is automatic too, the first ready
+///   helper in Automatic's order; otherwise an explicit helper id (e.g. `'claude'`,
 ///   `'ollama:llama3.2'`).
 /// - `ai_token_hint`: `true` by default; controls the closable cost/token hint
 ///   banner on the Ask AI screen.
@@ -44,30 +45,54 @@ bool validAiSetting(String key, Object? value) => switch (key) {
   _ => false,
 };
 
-/// Whether [helperId] is a local model server (llama-server, Ollama, LM Studio) that
-/// Maprisma Radio itself talks to over loopback HTTP: decided by the id alone.
+/// Whether [helperId] is a local model server that Maprisma Radio itself talks to over
+/// loopback HTTP and that runs every model on this PC: llama-server (`llama:`) and
+/// LM Studio (`lmstudio:`), decided by the id alone.
 ///
-/// AI agents (Claude Code, Codex, Hermes, pi and every other CLI) are never local,
-/// whatever model they are set up with: their final endpoint is theirs to choose, so
-/// saved favorites and private station names never go to them.
+/// Ollama (`ollama:`) is never local (0.9.8): its daemon can forward a question to a cloud
+/// model, and its `/api/chat` takes a bare model name with no local-only switch, so no
+/// check before the send can hold for the send itself. AI agents (Claude Code, Codex,
+/// Hermes, pi and every other CLI) are never local either, whatever model they are set up
+/// with: their final endpoint is theirs to choose. Saved favorites and private station
+/// names never go to Ollama or an agent.
 bool radioHelperIsLocal(String helperId) {
-  for (final prefix in const ['ollama:', 'llama:', 'lmstudio:']) {
+  for (final prefix in const ['llama:', 'lmstudio:']) {
     if (helperId.startsWith(prefix) && helperId.length > prefix.length) return true;
   }
   return false;
 }
 
+/// Whether [helperId] is an Ollama model (`ollama:<model>`): its own tier, never local.
+bool radioHelperIsOllama(String helperId) =>
+    helperId.startsWith('ollama:') && helperId.length > 'ollama:'.length;
+
+/// 0 a local model server (llama-server / LM Studio), 1 Ollama, 2 an AI agent: by id alone.
+int radioHelperTier(String helperId) =>
+    radioHelperIsLocal(helperId) ? 0 : (radioHelperIsOllama(helperId) ? 1 : 2);
+
+/// [helpers] in Automatic's order, local first: llama-server / LM Studio, then Ollama, AI
+/// agents last (stable within a tier; the same order as maprisma-kit's `resolveSharedHelper`). Every list and every pick goes through it, so the helper lists,
+/// the shown helper, Automatic and the helper that is asked always agree.
+List<RadioAiHelper> radioAutomaticOrder(Iterable<RadioAiHelper> helpers) {
+  final tiers = [<RadioAiHelper>[], <RadioAiHelper>[], <RadioAiHelper>[]];
+  for (final h in helpers) {
+    tiers[radioHelperTier(h.id)].add(h);
+  }
+  return [...tiers[0], ...tiers[1], ...tiers[2]];
+}
+
 /// Consent key for saved favorites sharing with [helper]: only local model servers
-/// have one (`'<id>|local'`); agents get `''` (there is nothing to consent to).
-/// Switching helpers needs fresh confirmation; consents saved for agents by older
-/// versions (`'pi|local'`, `'claude|cloud'` …) never match again and are cleared.
+/// (llama-server, LM Studio) have one (`'<id>|local'`); Ollama and agents get `''`
+/// (there is nothing to consent to). Switching helpers needs fresh confirmation;
+/// consents saved for agents or Ollama by older versions (`'pi|local'`,
+/// `'claude|cloud'`, `'ollama:…|local'` …) never match again and are cleared.
 String aiHelperConsentKey(RadioAiHelper? helper) {
   final id = helper?.id.trim() ?? '';
   return id.isNotEmpty && radioHelperIsLocal(id) ? '$id|local' : '';
 }
 
 /// Whether saved favorites sharing was confirmed for [activeHelper], a local model
-/// server (always false for agents).
+/// server (always false for Ollama and agents).
 bool aiShareFavoritesMatchesHelper(
   Map<String, dynamic> settings,
   RadioAiHelper? activeHelper,
@@ -92,7 +117,7 @@ bool effectiveAiShareFavorites(
 bool aiEffective(Object? setting, Iterable<Object?> readyHelpers) =>
     setting is bool ? setting : readyHelpers.isNotEmpty;
 
-/// Descriptor of a discovered CLI AI agent or local loopback LLM model.
+/// Descriptor of a discovered CLI AI agent or loopback model-server model.
 class RadioAiHelper {
   const RadioAiHelper({
     required this.id,
@@ -109,7 +134,7 @@ class RadioAiHelper {
   final bool ready;
   final String note;
 
-  /// A local model server (by id only, [radioHelperIsLocal]); agents never are.
+  /// A local model server (by id only, [radioHelperIsLocal]); Ollama and agents never are.
   bool get local => radioHelperIsLocal(id);
   final bool verified;
 
@@ -128,16 +153,16 @@ class RadioAiHelper {
   int get hashCode => Object.hash(id, name, installed, ready, note, verified);
 }
 
-/// Returns only helpers that are ready to answer right now.
+/// Returns only helpers that are ready to answer right now, in Automatic's order
+/// ([radioAutomaticOrder]).
 List<RadioAiHelper> readyRadioHelpers(Iterable<RadioAiHelper> helpers) => [
-  for (final h in helpers)
+  for (final h in radioAutomaticOrder(helpers))
     if (h.ready) h,
 ];
 
-/// Returns the ids of all ready helpers in discovery order.
+/// Returns the ids of all ready helpers in Automatic's order ([radioAutomaticOrder]).
 List<String> readyHelperIds(Iterable<RadioAiHelper> helpers) => [
-  for (final h in helpers)
-    if (h.ready) h.id,
+  for (final h in readyRadioHelpers(helpers)) h.id,
 ];
 
 /// Reads the shared Maprisma default AI helper from
@@ -174,12 +199,21 @@ String normalizeAiHelperSetting(Object? raw) {
   return trimmed;
 }
 
-/// Resolves the active ready [RadioAiHelper] using:
-/// 1. Explicit app-level [appHelper]: if set (non-empty and not `'auto'`/`'shared'`),
-///    returns that exact ready helper or `null` if unavailable (never silently falls
-///    back to a cloud agent when the user explicitly selected a local LLM).
-/// 2. Shared Maprisma default [sharedHelper] (from `~/.config/maprisma-ai/settings.json`).
-/// 3. First ready helper in discovery order.
+/// The helper the user chose (the app's [appHelper], else Maprisma Settings'
+/// [sharedHelper]), or `''` for automatic.
+String chosenRadioAiHelperId({Object? appHelper, Object? sharedHelper}) {
+  final app = normalizeAiHelperSetting(appHelper);
+  if (app.isNotEmpty) return app;
+  return normalizeAiHelperSetting(sharedHelper);
+}
+
+/// Resolves the active ready [RadioAiHelper]:
+/// 1. A chosen helper ([chosenRadioAiHelperId]: the app's [appHelper], else Maprisma
+///    Settings' [sharedHelper] from `~/.config/maprisma-ai/settings.json`) is used only
+///    when it is ready; otherwise the result is `null` (Ask AI stops with "… is not
+///    available"), never another helper in its place.
+/// 2. Automatic: the first ready helper in Automatic's order ([radioAutomaticOrder]:
+///    llama-server / LM Studio, else Ollama, else an AI agent).
 /// Returns `null` when no helper is ready.
 RadioAiHelper? resolveRadioAiHelper({
   Object? appHelper,
@@ -187,22 +221,12 @@ RadioAiHelper? resolveRadioAiHelper({
   required List<RadioAiHelper> helpers,
 }) {
   final ready = readyRadioHelpers(helpers);
-  if (ready.isEmpty) return null;
-
-  final app = normalizeAiHelperSetting(appHelper);
-  if (app.isNotEmpty) {
+  final chosen = chosenRadioAiHelperId(appHelper: appHelper, sharedHelper: sharedHelper);
+  if (chosen.isNotEmpty) {
     for (final h in ready) {
-      if (h.id == app) return h;
+      if (h.id == chosen) return h;
     }
     return null;
   }
-
-  final shared = normalizeAiHelperSetting(sharedHelper);
-  if (shared.isNotEmpty) {
-    for (final h in ready) {
-      if (h.id == shared) return h;
-    }
-  }
-
-  return ready.first;
+  return ready.firstOrNull;
 }

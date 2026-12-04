@@ -130,6 +130,29 @@ void main() {
     await settle(tester);
   }
 
+  testWidgets('a helper chosen in Maprisma Settings that is not ready is an error, never replaced', (tester) async {
+    ai.helpers = const [
+      RadioAiHelper(id: 'claude', name: 'Claude Code', installed: true, ready: true),
+      RadioAiHelper(id: 'ollama:llama3.2', name: 'Ollama · llama3.2', installed: true, ready: true),
+    ];
+    ai.sharedHelper = 'llama:gone';
+    final model = await pumpAskAi(tester);
+    final cfg = services.settings.read();
+    expect(model.activeAiHelper(cfg), isNull);
+    expect(model.missingAiHelper(cfg), 'llama:gone');
+    await tester.runAsync(() => model.askAi(RadioAiCategory.topics, 'Jazz', settings: cfg));
+    await pumpUi(tester);
+    expect(model.aiError, 'llama:gone is not available. Start it or choose another AI helper in Settings › AI, then refresh.');
+    expect(ai.calls, isEmpty);
+    expect(ai.rawCalls, isEmpty);
+    // automatic (nothing chosen), local first: no llama-server / LM Studio here, so Ollama before
+    // the agent
+    ai.sharedHelper = '';
+    await tester.runAsync(model.refreshAiHelpers);
+    expect(model.activeAiHelper(services.settings.read())?.id, 'ollama:llama3.2');
+    expect(model.missingAiHelper(services.settings.read()), isNull);
+  });
+
   testWidgets('search via the AI intent: day groups, source line, Schedule with Undo', (tester) async {
     ai.onAskRaw = ({required helperId, required prompt, schema}) async => intentJson({
       'intent': 'search_programmes',
@@ -438,11 +461,12 @@ void main() {
     expect(find.text('13:00'), findsWidgets);
   });
 
-  testWidgets('favorites only go to a local model server: agents greyed out, consent per local server, typed-only', (tester) async {
+  testWidgets('favorites only go to a local model server: agents and Ollama greyed out, consent per local server, typed-only', (tester) async {
     final prompts = <String>[];
     ai.helpers = const [
       RadioAiHelper(id: 'claude', name: 'Claude Code', installed: true, ready: true),
       RadioAiHelper(id: 'ollama:llama3.2', name: 'Ollama · llama3.2', installed: true, ready: true),
+      RadioAiHelper(id: 'llama:qwen3', name: 'Local LLM · qwen3', installed: true, ready: true),
     ];
     ai.onAskRaw = ({required helperId, required prompt, schema}) async {
       prompts.add(prompt);
@@ -454,7 +478,8 @@ void main() {
       });
     };
     // a consent an older version saved for an agent never counts again
-    services.settings.setMany({'ai_share_favorites': true, 'ai_share_favorites_helper': 'claude|cloud'});
+    // Claude Code chosen (Automatic would take the local llama-server first)
+    services.settings.setMany({'ai_helper': 'claude', 'ai_share_favorites': true, 'ai_share_favorites_helper': 'claude|cloud'});
     final model = await pumpAskAi(tester);
     model.toggleFavorite(dlf);
     model.renameFavorite(dlf.uuid, 'Mom Kitchen Radio');
@@ -475,7 +500,7 @@ void main() {
     expect(tester.widget<Checkbox>(favChk).onChanged, isNull);
     expect(
       find.byTooltip(
-        'Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.',
+        'Saved favorites are only sent to llama-server or LM Studio on this PC, never to Ollama (it can forward a question to a cloud model) or AI agents.',
       ),
       findsOneWidget,
     );
@@ -484,17 +509,40 @@ void main() {
     expect(find.byKey(const ValueKey('ask-ai-fav-confirm')), findsNothing);
     expect(services.settings.read()['ai_share_favorites'], isNot(true));
 
+    // 2b. Ollama (0.9.8): not "Local", greyed out like an agent; an Ollama consent of <= 0.9.7
+    //     never counts, and its questions carry no favorites
+    await tester.tap(find.byKey(const ValueKey('ask-ai-helper-selector')));
+    await pumpUi(tester);
+    expect(find.text('Ollama · llama3.2 · Local'), findsNothing);
+    await tester.tap(find.text('Ollama · llama3.2').last);
+    await pumpUi(tester);
+    expect(services.settings.read()['ai_helper'], 'ollama:llama3.2');
+    services.settings.setMany({'ai_share_favorites': true, 'ai_share_favorites_helper': 'ollama:llama3.2|local'});
+    expect(effectiveAiShareFavorites(services.settings.read(), model.activeAiHelper(services.settings.read())), isFalse);
+    await tester.ensureVisible(favChk);
+    expect(tester.widget<Checkbox>(favChk).onChanged, isNull);
+    expect(tester.widget<Checkbox>(favChk).value, isFalse);
+    prompts.clear();
+    ai.rawCalls.clear();
+    await ask(tester, 'What is on Mom Kitchen Radio today?');
+    expect(ai.rawCalls, isNotEmpty);
+    expect(ai.rawCalls.every((c) => !c.requireLocal && c.helperId == 'ollama:llama3.2'), isTrue);
+    expect(prompts, everyElement(isNot(contains('1. Mom Kitchen Radio'))));
+    expect(model.programmeAnswer, isA<ProgrammeNoStationAnswer>());
+    services.settings.setMany({'ai_share_favorites': false, 'ai_share_favorites_helper': ''});
+    await pumpUi(tester);
+
     // 3. A local model server: confirmation naming it, consent bound to it, requireLocal on every call
     await tester.tap(find.byKey(const ValueKey('ask-ai-helper-selector')));
     await pumpUi(tester);
-    await tester.tap(find.text('Ollama · llama3.2 · Local').last);
+    await tester.tap(find.text('Local LLM · qwen3 · Local').last);
     await pumpUi(tester);
-    expect(services.settings.read()['ai_helper'], 'ollama:llama3.2');
+    expect(services.settings.read()['ai_helper'], 'llama:qwen3');
     await tester.ensureVisible(favChk);
     await tester.tap(favChk);
     await pumpUi(tester);
     expect(find.byKey(const ValueKey('ask-ai-fav-confirm')), findsOneWidget);
-    expect(find.text('Send saved favorites to Ollama · llama3.2?'), findsOneWidget);
+    expect(find.text('Send saved favorites to Local LLM · qwen3?'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('ask-ai-fav-cancel')));
     await pumpUi(tester);
     expect(services.settings.read()['ai_share_favorites'], isNot(true));
@@ -503,13 +551,13 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('ask-ai-fav-accept')));
     await pumpUi(tester);
     expect(services.settings.read()['ai_share_favorites'], isTrue);
-    expect(services.settings.read()['ai_share_favorites_helper'], 'ollama:llama3.2|local');
+    expect(services.settings.read()['ai_share_favorites_helper'], 'llama:qwen3|local');
     prompts.clear();
     ai.rawCalls.clear();
     await ask(tester, 'What is on today?');
     expect(prompts.first, contains('Mom Kitchen Radio'));
     expect(ai.rawCalls, isNotEmpty);
-    expect(ai.rawCalls.every((c) => c.requireLocal && c.helperId == 'ollama:llama3.2'), isTrue);
+    expect(ai.rawCalls.every((c) => c.requireLocal && c.helperId == 'llama:qwen3'), isTrue);
 
     // 4. "Only send what I typed" omits KNOWN STATIONS completely
     final typedChk = find.byKey(const ValueKey('ask-ai-typed-only'));
@@ -567,9 +615,12 @@ void main() {
     http.routes['${dlfBase}20261202_PI.xml'] = ProgrammeHttpResponse(200, buf.toString());
 
     var named = 'Mom Kitchen Radio';
+    // Claude Code chosen (Automatic would take the local llama-server first)
+    services.settings.setMany({'ai_helper': 'claude'});
     ai.helpers = const [
       RadioAiHelper(id: 'claude', name: 'Claude Code', installed: true, ready: true),
       RadioAiHelper(id: 'ollama:llama3.2', name: 'Ollama · llama3.2', installed: true, ready: true),
+      RadioAiHelper(id: 'llama:qwen3', name: 'Local LLM · qwen3', installed: true, ready: true),
     ];
     ai.onAskRaw = ({required helperId, required prompt, schema}) async => prompt.contains('<epg_data>')
         ? jsonEncode({'ids': ['p1'], 'reasons': <String, String>{}})
@@ -607,12 +658,25 @@ void main() {
     expect(agentAsk.index.lookup('kitchen'), isEmpty);
     expect(agentAsk.known.any((k) => k.station != null || k.key.startsWith('fav:')), isFalse);
 
+    // Ollama (0.9.8: never local), even asked with favorites: the registry alone
+    final ollamaAsk = ProgrammeAsk(
+      model,
+      helper: ai.helpers[1],
+      prompt: 'x',
+      language: 'en',
+      current: () => true,
+      includeFavorites: true,
+    );
+    expect(ollamaAsk.withFavorites, isFalse);
+    expect(ollamaAsk.index.lookup('Mom Kitchen Radio'), isEmpty);
+    expect(ollamaAsk.known.any((k) => k.station != null || k.key.startsWith('fav:')), isFalse);
+
     // the local server with confirmed favorites: the nickname resolves, Pass 2 runs (local only)
     named = 'Mom Kitchen Radio';
     services.settings.setMany({
-      'ai_helper': 'ollama:llama3.2',
+      'ai_helper': 'llama:qwen3',
       'ai_share_favorites': true,
-      'ai_share_favorites_helper': 'ollama:llama3.2|local',
+      'ai_share_favorites_helper': 'llama:qwen3|local',
     });
     final localAsk = ProgrammeAsk(
       model,
@@ -627,6 +691,6 @@ void main() {
     final result = await tester.runAsync(localAsk.run);
     expect(result, isA<ProgrammeSearchAnswer>());
     expect(ai.rawCalls, hasLength(2));
-    expect(ai.rawCalls.every((c) => c.requireLocal && c.helperId == 'ollama:llama3.2'), isTrue);
+    expect(ai.rawCalls.every((c) => c.requireLocal && c.helperId == 'llama:qwen3'), isTrue);
   });
 }

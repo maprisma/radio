@@ -269,6 +269,17 @@ class RadioModel extends ChangeNotifier {
         helpers: _aiHelpers,
       );
 
+  /// The helper chosen in Settings › AI (or Maprisma Settings) when it is not ready, else
+  /// null: Ask AI then stops with "… is not available" (never another helper instead).
+  String? missingAiHelper(Map<String, dynamic> settings) {
+    final chosen = chosenRadioAiHelperId(
+      appHelper: settings['ai_helper'],
+      sharedHelper: _sharedAiHelper,
+    );
+    if (chosen.isEmpty || activeAiHelper(settings) != null) return null;
+    return chosen;
+  }
+
   bool effectiveShareFavorites(Map<String, dynamic> settings) =>
       effectiveAiShareFavorites(settings, activeAiHelper(settings));
 
@@ -337,6 +348,16 @@ class RadioModel extends ChangeNotifier {
     }
 
     final helper = activeAiHelper(cfg);
+    final missing = missingAiHelper(cfg);
+    if (helper == null && missing != null) {
+      // a chosen helper that is not ready is an error, never replaced by another one
+      _aiError = trf(
+        '{0} is not available. Start it or choose another AI helper in Settings › AI, then refresh.',
+        [missing],
+      );
+      notifyListeners();
+      return;
+    }
     if (helper == null) {
       _aiError = tr(
         'No AI helper is ready. Sign in to an AI agent or start a local LLM, then refresh in Settings › AI.',

@@ -1,8 +1,9 @@
 /// Pure-Dart Ask AI engine for Maprisma Radio.
 ///
 /// Discovers signed-in CLI AI helpers (via `maprisma_core_kit/ai.dart` with
-/// strictly tool-disabled argv, never a shell) and local loopback LLM servers
-/// (Ollama `:11434`, llama-server `:8080`, LM Studio `:1234`), builds
+/// strictly tool-disabled argv, never a shell) and loopback model servers
+/// (llama-server `:8080`, LM Studio `:1234`, local; Ollama `:11434`, never local: it
+/// can forward a question to a cloud model), builds
 /// context-aware radio prompts in the active UI language, and parses bounded
 /// plain-text answers with validated, URL-free Topic Search and Station Filter
 /// actions.
@@ -801,10 +802,14 @@ final RegExp _nonChatModelRe = RegExp(
 );
 final RegExp _ollamaCloudTagRe = RegExp(r'[:-]cloud$', caseSensitive: false);
 
-/// Error of a request with saved favorites or private station names to an AI agent:
-/// those only ever go to a local model server ([radioHelperIsLocal]).
+/// Error of a request with saved favorites or private station names to Ollama or an AI
+/// agent: those only ever go to a local model server ([radioHelperIsLocal]).
 const String radioAiLocalOnlyError =
-    'Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.';
+    'Saved favorites are only sent to llama-server or LM Studio on this PC, never to Ollama (it can forward a question to a cloud model) or AI agents.';
+
+/// The note of every usable Ollama model: never "local", never "stays on this PC".
+const String radioOllamaNote =
+    'Ollama can forward a question to a cloud model, so Maprisma Radio does not promise that it stays on this PC.';
 
 /// pi's default model name (`defaultModel` in `~/.pi/agent/settings.json`), for the
 /// helper's label only: pi is an agent and never counts as local, whatever it uses.
@@ -865,8 +870,8 @@ abstract class RadioAskRunner {
   /// caller, [schema] as structured output for local servers (llama.cpp / LM Studio
   /// `response_format: json_schema`, ollama `format`), temperature 0. Agent CLIs get the
   /// schema inside the prompt. Returns the bounded raw reply text. [requireLocal]: only a
-  /// local model server may answer ([radioHelperIsLocal]); an agent id is refused with
-  /// [radioAiLocalOnlyError] before anything runs (set whenever saved favorites are in it).
+  /// local model server may answer ([radioHelperIsLocal]); an Ollama or agent id is refused
+  /// with [radioAiLocalOnlyError] before anything runs (set whenever saved favorites are in it).
   Future<String> askRaw({
     required String helperId,
     required String helperName,
@@ -882,16 +887,18 @@ abstract class RadioAskRunner {
   bool get busy;
 }
 
-/// True for helpers that take a JSON schema as structured output (local loopback servers);
-/// agent CLIs need the schema in the prompt.
-bool radioHelperTakesSchema(String helperId) => radioHelperIsLocal(helperId);
+/// True for helpers that take a JSON schema as structured output (the loopback model
+/// servers llama-server, LM Studio and Ollama); agent CLIs need the schema in the prompt.
+/// Says nothing about locality ([radioHelperIsLocal]).
+bool radioHelperTakesSchema(String helperId) =>
+    radioHelperIsLocal(helperId) || radioHelperIsOllama(helperId);
 
 final class _AskToken {
   bool cancelled = false;
 }
 
 /// Production Ask AI runner using `maprisma_core_kit` CLI discovery and
-/// loopback HTTP local LLM servers (Ollama, llama-server, LM Studio).
+/// loopback HTTP model servers (llama-server, LM Studio, Ollama).
 class SystemRadioAskRunner implements RadioAskRunner {
   SystemRadioAskRunner({
     String? home,
@@ -1011,7 +1018,6 @@ class SystemRadioAskRunner implements RadioAskRunner {
 
     if (probeLocalServers) {
       final localLists = await Future.wait([
-        _probeOllama(),
         _probeOpenAiServer(
           port: llamaPort,
           prefix: 'llama',
@@ -1024,13 +1030,15 @@ class SystemRadioAskRunner implements RadioAskRunner {
           labelPrefix: 'LM Studio',
           note: 'Direct local LM Studio model (127.0.0.1:$lmStudioPort).',
         ),
+        _probeOllama(),
       ]);
       for (final list in localLists) {
         out.addAll(list);
       }
     }
 
-    return out;
+    // Automatic's order, local first: llama-server / LM Studio, Ollama, AI agents last
+    return radioAutomaticOrder(out);
   }
 
   Future<List<RadioAiHelper>> _probeOllama() async {
@@ -1042,7 +1050,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
           name: 'Ollama · $id',
           installed: true,
           ready: true,
-          note: 'Direct local Ollama model (127.0.0.1:$ollamaPort).',
+          note: radioOllamaNote,
           verified: true,
         ),
     ];
@@ -1050,7 +1058,9 @@ class SystemRadioAskRunner implements RadioAskRunner {
 
   /// The chat models Ollama has on this PC. Its cloud models (`remote_host` /
   /// `remote_model`, a `-cloud` / `:cloud` tag) are left out: Ollama forwards those to
-  /// ollama.com, off this PC, so they are neither listed nor used.
+  /// ollama.com, off this PC, so they are neither listed nor used. A best-effort filter
+  /// only: the model behind a name can change before the chat request, so Ollama is never
+  /// counted as local ([radioHelperIsLocal], [radioOllamaNote]).
   Future<List<String>> _ollamaLocalModels() async {
     final data = await _probeLoopbackJson(ollamaPort, '/api/tags');
     final models = data is Map ? data['models'] : null;
@@ -1162,6 +1172,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       }
     }
     // saved favorites and private station names only ever go to a local model server
+    // (llama-server, LM Studio), never to Ollama or an agent
     if ((includeFavorites || includePrivateNames) && !radioHelperIsLocal(helperId)) {
       throw RadioAiError(radioAiLocalOnlyError);
     }
@@ -1194,6 +1205,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       if (helperId.startsWith('ollama:')) {
         raw = await _askLoopbackLlm(
           kind: 'ollama',
+          serverName: 'Ollama',
           model: helperId.substring(7),
           port: ollamaPort,
           prompt: prompt,
@@ -1202,6 +1214,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       } else if (helperId.startsWith('llama:')) {
         raw = await _askLoopbackLlm(
           kind: 'openai',
+          serverName: 'llama-server',
           model: helperId.substring(6),
           port: llamaPort,
           prompt: prompt,
@@ -1210,6 +1223,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       } else if (helperId.startsWith('lmstudio:')) {
         raw = await _askLoopbackLlm(
           kind: 'openai',
+          serverName: 'LM Studio',
           model: helperId.substring(9),
           port: lmStudioPort,
           prompt: prompt,
@@ -1249,7 +1263,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
     Map<String, Object?>? schema,
     bool requireLocal = false,
   }) async {
-    // agents are never local, whatever model they use: refused before anything runs
+    // Ollama and agents are never local, whatever model they use: refused before anything runs
     if (requireLocal && !radioHelperIsLocal(helperId)) {
       throw RadioAiError(radioAiLocalOnlyError);
     }
@@ -1272,6 +1286,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       if (helperId.startsWith('ollama:')) {
         raw = await _askLoopbackLlm(
           kind: 'ollama',
+          serverName: 'Ollama',
           model: helperId.substring(7),
           port: ollamaPort,
           prompt: prompt,
@@ -1281,6 +1296,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       } else if (helperId.startsWith('llama:')) {
         raw = await _askLoopbackLlm(
           kind: 'openai',
+          serverName: 'llama-server',
           model: helperId.substring(6),
           port: llamaPort,
           prompt: prompt,
@@ -1290,6 +1306,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       } else if (helperId.startsWith('lmstudio:')) {
         raw = await _askLoopbackLlm(
           kind: 'openai',
+          serverName: 'LM Studio',
           model: helperId.substring(9),
           port: lmStudioPort,
           prompt: prompt,
@@ -1316,8 +1333,11 @@ class SystemRadioAskRunner implements RadioAskRunner {
     }
   }
 
+  /// Sends exactly one chat request to a trusted loopback model server: any failure
+  /// (also a 503 "still loading") is a [RadioAiError], never a second or weaker send.
   Future<String> _askLoopbackLlm({
     required String kind,
+    required String serverName,
     required String model,
     required int port,
     required String prompt,
@@ -1330,12 +1350,14 @@ class SystemRadioAskRunner implements RadioAskRunner {
     if (port <= 0 || port >= 65536) {
       throw RadioAiError('Invalid local LLM port.');
     }
-    final trusted = (trustPort ?? loopbackPortTrusted)(port);
-    if (trusted == null) throw RadioAiError('The local LLM server is not running.');
-    if (!trusted) throw RadioAiError('Port $port is not your local LLM server.');
     final isOllama = kind == 'ollama';
+    // a server that is down is an error: Maprisma Radio never starts one (no ollama.service)
+    final trusted = (trustPort ?? loopbackPortTrusted)(port);
+    if (trusted == null) throw RadioAiError('$serverName is not running.');
+    if (!trusted) throw RadioAiError('Port $port is not your local LLM server.');
     if (isOllama) {
-      // only a model Ollama has on this PC: it forwards its cloud models to ollama.com
+      // best effort, not a "stays local" promise (Ollama is never local): only a model
+      // Ollama lists on this PC; it forwards its cloud models to ollama.com
       final have = await _ollamaLocalModels();
       if (token.cancelled) throw RadioAiError('Request cancelled.');
       if (!have.contains(model) && !have.contains('$model:latest')) {

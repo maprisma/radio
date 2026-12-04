@@ -312,10 +312,12 @@ class _AskAiViewState extends State<AskAiView> {
                 ),
                 const SizedBox(height: 10),
 
-                // Token hint card (closable; only when non-local helper & setting on)
+                // Token hint card (closable; only when non-local helper & setting on): an
+                // agent's tokens, or for Ollama that it may forward to a cloud model
                 if (showTokenHint && activeHelper != null) ...[
                   _TokenHintCard(
                     helperName: activeHelper.name,
+                    ollama: radioHelperIsOllama(activeHelper.id),
                     onClose: model.dismissTokenHint,
                     onDontShowAgain: () {
                       model.dismissTokenHint();
@@ -620,7 +622,7 @@ class _AskAiViewState extends State<AskAiView> {
                                       'Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.',
                                     )
                                   : tr(
-                                      'Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.',
+                                      'Saved favorites are only sent to llama-server or LM Studio on this PC, never to Ollama (it can forward a question to a cloud model) or AI agents.',
                                     ),
                               child: InkWell(
                                 borderRadius: BorderRadius.circular(6),
@@ -1031,9 +1033,13 @@ class _TokenHintCard extends StatelessWidget {
     required this.helperName,
     required this.onClose,
     required this.onDontShowAgain,
+    this.ollama = false,
   });
 
   final String helperName;
+
+  /// Ollama: no tokens, but it may forward a question to a cloud model (never "local").
+  final bool ollama;
   final VoidCallback onClose;
   final VoidCallback onDontShowAgain;
 
@@ -1068,16 +1074,24 @@ class _TokenHintCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  trf('Uses the tokens of {0}', [helperName]),
+                  ollama
+                      ? trf('Every question goes to {0}', [helperName])
+                      : trf('Uses the tokens of {0}', [helperName]),
+                  key: const ValueKey('ask-ai-token-hint-title'),
                   style: theme.textTheme.bodySmall?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  tr(
-                    'Each question uses this agent\'s plan limits or API tokens. A local LLM (Ollama, llama-server, LM Studio) runs on this PC for free in Settings › AI.',
-                  ),
+                  ollama
+                      ? tr(
+                          'Ollama can forward a question to a cloud model, so Maprisma Radio does not promise that it stays on this PC. For questions that never leave this computer, choose llama-server or LM Studio in Settings › AI.',
+                        )
+                      : tr(
+                          'Each question uses this agent\'s plan limits or API tokens. A local LLM (llama-server, LM Studio) runs on this PC for free in Settings › AI.',
+                        ),
+                  key: const ValueKey('ask-ai-token-hint-body'),
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),

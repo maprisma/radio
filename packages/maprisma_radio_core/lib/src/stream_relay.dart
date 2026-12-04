@@ -50,7 +50,7 @@ const int maxRelayResources = 8192;
 const int maxForwardedHeaderValue = 256;
 
 /// User agent the relay sends upstream.
-const String relayUserAgent = 'MaprismaRadio/0.9.7';
+const String relayUserAgent = 'MaprismaRadio/0.9.8';
 
 /// Thrown when a stream is refused for good; [message] is one of the `relayMsg…` keys.
 class RelayRefusal implements Exception {

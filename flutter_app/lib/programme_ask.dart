@@ -228,7 +228,7 @@ class ProgrammeAsk {
     this.includeFavorites = false,
   }) : registry = model.programmes.registry {
     // Saved favorites (names, nicknames, their stations) only take part when they are shared
-    // with a local model server; otherwise (always for an agent) stations resolve through the
+    // with a local model server; otherwise (always for Ollama or an agent) stations resolve through the
     // public registry alone, so nothing an AI call carries is derived from favorites.
     final h = helper;
     withFavorites = includeFavorites && h != null && radioHelperIsLocal(h.id);

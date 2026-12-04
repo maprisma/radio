@@ -851,6 +851,13 @@ void main() {
             ready: true,
             verified: true,
           ),
+          RadioAiHelper(
+            id: 'llama:qwen3',
+            name: 'Local LLM · qwen3',
+            installed: true,
+            ready: true,
+            verified: true,
+          ),
         ],
       );
       const klimaEp = AudioContribution(
@@ -899,7 +906,16 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(AskAiView), findsOneWidget);
-      // Token hint is visible when cloud helper (Claude Code) is active
+      // Automatic is local first (llama-server here): no token hint
+      expect(find.text('Automatic (Local LLM · qwen3 · Local)'), findsOneWidget);
+      expect(find.byKey(const ValueKey('ask-ai-token-hint')), findsNothing);
+
+      // Token hint is visible when a cloud helper (Claude Code) is chosen
+      await tester.tap(find.byKey(const ValueKey('ask-ai-helper-selector')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Claude Code').last);
+      await tester.pumpAndSettle();
+      expect(services.settings.read()['ai_helper'], 'claude');
       expect(find.byKey(const ValueKey('ask-ai-token-hint')), findsOneWidget);
 
       // All 4 category chips exist; switch to Station finder and back to Topics scout
@@ -936,13 +952,29 @@ void main() {
       tester.view.physicalSize = const Size(1400, 860);
       await tester.pump(const Duration(milliseconds: 50));
 
-      // Select local LLM (Ollama · llama3.2) directly on AskAiView -> persists ai_helper & hides token hint
+      // Ollama (0.9.8: never local): no "Local" label, and the hint says it may forward to a cloud model
       await tester.tap(find.byKey(const ValueKey('ask-ai-helper-selector')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Ollama · llama3.2 · Local').last);
+      expect(find.text('Ollama · llama3.2 · Local'), findsNothing);
+      await tester.tap(find.text('Ollama · llama3.2').last);
+      await tester.pumpAndSettle();
+      expect(services.settings.read()['ai_helper'], 'ollama:llama3.2');
+      expect(find.byKey(const ValueKey('ask-ai-token-hint')), findsOneWidget);
+      expect(find.text('Every question goes to Ollama · llama3.2'), findsOneWidget);
+      expect(
+        find.text(
+          'Ollama can forward a question to a cloud model, so Maprisma Radio does not promise that it stays on this PC. For questions that never leave this computer, choose llama-server or LM Studio in Settings › AI.',
+        ),
+        findsOneWidget,
+      );
+
+      // Select local LLM (llama-server) directly on AskAiView -> persists ai_helper & hides token hint
+      await tester.tap(find.byKey(const ValueKey('ask-ai-helper-selector')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Local LLM · qwen3 · Local').last);
       await tester.pumpAndSettle();
 
-      expect(services.settings.read()['ai_helper'], 'ollama:llama3.2');
+      expect(services.settings.read()['ai_helper'], 'llama:qwen3');
       expect(find.byKey(const ValueKey('ask-ai-token-hint')), findsNothing);
 
       // Submit via Ask button -> uses selected local LLM and renders plain text + action chips
@@ -950,7 +982,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(fakeAi.calls, hasLength(1));
-      expect(fakeAi.calls.single.helperId, 'ollama:llama3.2');
+      expect(fakeAi.calls.single.helperId, 'llama:qwen3');
       expect(find.byKey(const ValueKey('ask-ai-answer')), findsOneWidget);
       expect(find.byKey(const ValueKey('ask-topic-action-0')), findsOneWidget);
       expect(find.byKey(const ValueKey('ask-station-action-0')), findsOneWidget);
@@ -1043,7 +1075,7 @@ void main() {
       );
       expect(
         find.text(
-          'Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.',
+          'Saved favorites are only sent to llama-server or LM Studio on this PC, never to Ollama (it can forward a question to a cloud model) or AI agents.',
         ),
         findsOneWidget,
       );

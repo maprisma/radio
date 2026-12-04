@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.8" date="2026-12-04">
+      <description>
+        <p>Ollama is no longer treated as local: it can forward a question to a cloud model, so saved favorites and custom station nicknames now only go to llama-server or LM Studio, Ollama models are not labelled Local and show the token hint, and an Ollama consent saved earlier is cleared. A helper chosen in Maprisma Settings that is not ready is reported instead of replaced, and every helper list and the asked helper follow one order, local first (llama-server and LM Studio, then Ollama, AI agents last).</p>
+      </description>
+    </release>
     <release version="0.9.7" date="2026-12-04">
       <description>
         <p>Programme &amp; schedule: Ask AI never creates, changes or deletes a scheduled start by itself. It shows the proposed action and every affected start with Confirm and Cancel; only Confirm saves it, once, and only when the starts are still as shown. Cancel saves nothing, and Undo works after Confirm as before.</p>

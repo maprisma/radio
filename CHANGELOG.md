@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.8 — 2026-12-04
+
+Ollama is never "local" (family rule, after marketplace review #16363 of Chords):
+
+- **Saved favorites never go to Ollama:** Ollama's daemon can forward a question to a cloud model, and its `/api/chat` names the model only (no local-only switch), so no check before the send holds for the send itself. `radioHelperIsLocal()` is now `llama:` / `lmstudio:` only: the **Include saved favorites** consent exists only for llama-server and LM Studio, `ask()` with favorites or private names and `askRaw(requireLocal: true)` refuse Ollama before anything runs, Programme & schedule resolves stations through the public registry alone with Ollama, and an Ollama consent saved by 0.9.7 or older never matches again and is cleared.
+- **Honest wording:** Ollama models are no longer labelled **Local** and lose the "runs on this PC" note; the token hint now also shows for Ollama ("Every question goes to …": Ollama can forward a question to a cloud model, so Maprisma Radio does not promise that it stays on this PC). The agent hint, the AI helper description and the favorites texts no longer name Ollama as a local LLM. New texts in all 8 languages.
+- **One order, local first:** helper lists, the Automatic label and the helper that is asked share one order (`radioAutomaticOrder`, the same as maprisma-kit's `resolveSharedHelper` and Earth Radio Map 0.7.11): llama-server / LM Studio, then Ollama, AI agents last. Automatic now takes a running llama-server or LM Studio model before a signed-in agent (it took the agent first before). The Settings › AI helper description names the order (8 languages).
+- **A chosen helper is never replaced:** a helper chosen in Maprisma Settings that is not ready no longer falls back to another one; Ask AI says "… is not available" (as it already did for the app's own choice).
+- **One request, nothing started:** a model-server question is sent once (any failure is an error, never a retry or a weaker resend); a server that is down is "Ollama / llama-server / LM Studio is not running", nothing is started.
+- The Ollama cloud-model filter stays as a best-effort extra only.
+
 ## 0.9.7 — 2026-12-04
 
 - **Programme & schedule: schedule changes only after Confirm** (port of Earth Radio Map 0.7.10): an Ask never creates, changes or deletes a scheduled start by itself any more — neither from the AI's intent nor from the built-in rule parser, a pick chip or "Delete all". The answer is a proposal (`ProgrammeConfirmAnswer`) showing the action and every affected start (station, label, time, repeat days, stop time, off) with **Confirm** / **Cancel**. Only the Confirm click (`RadioModel.confirmProgrammeAnswer` → `ProgrammeAsk.confirm`) writes `schedules.json`, at most once per proposal; Cancel writes nothing. A change or deletion is written only when every affected start is still exactly as shown, checked under the schedule lock (`ScheduleStore.replaceIfUnchanged` / `removeAllIfUnchanged`; otherwise nothing is saved and the card says so); a one-time start whose time went by before Confirm is not saved. Undo after Confirm works as before. New texts in all 8 languages.

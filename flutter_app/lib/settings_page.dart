@@ -104,7 +104,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
         ? tr('Checking AI helpers…')
         : (readyNames.isEmpty
               ? tr(
-                  'No AI agent or local LLM ready. Sign in to an AI CLI agent or start Ollama, llama-server, or LM Studio.',
+                  'No AI helper ready. Sign in to an AI CLI agent or start llama-server, LM Studio or Ollama.',
                 )
               : trf('Ready: {0}', [readyNames.join(', ')]));
 
@@ -293,7 +293,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                     key: const ValueKey('settings-ai-helper'),
                     title: tr('AI helper'),
                     description: tr(
-                      'Choose an AI agent or local LLM (Ollama, llama-server, or LM Studio)',
+                      'Choose an AI agent, a local LLM (llama-server, LM Studio) or Ollama. Automatic takes llama-server or LM Studio first, then Ollama, then an AI agent.',
                     ),
                     value: aiHelperValue,
                     choices: aiHelperChoices,
@@ -322,7 +322,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                     key: const ValueKey('settings-ai-token-hint'),
                     title: tr('Show token usage hint'),
                     description: tr(
-                      'Display a closable note on the Ask AI screen when using a cloud AI agent',
+                      'Display a closable note on the Ask AI screen when using an AI agent or Ollama',
                     ),
                     value: aiTokenHint,
                     onChanged: (v) => onSetting('ai_token_hint', v),
@@ -343,7 +343,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                     key: const ValueKey('settings-ai-share-favorites'),
                     title: tr('Include saved favorites in Ask AI'),
                     description: tr(
-                      'Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.',
+                      'Saved favorites are only sent to llama-server or LM Studio on this PC, never to Ollama (it can forward a question to a cloud model) or AI agents.',
                     ),
                     value: aiShareFavorites,
                     onChanged: (aiTypedOnly || activeConsentKey.isEmpty)

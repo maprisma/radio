@@ -59,7 +59,7 @@ void main() {
       expect(readSharedAiHelper(configHome: tmp.path), isEmpty);
     });
 
-    test('resolveRadioAiHelper prefers app override, then shared, then first ready', () {
+    test('resolveRadioAiHelper prefers app override, then shared, then first ready (local first)', () {
       const helpers = [
         RadioAiHelper(id: 'claude', name: 'Claude Code', installed: true, ready: true),
         RadioAiHelper(id: 'codex', name: 'Codex', installed: true, ready: false),
@@ -79,7 +79,7 @@ void main() {
 
       expect(
         resolveRadioAiHelper(helpers: helpers)?.id,
-        'claude',
+        'lmstudio:mistral',
       );
       expect(
         resolveRadioAiHelper(sharedHelper: 'ollama:llama3.2', helpers: helpers)?.id,
@@ -102,7 +102,42 @@ void main() {
         ),
         isNull,
       );
+      // 0.9.8: a helper chosen in Maprisma Settings that is not ready is not replaced either
+      expect(resolveRadioAiHelper(sharedHelper: 'codex', helpers: helpers), isNull);
+      expect(resolveRadioAiHelper(sharedHelper: 'llama:gone', helpers: helpers), isNull);
+      expect(chosenRadioAiHelperId(sharedHelper: 'llama:gone'), 'llama:gone');
+      expect(chosenRadioAiHelperId(appHelper: 'claude', sharedHelper: 'llama:gone'), 'claude');
+      expect(chosenRadioAiHelperId(appHelper: 'auto', sharedHelper: 'auto'), isEmpty);
       expect(resolveRadioAiHelper(helpers: const []), isNull);
+    });
+
+    test('one order everywhere, local first: llama-server / LM Studio, Ollama, AI agents last', () {
+      const helpers = [
+        RadioAiHelper(id: 'ollama:llama3.2', name: 'Ollama · llama3.2', ready: true),
+        RadioAiHelper(id: 'lmstudio:mistral', name: 'LM Studio · mistral', ready: true),
+        RadioAiHelper(id: 'claude', name: 'Claude Code', ready: true),
+        RadioAiHelper(id: 'llama:qwen', name: 'Local LLM · qwen', ready: true),
+        RadioAiHelper(id: 'codex', name: 'Codex', ready: false),
+      ];
+      expect(
+        [for (final h in radioAutomaticOrder(helpers)) h.id],
+        ['lmstudio:mistral', 'llama:qwen', 'ollama:llama3.2', 'claude', 'codex'],
+      );
+      expect(readyHelperIds(helpers), ['lmstudio:mistral', 'llama:qwen', 'ollama:llama3.2', 'claude']);
+      expect([for (final h in readyRadioHelpers(helpers)) h.id], readyHelperIds(helpers));
+      // Automatic: a local model server first, whatever order the list came in
+      expect(resolveRadioAiHelper(helpers: helpers)?.id, 'lmstudio:mistral');
+      // no local server ready: Ollama before an agent (it answers, it is just not "local")
+      final noLocal = [for (final h in helpers) if (radioHelperTier(h.id) > 0) h];
+      expect(resolveRadioAiHelper(helpers: noLocal)?.id, 'ollama:llama3.2');
+      // only agents: an agent
+      final agentsOnly = [for (final h in helpers) if (radioHelperTier(h.id) == 2) h];
+      expect(resolveRadioAiHelper(helpers: agentsOnly)?.id, 'claude');
+      expect(radioHelperTier('llama:q'), 0);
+      expect(radioHelperTier('lmstudio:m'), 0);
+      expect(radioHelperTier('ollama:m'), 1);
+      expect(radioHelperTier('claude'), 2);
+      expect(radioHelperTier('pi'), 2);
     });
   });
 
@@ -389,10 +424,15 @@ Check out Deutschlandfunk and BBC World Service!
       final discovered = await runner.discoverHelpers();
       final readyIds = readyHelperIds(discovered);
       expect(readyIds, contains('ollama:llama3.2:latest'));
-      expect(
-        discovered.firstWhere((h) => h.id == 'ollama:llama3.2:latest').local,
-        isTrue,
-      );
+      // 0.9.8: Ollama is listed and ready, but never local (it can forward to a cloud model)
+      final ollamaHelper = discovered.firstWhere((h) => h.id == 'ollama:llama3.2:latest');
+      expect(ollamaHelper.local, isFalse);
+      expect(ollamaHelper.note, radioOllamaNote);
+      expect(ollamaHelper.note, isNot(contains('local')));
+      // discovery lists in Automatic's order: llama-server / LM Studio before Ollama
+      expect(readyIds.indexOf('llama:qwen3-8b'), lessThan(readyIds.indexOf('ollama:llama3.2:latest')));
+      expect(readyIds.indexOf('lmstudio:mistral-7b-instruct'), lessThan(readyIds.indexOf('ollama:llama3.2:latest')));
+      expect([for (final h in discovered) h.id], [for (final h in radioAutomaticOrder(discovered)) h.id]);
       // Ollama's cloud models are neither listed nor used
       expect(discovered.any((h) => h.id == 'ollama:deepseek-v3:cloud'), isFalse);
       expect(readyIds, isNot(contains('ollama:nomic-embed-text')));
@@ -579,35 +619,50 @@ Check out Deutschlandfunk and BBC World Service!
       expect(validAiSetting('ai_share_favorites_helper', 'llama:qwen|local'), isTrue);
       expect(validAiSetting('ai_share_favorites_helper', 'bad\x00id'), isFalse);
 
-      for (final id in ['ollama:llama3.2', 'llama:qwen', 'lmstudio:mistral']) {
+      for (final id in ['llama:qwen', 'lmstudio:mistral']) {
         expect(radioHelperIsLocal(id), isTrue, reason: id);
       }
-      for (final id in ['pi', 'pi:local-vllm/gemma3-4b', 'hermes', 'claude', 'codex', 'ollama:', 'xollama:a', '']) {
+      // 0.9.8: Ollama is never local (it can forward a question to a cloud model)
+      for (final id in ['ollama:llama3.2', 'ollama:qwen3:8b', 'pi', 'pi:local-vllm/gemma3-4b', 'hermes', 'claude', 'codex', 'ollama:', 'llama:', 'lmstudio:', 'xollama:a', '']) {
         expect(radioHelperIsLocal(id), isFalse, reason: id);
       }
+      expect(radioHelperIsOllama('ollama:llama3.2'), isTrue);
+      expect(radioHelperIsOllama('ollama:'), isFalse);
+      expect(radioHelperIsOllama('llama:qwen'), isFalse);
+      // the model servers still take a JSON schema (structured output), Ollama included
+      expect(radioHelperTakesSchema('ollama:llama3.2'), isTrue);
+      expect(radioHelperTakesSchema('llama:qwen'), isTrue);
+      expect(radioHelperTakesSchema('claude'), isFalse);
 
       const ollama = RadioAiHelper(id: 'ollama:llama3.2', name: 'Ollama', ready: true);
       const llama = RadioAiHelper(id: 'llama:qwen', name: 'llama', ready: true);
+      const lmstudio = RadioAiHelper(id: 'lmstudio:mistral', name: 'LM Studio', ready: true);
       const pi = RadioAiHelper(id: 'pi', name: 'pi · gemma3-4b', ready: true);
       const hermes = RadioAiHelper(id: 'hermes', name: 'Hermes', ready: true);
-      expect(ollama.local, isTrue);
+      expect(ollama.local, isFalse);
+      expect(llama.local, isTrue);
       expect(pi.local, isFalse);
       expect(hermes.local, isFalse);
-      expect(aiHelperConsentKey(ollama), 'ollama:llama3.2|local');
+      expect(aiHelperConsentKey(llama), 'llama:qwen|local');
+      expect(aiHelperConsentKey(ollama), isEmpty);
       expect(aiHelperConsentKey(pi), isEmpty);
       expect(aiHelperConsentKey(hermes), isEmpty);
       expect(aiHelperConsentKey(null), isEmpty);
 
       final cfg = <String, dynamic>{
         'ai_share_favorites': true,
-        'ai_share_favorites_helper': aiHelperConsentKey(ollama),
+        'ai_share_favorites_helper': aiHelperConsentKey(llama),
         'ai_typed_only': false,
       };
-      expect(effectiveAiShareFavorites(cfg, ollama), isTrue);
+      expect(effectiveAiShareFavorites(cfg, llama), isTrue);
       // a different helper needs fresh confirmation
-      expect(effectiveAiShareFavorites(cfg, llama), isFalse);
+      expect(effectiveAiShareFavorites(cfg, lmstudio), isFalse);
       // typed_only overrides favorites sharing
-      expect(effectiveAiShareFavorites({...cfg, 'ai_typed_only': true}, ollama), isFalse);
+      expect(effectiveAiShareFavorites({...cfg, 'ai_typed_only': true}, llama), isFalse);
+      // an Ollama consent saved by <= 0.9.7 never counts again
+      final oldOllama = {...cfg, 'ai_share_favorites_helper': 'ollama:llama3.2|local'};
+      expect(aiShareFavoritesMatchesHelper(oldOllama, ollama), isFalse);
+      expect(effectiveAiShareFavorites(oldOllama, ollama), isFalse);
       // consents saved for agents by <= 0.9.4 never count again
       for (final legacy in ['pi|local', 'hermes|local', 'claude|cloud']) {
         final old = {...cfg, 'ai_share_favorites_helper': legacy};
@@ -664,6 +719,114 @@ Check out Deutschlandfunk and BBC World Service!
         runner.askRaw(helperId: 'pi:local-vllm/gemma3-4b', helperName: 'pi', prompt: 'hi'),
         throwsA(isA<RadioAiError>()),
       );
+    });
+
+    test('Ollama gets no favorites: refused before anything is sent', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var hits = 0;
+      server.listen((req) async {
+        hits++;
+        await req.drain<void>();
+        req.response
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode({
+            'models': [
+              {'name': 'llama3.2'},
+            ],
+            'message': {'role': 'assistant', 'content': 'ok'},
+          }));
+        await req.response.close();
+      });
+      final runner = SystemRadioAskRunner(
+        home: '/nonexistent-radio-test-home',
+        environment: const {'PATH': '/usr/bin:/bin'},
+        ollamaPort: server.port,
+        llamaPort: 0,
+        lmStudioPort: 0,
+        trustPort: (_) => true,
+      );
+      await expectLater(
+        runner.askRaw(helperId: 'ollama:llama3.2', helperName: 'Ollama', prompt: 'Favorites: Secret Kitchen Radio', requireLocal: true),
+        throwsA(isA<RadioAiError>().having((e) => e.message, 'message', radioAiLocalOnlyError)),
+      );
+      for (final (fav, priv) in [(true, false), (false, true)]) {
+        await expectLater(
+          runner.ask(
+            helperId: 'ollama:llama3.2',
+            helperName: 'Ollama',
+            category: RadioAiCategory.programme,
+            userPrompt: 'What is on?',
+            languageCode: 'en',
+            includeFavorites: fav,
+            includePrivateNames: priv,
+          ),
+          throwsA(isA<RadioAiError>().having((e) => e.message, 'message', radioAiLocalOnlyError)),
+        );
+      }
+      expect(hits, 0, reason: 'nothing reached Ollama');
+      expect(runner.busy, isFalse);
+      // without favorites Ollama still answers
+      expect(await runner.askRaw(helperId: 'ollama:llama3.2', helperName: 'Ollama', prompt: 'hi'), 'ok');
+    });
+
+    test('a model-server question is sent once: a 503 is an error, never a retry or weaker resend', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final chats = <Map<String, dynamic>>[];
+      server.listen((req) async {
+        final body = await utf8.decoder.bind(req).join();
+        if (req.uri.path == '/api/tags') {
+          req.response
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({
+              'models': [
+                {'name': 'llama3.2'},
+              ],
+            }));
+        } else {
+          chats.add(jsonDecode(body) as Map<String, dynamic>);
+          req.response.statusCode = 503;
+          req.response.write('loading');
+        }
+        await req.response.close();
+      });
+      for (final (id, kind) in [('ollama:llama3.2', 'ollama'), ('llama:qwen', 'llama'), ('lmstudio:mistral', 'lmstudio')]) {
+        chats.clear();
+        final runner = SystemRadioAskRunner(
+          home: '/nonexistent-radio-test-home',
+          environment: const {'PATH': '/usr/bin:/bin'},
+          ollamaPort: kind == 'ollama' ? server.port : 0,
+          llamaPort: kind == 'llama' ? server.port : 0,
+          lmStudioPort: kind == 'lmstudio' ? server.port : 0,
+          trustPort: (_) => true,
+        );
+        await expectLater(
+          runner.askRaw(helperId: id, helperName: id, prompt: 'p', schema: const {'type': 'object'}),
+          throwsA(isA<RadioAiError>().having((e) => e.message, 'message', contains('HTTP 503'))),
+          reason: id,
+        );
+        expect(chats, hasLength(1), reason: id);
+        expect(chats.single.containsKey(kind == 'ollama' ? 'format' : 'response_format'), isTrue, reason: id);
+      }
+    });
+
+    test('a model server that is down is "… is not running": nothing is started', () async {
+      final runner = SystemRadioAskRunner(
+        home: '/nonexistent-radio-test-home',
+        environment: const {'PATH': '/nonexistent-radio-bin'},
+        ollamaPort: 11434,
+        llamaPort: 8080,
+        lmStudioPort: 1234,
+        trustPort: (_) => null,
+      );
+      for (final (id, name) in [('ollama:llama3.2', 'Ollama'), ('llama:qwen', 'llama-server'), ('lmstudio:mistral', 'LM Studio')]) {
+        await expectLater(
+          runner.askRaw(helperId: id, helperName: id, prompt: 'p'),
+          throwsA(isA<RadioAiError>().having((e) => e.message, 'message', '$name is not running.')),
+          reason: id,
+        );
+      }
     });
 
     test('a loopback port held by another user is neither listed nor asked', () async {
