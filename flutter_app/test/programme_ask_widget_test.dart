@@ -169,7 +169,7 @@ void main() {
     expect(model.scheduleEntries, isEmpty);
   });
 
-  testWidgets('schedule_start: created at once, assumed mark, Undo; local servers get the schema', (tester) async {
+  testWidgets('schedule_start: a proposal, saved only on Confirm (once), assumed mark, Undo; local servers get the schema', (tester) async {
     ai.helpers = const [
       RadioAiHelper(id: 'llama:qwen', name: 'llama.cpp · qwen', installed: true, ready: true, verified: true),
     ];
@@ -188,17 +188,99 @@ void main() {
 
     expect(ai.rawCalls.single.schema, isNotNull);
     expect(ai.rawCalls.single.prompt, isNot(contains('JSON SCHEMA')));
+    // nothing saved yet: the proposal shows the action and the start
+    expect(model.scheduleEntries, isEmpty);
+    expect(model.programmeAnswer, isA<ProgrammeConfirmAnswer>());
+    expect(find.text('Create this scheduled start?'), findsOneWidget);
+    expect(find.byKey(const ValueKey('programme-confirm-line-0')), findsOneWidget);
+    expect(find.textContaining('Stops after 60 min'), findsOneWidget);
+    expect(find.text('Nothing is saved until you click Confirm.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('programme-answer-assumed')), findsOneWidget);
+    final proposal = model.programmeAnswer! as ProgrammeConfirmAnswer;
+    await tester.tap(find.byKey(const ValueKey('programme-answer-confirm')));
+    await pumpUi(tester);
     final e = model.scheduleEntries.single;
     expect(e.source, ScheduleSource.ai);
     expect(e.durationMin, 60);
     expect(e.nextFireEpoch, DateTime.utc(2026, 12, 4, 6).millisecondsSinceEpoch ~/ 1000);
     expect(find.byKey(const ValueKey('programme-answer-scheduled')), findsOneWidget);
     expect(find.byKey(const ValueKey('programme-answer-assumed')), findsOneWidget);
+    // applied at most once: a second confirm of the same proposal writes nothing
+    expect(proposal.applied, isTrue);
+    expect(() => model.programmeAsk!.confirm(proposal), throwsStateError);
+    expect(model.scheduleEntries, hasLength(1));
 
     await tester.tap(find.byKey(const ValueKey('programme-answer-undo')));
     await pumpUi(tester);
     expect(model.scheduleEntries, isEmpty);
     expect(model.programmeAnswer, isNull);
+  });
+
+  testWidgets('a proposal: Cancel saves nothing; a time gone by before Confirm saves nothing', (tester) async {
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async => intentJson({
+      'intent': 'schedule_start',
+      'stations': ['Deutschlandfunk'],
+      'day_from': '2026-12-02',
+      'day_to': '2026-12-02',
+      'time_from': '15:00',
+      'repeat': 'once',
+    });
+    final model = await pumpAskAi(tester);
+    await ask(tester, 'Start Deutschlandfunk today at 15:00');
+    expect(model.programmeAnswer, isA<ProgrammeConfirmAnswer>());
+    await tester.tap(find.byKey(const ValueKey('programme-answer-cancel')));
+    await pumpUi(tester);
+    expect(model.programmeAnswer, isA<ProgrammeCancelledAnswer>());
+    expect(find.text('Cancelled. Nothing was saved.'), findsOneWidget);
+    expect(model.scheduleEntries, isEmpty);
+    expect(services.schedules.read().entries, isEmpty);
+
+    await ask(tester, 'Start Deutschlandfunk today at 15:00');
+    expect(model.programmeAnswer, isA<ProgrammeConfirmAnswer>());
+    now += 3600; // 15:20: the start went by while the proposal was shown
+    await tester.tap(find.byKey(const ValueKey('programme-answer-confirm')));
+    await pumpUi(tester);
+    expect(model.programmeAnswer, isA<ProgrammeInvalidAnswer>());
+    expect(find.text('That time has already passed.'), findsOneWidget);
+    expect(model.scheduleEntries, isEmpty);
+  });
+
+  testWidgets('a start changed after the proposal was shown is left alone (stale)', (tester) async {
+    final model = await pumpAskAi(tester);
+    final seven = model.addSchedule(
+      model.draftSchedule(station: dlf, rule: ScheduleRule.repeating(ScheduleRepeat.daily, 7, 0, zone: berlin)),
+    )!;
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async => intentJson({
+      'intent': 'modify_schedule',
+      'stations': ['Deutschlandfunk'],
+      'time_from': '08:30',
+    });
+    await ask(tester, 'Move the Deutschlandfunk start to 8:30');
+    expect(model.programmeAnswer, isA<ProgrammeConfirmAnswer>());
+    expect(find.text('Change this scheduled start?'), findsOneWidget);
+    expect(find.textContaining('Now: '), findsOneWidget);
+    expect(find.textContaining('New: '), findsOneWidget);
+    // edited elsewhere (Schedule page, another window) before Confirm
+    model.updateSchedule(seven.copyWith(durationMin: 30));
+    await tester.tap(find.byKey(const ValueKey('programme-answer-confirm')));
+    await pumpUi(tester);
+    expect(model.programmeAnswer, isA<ProgrammeStaleAnswer>());
+    expect(find.byKey(const ValueKey('programme-answer-stale')), findsOneWidget);
+    final kept = model.scheduleEntries.single;
+    expect('${kept.rule.hour}:${kept.rule.minute}', '7:0');
+    expect(kept.durationMin, 30);
+
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async => intentJson({
+      'intent': 'delete_schedule',
+      'stations': ['Deutschlandfunk'],
+    });
+    await ask(tester, 'Delete the Deutschlandfunk start');
+    expect(find.text('Delete these scheduled starts?'), findsOneWidget);
+    model.removeSchedule(kept.id);
+    await tester.tap(find.byKey(const ValueKey('programme-answer-confirm')));
+    await pumpUi(tester);
+    expect(model.programmeAnswer, isA<ProgrammeStaleAnswer>());
+    expect(model.scheduleEntries, isEmpty);
   });
 
   testWidgets('invalid replies: re-asked once, then the rule parser takes over', (tester) async {
@@ -209,6 +291,10 @@ void main() {
     expect(ai.rawCalls, hasLength(2));
     expect(ai.rawCalls.last.prompt, contains('previous reply was rejected'));
     expect(find.byKey(const ValueKey('programme-rule-parser')), findsOneWidget);
+    // the rule parser's start is a proposal too
+    expect(model.scheduleEntries, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('programme-answer-confirm')));
+    await pumpUi(tester);
     final e = model.scheduleEntries.single;
     expect(e.nextFireEpoch, DateTime.utc(2026, 12, 3, 6).millisecondsSinceEpoch ~/ 1000);
   });
@@ -257,7 +343,7 @@ void main() {
     expect(find.text('Schedule a start'), findsOneWidget);
   });
 
-  testWidgets('delete: several matches → pick or delete all, Undo restores; list; modify', (tester) async {
+  testWidgets('delete: several matches → pick or delete all, Confirm, Undo restores; list; modify', (tester) async {
     final model = await pumpAskAi(tester);
     for (final h in [7, 9]) {
       model.addSchedule(
@@ -277,6 +363,14 @@ void main() {
     expect(model.programmeAnswer, isA<ProgrammeChooseScheduleAnswer>());
     await tester.tap(find.byKey(const ValueKey('programme-delete-all')));
     await pumpUi(tester);
+    // a proposal listing both starts; nothing deleted before Confirm
+    expect(model.programmeAnswer, isA<ProgrammeConfirmAnswer>());
+    expect(find.text('Delete these scheduled starts?'), findsOneWidget);
+    expect(find.byKey(const ValueKey('programme-confirm-line-0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('programme-confirm-line-1')), findsOneWidget);
+    expect(model.scheduleEntries, hasLength(2));
+    await tester.tap(find.byKey(const ValueKey('programme-answer-confirm')));
+    await pumpUi(tester);
     expect(model.scheduleEntries, isEmpty);
     await tester.tap(find.byKey(const ValueKey('programme-answer-undo')));
     await pumpUi(tester);
@@ -290,6 +384,10 @@ void main() {
     });
     await ask(tester, 'Move the 7:00 Deutschlandfunk start to 8:30');
     // the reference "07:00" picks the 07:00 start among the two Deutschlandfunk starts
+    expect(model.programmeAnswer, isA<ProgrammeConfirmAnswer>());
+    expect(model.scheduleEntries.map((e) => '${e.rule.hour}:${e.rule.minute}').toSet(), {'7:0', '9:0'});
+    await tester.tap(find.byKey(const ValueKey('programme-answer-confirm')));
+    await pumpUi(tester);
     expect(model.programmeAnswer, isA<ProgrammeModifiedAnswer>());
     expect(model.scheduleEntries.map((e) => '${e.rule.hour}:${e.rule.minute}').toSet(), {'8:30', '9:0'});
     await tester.tap(find.byKey(const ValueKey('programme-answer-undo')));

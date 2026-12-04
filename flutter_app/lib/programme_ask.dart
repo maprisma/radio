@@ -30,7 +30,62 @@ class ProgrammeSearchAnswer extends ProgrammeAskResult {
   final List<ProgrammeHit> ranked;
 }
 
-/// A start was created at once (Undo / Edit / Open schedule).
+/// The kind of schedule change a [ProgrammeConfirmAnswer] proposes.
+enum ProgrammeConfirmAction { create, modify, delete }
+
+/// A start, change or deletion the Ask understood: NOTHING is saved yet. The card shows
+/// the action and every affected start with Confirm / Cancel; only the Confirm click
+/// ([RadioModel.confirmProgrammeAnswer] → [ProgrammeAsk.confirm]) writes it, at most once.
+class ProgrammeConfirmAnswer extends ProgrammeAskResult {
+  ProgrammeConfirmAnswer.create({required ScheduleEntry this.entry, super.assumed, super.ruleParser})
+    : action = ProgrammeConfirmAction.create,
+      before = null,
+      after = null,
+      entries = const [];
+
+  ProgrammeConfirmAnswer.modify({
+    required ScheduleEntry this.before,
+    required ScheduleEntry this.after,
+    super.assumed,
+    super.ruleParser,
+  }) : action = ProgrammeConfirmAction.modify,
+       entry = null,
+       entries = const [];
+
+  ProgrammeConfirmAnswer.delete({required List<ScheduleEntry> entries, super.ruleParser})
+    : action = ProgrammeConfirmAction.delete,
+      entry = null,
+      before = null,
+      after = null,
+      entries = List.unmodifiable(entries);
+
+  final ProgrammeConfirmAction action;
+
+  /// create: the start to add (a draft, not stored).
+  final ScheduleEntry? entry;
+
+  /// modify: the start as shown (stored) and as it would be.
+  final ScheduleEntry? before;
+  final ScheduleEntry? after;
+
+  /// delete: the starts to delete, as shown.
+  final List<ScheduleEntry> entries;
+
+  /// Set once Confirm or Cancel was clicked: a proposal is applied at most once.
+  bool applied = false;
+}
+
+/// A confirmed change found a start changed (or gone) since it was shown: nothing saved.
+class ProgrammeStaleAnswer extends ProgrammeAskResult {
+  const ProgrammeStaleAnswer({super.ruleParser});
+}
+
+/// Cancel on a proposal: nothing saved.
+class ProgrammeCancelledAnswer extends ProgrammeAskResult {
+  const ProgrammeCancelledAnswer({super.ruleParser});
+}
+
+/// A start was created after Confirm (Undo / Edit / Open schedule).
 class ProgrammeScheduledAnswer extends ProgrammeAskResult {
   const ProgrammeScheduledAnswer({required this.entry, super.assumed, super.ruleParser});
   final ScheduleEntry entry;
@@ -77,13 +132,13 @@ class ProgrammeListAnswer extends ProgrammeAskResult {
   final List<ScheduleEntry> entries;
 }
 
-/// Starts deleted at once (Undo restores them).
+/// Starts deleted after Confirm (Undo restores them).
 class ProgrammeDeletedAnswer extends ProgrammeAskResult {
   const ProgrammeDeletedAnswer({required this.removed, super.ruleParser});
   final List<(int, ScheduleEntry)> removed;
 }
 
-/// A start changed at once (Undo puts the old one back).
+/// A start changed after Confirm (Undo puts the old one back).
 class ProgrammeModifiedAnswer extends ProgrammeAskResult {
   const ProgrammeModifiedAnswer({required this.before, required this.after, super.assumed, super.ruleParser});
   final ScheduleEntry before;
@@ -159,7 +214,9 @@ String programmeErrorText(String? error) => switch (error) {
 };
 
 /// One "Programme & schedule" request: AI pass 1 (or the rule parser), station and time
-/// resolution, then the action. Kept by the model for the pick chips and Undo.
+/// resolution, then the answer. A create / change / delete is only ever a
+/// [ProgrammeConfirmAnswer]; [confirm] (the Confirm click) is the only schedule write.
+/// Kept by the model for the pick chips, Confirm and Undo.
 class ProgrammeAsk {
   ProgrammeAsk(
     this.model, {
@@ -276,7 +333,7 @@ class ProgrammeAsk {
         if (matches.length > 1) {
           return ProgrammeChooseScheduleAnswer(candidates: matches, request: r, ruleParser: ruleParser);
         }
-        return deleteEntries(matches, ruleParser: ruleParser);
+        return proposeDelete(matches, ruleParser: ruleParser);
       case ProgrammeIntentKind.modifySchedule:
         final matches = _schedulesFor(r, useTime: false);
         if (!_hasSelector(r, useTime: false) && matches.isNotEmpty) {
@@ -308,7 +365,7 @@ class ProgrammeAsk {
   Future<ProgrammeAskResult> chooseSchedule(ProgrammeChooseScheduleAnswer a, ScheduleEntry e) async =>
       a.request.intent == ProgrammeIntentKind.modifySchedule
           ? modifyEntry(e, a.request, ruleParser: a.ruleParser)
-          : deleteEntries([e], ruleParser: a.ruleParser);
+          : proposeDelete([e], ruleParser: a.ruleParser);
 
   ProgrammeAskResult? _stationProblem(ResolvedProgrammeRequest r, bool ruleParser) {
     for (var i = 0; i < r.stationMatches.length; i++) {
@@ -339,15 +396,20 @@ class ProgrammeAsk {
     if (r.error != null || r.startUtc == null || draft == null) {
       return ProgrammeInvalidAnswer(message: programmeErrorText(r.error), prefill: draft, ruleParser: ruleParser);
     }
-    final saved = model.addSchedule(draft);
-    if (saved == null) {
-      return ProgrammeInvalidAnswer(
-        message: model.scheduleError ?? tr('Could not save the schedule.'),
-        prefill: draft,
-        ruleParser: ruleParser,
-      );
+    final problem = _ruleProblem(draft.rule);
+    if (problem != null) {
+      return ProgrammeInvalidAnswer(message: programmeErrorText(problem), prefill: draft, ruleParser: ruleParser);
     }
-    return ProgrammeScheduledAnswer(entry: saved, assumed: r.assumed, ruleParser: ruleParser);
+    // a proposal only: nothing is saved before the user clicks Confirm ([confirm])
+    return ProgrammeConfirmAnswer.create(entry: draft, assumed: r.assumed, ruleParser: ruleParser);
+  }
+
+  /// Why [rule] cannot be saved now (a [programmeErrorText] key), null when it can.
+  String? _ruleProblem(ScheduleRule rule) {
+    if (rule.kind == ScheduleRepeat.weekly && rule.daysOfWeek.isEmpty) return 'no repeat day';
+    if (!rule.isValid) return 'no time';
+    if (rule.kind == ScheduleRepeat.once && rule.startAt <= now) return 'time is in the past';
+    return null;
   }
 
   ScheduleEntry? _draft(ResolvedProgrammeRequest r, RadioStation st) {
@@ -476,16 +538,14 @@ class ProgrammeAsk {
     return '$h:$m';
   }
 
-  /// Deletes [entries] at once (Undo restores them).
-  ProgrammeAskResult deleteEntries(List<ScheduleEntry> entries, {required bool ruleParser}) {
-    final removed = [for (final e in entries) ?model.removeSchedule(e.id)];
-    if (removed.isEmpty) {
-      return ProgrammeInvalidAnswer(message: model.scheduleError ?? tr('Could not save the schedule.'), ruleParser: ruleParser);
-    }
-    return ProgrammeDeletedAnswer(removed: removed, ruleParser: ruleParser);
+  /// Proposes deleting [entries] (nothing is deleted before Confirm).
+  ProgrammeAskResult proposeDelete(List<ScheduleEntry> entries, {required bool ruleParser}) {
+    if (entries.isEmpty) return ProgrammeNoScheduleAnswer(ruleParser: ruleParser);
+    return ProgrammeConfirmAnswer.delete(entries: entries, ruleParser: ruleParser);
   }
 
-  /// Applies the new day / time / repeat / duration of [r] to [e] at once (Undo restores it).
+  /// Proposes the new day / time / repeat / duration of [r] for [e] (nothing is changed
+  /// before Confirm).
   ProgrammeAskResult modifyEntry(ScheduleEntry e, ResolvedProgrammeRequest r, {required bool ruleParser}) {
     final rule = e.rule;
     final tf = r.timeFrom ?? rule.hour * 60 + rule.minute;
@@ -527,17 +587,55 @@ class ProgrammeAsk {
         next.startAt != rule.startAt ||
         next.hour != rule.hour ||
         next.minute != rule.minute;
-    final saved = model.updateSchedule(
-      e.copyWith(rule: next, durationMin: duration, clearProgramme: moved, enabled: true),
+    final after = e.copyWith(
+      rule: next,
+      durationMin: duration,
+      clearProgramme: moved,
+      enabled: true,
+      nextFireEpoch: next.nextAfter(now, zone),
     );
-    if (saved == null) {
-      return ProgrammeInvalidAnswer(
-        message: model.scheduleError ?? tr('Could not save the schedule.'),
-        edit: e,
-        ruleParser: ruleParser,
-      );
+    return ProgrammeConfirmAnswer.modify(before: e, after: after, assumed: r.assumed, ruleParser: ruleParser);
+  }
+
+  /// The user's Confirm click on [a]: the ONLY place a programme Ask writes the schedule.
+  /// Applied at most once. A start changed or gone since it was shown is left alone
+  /// ([ProgrammeStaleAnswer]); a time that went by in the meantime or a failed write
+  /// gives [ProgrammeInvalidAnswer] (nothing saved). Afterwards Undo works as before.
+  ProgrammeAskResult confirm(ProgrammeConfirmAnswer a) {
+    if (a.applied) throw StateError('this proposal was already confirmed or cancelled');
+    a.applied = true;
+    final ruleParser = a.ruleParser;
+    String failed() => model.scheduleError ?? tr('Could not save the schedule.');
+    try {
+      switch (a.action) {
+        case ProgrammeConfirmAction.create:
+          final draft = a.entry!;
+          final problem = _ruleProblem(draft.rule);
+          if (problem != null) {
+            return ProgrammeInvalidAnswer(message: programmeErrorText(problem), prefill: draft, ruleParser: ruleParser);
+          }
+          // createdAt 0: stamped by the store at the Confirm click
+          final saved = model.addSchedule(draft.copyWith(createdAt: 0));
+          if (saved == null) return ProgrammeInvalidAnswer(message: failed(), prefill: draft, ruleParser: ruleParser);
+          return ProgrammeScheduledAnswer(entry: saved, assumed: a.assumed, ruleParser: ruleParser);
+        case ProgrammeConfirmAction.modify:
+          final before = a.before!;
+          final after = a.after!;
+          final problem = _ruleProblem(after.rule);
+          if (problem != null) {
+            return ProgrammeInvalidAnswer(message: programmeErrorText(problem), edit: before, ruleParser: ruleParser);
+          }
+          final saved = model.updateScheduleIfUnchanged(before, after);
+          if (saved == null) return ProgrammeInvalidAnswer(message: failed(), edit: before, ruleParser: ruleParser);
+          return ProgrammeModifiedAnswer(before: before, after: saved, assumed: a.assumed, ruleParser: ruleParser);
+        case ProgrammeConfirmAction.delete:
+          final removed = model.removeSchedulesIfUnchanged(a.entries);
+          if (removed == null) return ProgrammeInvalidAnswer(message: failed(), ruleParser: ruleParser);
+          return ProgrammeDeletedAnswer(removed: removed, ruleParser: ruleParser);
+      }
+    } on ScheduleStaleException {
+      return ProgrammeStaleAnswer(ruleParser: ruleParser);
     }
-    return ProgrammeModifiedAnswer(before: e, after: saved, assumed: r.assumed, ruleParser: ruleParser);
   }
 
   /// Reverts what [a] did; false when there was nothing to undo.

@@ -522,5 +522,14 @@
   "{0} stations · {1}": "{0} stations · {1}",
   "{0} · Local": "{0} · Local",
   "{0}: stations {1}/{2}…": "{0}: stations {1}/{2}…",
-  "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.": "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents."
+  "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.": "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.",
+  "Create this scheduled start?": "Create this scheduled start?",
+  "Change this scheduled start?": "Change this scheduled start?",
+  "Delete these scheduled starts?": "Delete these scheduled starts?",
+  "Now: {0}": "Now: {0}",
+  "New: {0}": "New: {0}",
+  "Nothing is saved until you click Confirm.": "Nothing is saved until you click Confirm.",
+  "Confirm": "Confirm",
+  "Cancelled. Nothing was saved.": "Cancelled. Nothing was saved.",
+  "This scheduled start was changed in the meantime. Nothing was saved; please ask again.": "This scheduled start was changed in the meantime. Nothing was saved; please ask again."
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.7 — 2026-12-04
+
+- **Programme & schedule: schedule changes only after Confirm** (port of Earth Radio Map 0.7.10): an Ask never creates, changes or deletes a scheduled start by itself any more — neither from the AI's intent nor from the built-in rule parser, a pick chip or "Delete all". The answer is a proposal (`ProgrammeConfirmAnswer`) showing the action and every affected start (station, label, time, repeat days, stop time, off) with **Confirm** / **Cancel**. Only the Confirm click (`RadioModel.confirmProgrammeAnswer` → `ProgrammeAsk.confirm`) writes `schedules.json`, at most once per proposal; Cancel writes nothing. A change or deletion is written only when every affected start is still exactly as shown, checked under the schedule lock (`ScheduleStore.replaceIfUnchanged` / `removeAllIfUnchanged`; otherwise nothing is saved and the card says so); a one-time start whose time went by before Confirm is not saved. Undo after Confirm works as before. New texts in all 8 languages.
+
 ## 0.9.6 — 2026-12-04
 
 - **Programme & schedule prompts:** the station-name list of an AI call takes saved favorites only when they are shared with a local model server (`ProgrammeAsk.withFavorites`, the same rule as the station index and Pass-2 ranking), so a misconfigured call with favorites for an agent does not even format their names into its prompt (it was already refused before running).

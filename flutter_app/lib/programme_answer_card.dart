@@ -29,8 +29,10 @@ class ProgrammeAskActions {
   final void Function(String message, {VoidCallback? undo}) toast;
 }
 
-/// The "Programme & schedule" answer: search rows grouped by day, the start that was
-/// created / changed / deleted (Undo, Edit, Open schedule), pick chips, or a hint.
+/// The "Programme & schedule" answer: search rows grouped by day, a proposed start /
+/// change / deletion with every affected start and Confirm / Cancel (nothing is saved
+/// before Confirm), the start that was created / changed / deleted after Confirm (Undo,
+/// Edit, Open schedule), pick chips, or a hint.
 class ProgrammeAnswerCard extends StatelessWidget {
   const ProgrammeAnswerCard({
     super.key,
@@ -128,6 +130,20 @@ class ProgrammeAnswerCard extends StatelessWidget {
     switch (a) {
       case ProgrammeSearchAnswer():
         return _search(context, a);
+      case ProgrammeConfirmAnswer():
+        return _proposal(context, a, text, buttons);
+      case ProgrammeStaleAnswer():
+        return [
+          text(
+            tr('This scheduled start was changed in the meantime. Nothing was saved; please ask again.'),
+            key: const ValueKey('programme-answer-stale'),
+          ),
+          buttons([openSchedule]),
+        ];
+      case ProgrammeCancelledAnswer():
+        return [
+          text(tr('Cancelled. Nothing was saved.'), key: const ValueKey('programme-answer-cancelled')),
+        ];
       case ProgrammeScheduledAnswer(:final entry):
         return [
           text(
@@ -284,6 +300,69 @@ class ProgrammeAnswerCard extends StatelessWidget {
         ];
     }
   }
+
+  /// A proposal: the action, every affected start, Confirm / Cancel. Only Confirm saves.
+  List<Widget> _proposal(
+    BuildContext context,
+    ProgrammeConfirmAnswer a,
+    Widget Function(String s, {Key? key}) text,
+    Widget Function(List<Widget> children) buttons,
+  ) {
+    final title = switch (a.action) {
+      ProgrammeConfirmAction.create => tr('Create this scheduled start?'),
+      ProgrammeConfirmAction.modify => tr('Change this scheduled start?'),
+      ProgrammeConfirmAction.delete => tr('Delete these scheduled starts?'),
+    };
+    final lines = switch (a.action) {
+      ProgrammeConfirmAction.create => [_proposalLine(context, a.entry!)],
+      ProgrammeConfirmAction.modify => [
+        trf('Now: {0}', [_proposalLine(context, a.before!)]),
+        trf('New: {0}', [_proposalLine(context, a.after!)]),
+      ],
+      ProgrammeConfirmAction.delete => [for (final e in a.entries) _proposalLine(context, e)],
+    };
+    final theme = Theme.of(context);
+    final open = !a.applied && !model.aiBusy;
+    return [
+      text(title, key: const ValueKey('programme-answer-confirm-title')),
+      for (final (i, line) in lines.indexed)
+        Padding(
+          key: ValueKey('programme-confirm-line-$i'),
+          padding: const EdgeInsets.only(left: 8, bottom: 2),
+          child: Text('• $line', style: theme.textTheme.bodyMedium),
+        ),
+      ..._assumed(context, a.assumed),
+      Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Text(
+          tr('Nothing is saved until you click Confirm.'),
+          style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
+      ),
+      buttons([
+        FilledButton(
+          key: const ValueKey('programme-answer-confirm'),
+          onPressed: open ? model.confirmProgrammeAnswer : null,
+          child: Text(tr('Confirm')),
+        ),
+        OutlinedButton(
+          key: const ValueKey('programme-answer-cancel'),
+          onPressed: open ? model.cancelProgrammeAnswer : null,
+          child: Text(tr('Cancel')),
+        ),
+      ]),
+    ];
+  }
+
+  /// One affected start: station, label, next start (or its time), repeat, stop, off.
+  String _proposalLine(BuildContext context, ScheduleEntry e) => [
+    e.station.displayName,
+    if (e.label.isNotEmpty) e.label,
+    if (e.nextFireEpoch > 0) scheduleDateTime(context, e.nextFireEpoch, zone) else e.rule.localTime,
+    scheduleRepeatLabel(e.rule),
+    ?scheduleStopLabel(e.durationMin),
+    if (!e.enabled) tr('Off'),
+  ].join(' · ');
 
   Widget _undo() => FilledButton.tonal(
     key: const ValueKey('programme-answer-undo'),

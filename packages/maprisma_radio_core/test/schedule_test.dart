@@ -277,6 +277,34 @@ void main() {
       store.setEnabled(a.id, false);
       expect(store.byProgramme('spi', 'x1'), isNull);
     });
+
+    test('changes "if unchanged" write only what was shown, else nothing (stale)', () {
+      final a = store.add(store.draft(station: station('a'), rule: ScheduleRule.repeating(ScheduleRepeat.daily, 7, 0, zone: berlin)));
+      final b = store.add(store.draft(station: station('b'), rule: ScheduleRule.repeating(ScheduleRepeat.daily, 9, 0, zone: berlin)));
+      final shownA = store.read().byId(a.id)!;
+      final later = shownA.copyWith(rule: ScheduleRule.repeating(ScheduleRepeat.daily, 8, 30, zone: berlin));
+      expect(store.replaceIfUnchanged(shownA, later).nextFireEpoch, utc(2026, 12, 4, 7, 30));
+
+      // shownA is no longer what is stored: nothing written
+      final before = File(store.filePath).readAsStringSync();
+      expect(() => store.replaceIfUnchanged(shownA, later.copyWith(durationMin: 5)), throwsA(isA<ScheduleStaleException>()));
+      expect(() => store.removeAllIfUnchanged([store.read().byId(b.id)!, shownA]), throwsA(isA<ScheduleStaleException>()));
+      expect(File(store.filePath).readAsStringSync(), before);
+      expect(store.read().entries, hasLength(2));
+
+      // all as shown: removed in one write, Undo puts them back in order
+      final shown = store.read().entries;
+      final removed = store.removeAllIfUnchanged(shown);
+      expect(store.read().entries, isEmpty);
+      for (final x in removed.reversed) {
+        store.restore(x.$1, x.$2);
+      }
+      expect(store.read().entries.map((e) => e.id), [a.id, b.id]);
+      // a start that is gone is stale too
+      store.remove(b.id);
+      expect(() => store.removeAllIfUnchanged(shown), throwsA(isA<ScheduleStaleException>()));
+      expect(store.read().entries.single.id, a.id);
+    });
   });
 
   group('dispatcher', () {

@@ -678,6 +678,37 @@ class ScheduleLimitException implements Exception {
   String toString() => message;
 }
 
+/// Thrown by the "if unchanged" changes when a start is gone or differs from the one that
+/// was shown for confirmation; the file is then left untouched.
+class ScheduleStaleException implements Exception {
+  const ScheduleStaleException(this.id);
+  final String id;
+  @override
+  String toString() => 'scheduled start $id changed';
+}
+
+/// Whether [a] and [b] are the same start as far as the user can see and it plays:
+/// id, station (uuid and stream), repeat rule, stop time, on/off, label and programme.
+bool sameScheduleSettings(ScheduleEntry a, ScheduleEntry b) {
+  final pa = a.programme;
+  final pb = b.programme;
+  final sameProgramme = (pa == null && pb == null) ||
+      (pa != null &&
+          pb != null &&
+          pa.provider == pb.provider &&
+          pa.id == pb.id &&
+          pa.startAt == pb.startAt &&
+          pa.endAt == pb.endAt);
+  return a.id == b.id &&
+      a.station.uuid == b.station.uuid &&
+      a.station.streamUrl == b.station.streamUrl &&
+      a.rule == b.rule &&
+      a.durationMin == b.durationMin &&
+      a.enabled == b.enabled &&
+      a.label == b.label &&
+      sameProgramme;
+}
+
 /// Seconds since the epoch, now.
 int epochNow() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
@@ -816,6 +847,42 @@ class ScheduleStore {
       if (idx < 0) return book;
       removed = (idx, book.entries[idx]);
       return book.copyWith(entries: [...book.entries]..removeAt(idx));
+    });
+    return removed;
+  }
+
+  /// Replaces [shown] with [edited] (same id) only when the stored start is still exactly
+  /// [shown] ([sameScheduleSettings]), checked under the lock; throws
+  /// [ScheduleStaleException] (file untouched) when it is gone or changed.
+  ScheduleEntry replaceIfUnchanged(ScheduleEntry shown, ScheduleEntry edited) {
+    if (edited.id != shown.id) throw ArgumentError('a start keeps its id');
+    late ScheduleEntry saved;
+    update((book) {
+      final idx = book.entries.indexWhere((e) => e.id == shown.id);
+      if (idx < 0 || !sameScheduleSettings(book.entries[idx], shown)) {
+        throw ScheduleStaleException(shown.id);
+      }
+      saved = edited.copyWith(nextFireEpoch: computeNext(edited), lastStatus: ScheduleStatus.none);
+      return book.copyWith(entries: [...book.entries]..[idx] = saved);
+    });
+    return saved;
+  }
+
+  /// Removes all of [shown] in one write, only when every one is still stored exactly as
+  /// shown; throws [ScheduleStaleException] (file untouched) otherwise. Returns the
+  /// `(index, entry)` of each removal in order (Undo restores them in reverse).
+  List<(int, ScheduleEntry)> removeAllIfUnchanged(List<ScheduleEntry> shown) {
+    if (shown.isEmpty) throw ArgumentError('nothing to remove');
+    final removed = <(int, ScheduleEntry)>[];
+    update((book) {
+      removed.clear();
+      final list = [...book.entries];
+      for (final s in shown) {
+        final idx = list.indexWhere((e) => e.id == s.id);
+        if (idx < 0 || !sameScheduleSettings(list[idx], s)) throw ScheduleStaleException(s.id);
+        removed.add((idx, list.removeAt(idx)));
+      }
+      return book.copyWith(entries: list);
     });
     return removed;
   }

@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.7" date="2026-12-04">
+      <description>
+        <p>Programme &amp; schedule: Ask AI never creates, changes or deletes a scheduled start by itself. It shows the proposed action and every affected start with Confirm and Cancel; only Confirm saves it, once, and only when the starts are still as shown. Cancel saves nothing, and Undo works after Confirm as before.</p>
+      </description>
+    </release>
     <release version="0.9.6" date="2026-12-04">
       <description>
         <p>Programme &amp; schedule: favorite names are no longer even written into a prompt for an AI agent, also when a caller asks with favorites by mistake (such a call is refused before it runs anyway).</p>

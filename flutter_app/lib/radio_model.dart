@@ -230,8 +230,11 @@ class RadioModel extends ChangeNotifier {
   String? get aiQuestion => _aiQuestion;
   String? get aiError => _aiError;
 
-  /// The "Programme & schedule" answer (search rows, created start, …).
+  /// The "Programme & schedule" answer (search rows, a proposal to confirm, …).
   ProgrammeAskResult? get programmeAnswer => _programmeAnswer;
+
+  @visibleForTesting
+  ProgrammeAsk? get programmeAsk => _programmeAsk;
 
   /// Guides loaded / to load while a programme search runs.
   (int, int)? get programmeProgress => _programmeProgress;
@@ -486,12 +489,32 @@ class RadioModel extends ChangeNotifier {
     await _runProgrammeStep(seq, () => ask.chooseSchedule(a, entry));
   }
 
-  /// "Delete all" on the pick list of a delete request.
+  /// "Delete all" on the pick list of a delete request: a proposal to confirm, nothing
+  /// is deleted yet.
   void deleteAllProgrammeCandidates() {
     final ask = _programmeAsk;
     final a = _programmeAnswer;
     if (ask == null || a is! ProgrammeChooseScheduleAnswer || _aiBusy) return;
-    _programmeAnswer = ask.deleteEntries(a.candidates, ruleParser: a.ruleParser);
+    _programmeAnswer = ask.proposeDelete(a.candidates, ruleParser: a.ruleParser);
+    notifyListeners();
+  }
+
+  /// The Confirm click on a shown proposal: the ONLY place a programme Ask writes the
+  /// schedule (once per proposal; a stale or failed one is reported, never retried).
+  void confirmProgrammeAnswer() {
+    final ask = _programmeAsk;
+    final a = _programmeAnswer;
+    if (ask == null || a is! ProgrammeConfirmAnswer || a.applied || _aiBusy) return;
+    _programmeAnswer = ask.confirm(a);
+    notifyListeners();
+  }
+
+  /// Cancel on a shown proposal: nothing is written.
+  void cancelProgrammeAnswer() {
+    final a = _programmeAnswer;
+    if (a is! ProgrammeConfirmAnswer || a.applied) return;
+    a.applied = true;
+    _programmeAnswer = ProgrammeCancelledAnswer(ruleParser: a.ruleParser);
     notifyListeners();
   }
 
@@ -1273,6 +1296,10 @@ class RadioModel extends ChangeNotifier {
       _reloadSchedules();
       unawaited(_syncScheduleTimer());
       return result;
+    } on ScheduleStaleException {
+      // nothing written: show the current file, the caller tells the user
+      _reloadSchedules();
+      rethrow;
     } on ScheduleLimitException {
       _scheduleError = trf('At most {0} scheduled starts.', [maxScheduleEntries]);
     } on Object {
@@ -1310,6 +1337,17 @@ class RadioModel extends ChangeNotifier {
   /// Deletes an entry; returns `(index, entry)` for Undo.
   (int, ScheduleEntry)? removeSchedule(String id) =>
       _changeSchedules<(int, ScheduleEntry)?>((store) => store.remove(id));
+
+  /// Saves [edited] only when the start is still exactly [shown] (a confirmed Ask AI
+  /// change); null on failure, throws [ScheduleStaleException] when it changed.
+  ScheduleEntry? updateScheduleIfUnchanged(ScheduleEntry shown, ScheduleEntry edited) =>
+      _changeSchedules<ScheduleEntry>((store) => store.replaceIfUnchanged(shown, edited));
+
+  /// Deletes all of [shown] only when each is still exactly as shown (a confirmed Ask AI
+  /// deletion); `(index, entry)` per removal for Undo, null on failure, throws
+  /// [ScheduleStaleException] when one changed.
+  List<(int, ScheduleEntry)>? removeSchedulesIfUnchanged(List<ScheduleEntry> shown) =>
+      _changeSchedules<List<(int, ScheduleEntry)>>((store) => store.removeAllIfUnchanged(shown));
 
   void restoreSchedule(int index, ScheduleEntry entry) =>
       _changeSchedules((store) => store.restore(index, entry));
