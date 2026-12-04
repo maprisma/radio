@@ -144,6 +144,14 @@ class ProgrammeAnswerCard extends StatelessWidget {
         return [
           text(tr('Cancelled. Nothing was saved.'), key: const ValueKey('programme-answer-cancelled')),
         ];
+      case ProgrammeUndoStaleAnswer():
+        return [
+          text(
+            tr('Cannot undo: this scheduled start was changed in the meantime.'),
+            key: const ValueKey('programme-answer-undo-stale'),
+          ),
+          buttons([openSchedule]),
+        ];
       case ProgrammeScheduledAnswer(:final entry):
         return [
           text(
@@ -367,7 +375,15 @@ class ProgrammeAnswerCard extends StatelessWidget {
   Widget _undo() => FilledButton.tonal(
     key: const ValueKey('programme-answer-undo'),
     onPressed: () {
-      if (model.undoProgrammeAnswer()) actions.toast(tr('Undone'));
+      switch (model.undoProgrammeAnswer()) {
+        case ProgrammeUndo.undone:
+          actions.toast(tr('Undone'));
+        case ProgrammeUndo.stale:
+          break; // the card now says why nothing was undone
+        case ProgrammeUndo.failed:
+          final error = model.scheduleError;
+          if (error != null) actions.toast(error);
+      }
     },
     child: Text(tr('Undo')),
   );
@@ -623,7 +639,14 @@ class _HitRow extends StatelessWidget {
       trf('Start scheduled: {0}', [
         '${st.displayName} · ${formatLocalHm(saved.nextFireEpoch, model.scheduleZone)}',
       ]),
-      undo: () => model.removeSchedule(saved.id),
+      // compare-and-undo: deleted only while still exactly the start saved here
+      undo: () {
+        try {
+          model.removeSchedulesIfUnchanged([saved]);
+        } on ScheduleStaleException {
+          card.actions.toast(tr('Cannot undo: this scheduled start was changed in the meantime.'));
+        }
+      },
     );
   }
 }

@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.9" date="2026-12-04">
+      <description>
+        <p>Programme &amp; schedule: Undo after Confirm only reverts what that Confirm saved, and only while it is still exactly so. A start created or changed by Ask AI and edited elsewhere since is left alone, deleted starts come back only all together and never over a start stored again under the same id, and the card says "Cannot undo: this scheduled start was changed in the meantime." The same applies to Undo of a programme scheduled from the answer card.</p>
+      </description>
+    </release>
     <release version="0.9.8" date="2026-12-04">
       <description>
         <p>Ask AI no longer promises that any helper keeps a question on this computer. Before you ask, the page names where the question goes (the helper and, for a model server, its address) and warns that the helper may pass it on to other services. Saved favorites and custom station nicknames go only to a helper you approved for them; the approval names the helper, can be withdrawn, and earlier approvals are asked again. A helper chosen in Maprisma Settings that is not ready is reported instead of replaced, and every helper list and the asked helper follow one order: llama-server and LM Studio, then Ollama, AI agents last.</p>

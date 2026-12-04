@@ -891,14 +891,56 @@ class ScheduleStore {
   void restore(int index, ScheduleEntry entry) {
     update((book) {
       if (book.byId(entry.id) != null || book.entries.length >= maxScheduleEntries) return book;
-      var restored = entry;
-      if (entry.enabled) {
-        final next = computeNext(entry);
-        restored = entry.rule.kind.repeats || next > clock() - scheduleGraceSeconds
-            ? entry.copyWith(nextFireEpoch: next)
-            : entry.copyWith(enabled: false, nextFireEpoch: 0);
+      final list = [...book.entries]..insert(index.clamp(0, book.entries.length), _restored(entry));
+      return book.copyWith(entries: list);
+    });
+  }
+
+  /// [entry] as it comes back by Undo: next start computed again; a one-time start whose
+  /// time went by stays off.
+  ScheduleEntry _restored(ScheduleEntry entry) {
+    if (!entry.enabled) return entry;
+    final next = computeNext(entry);
+    return entry.rule.kind.repeats || next > clock() - scheduleGraceSeconds
+        ? entry.copyWith(nextFireEpoch: next)
+        : entry.copyWith(enabled: false, nextFireEpoch: 0);
+  }
+
+  /// Undo of a confirmed change (compare-and-undo): puts [before] back at its place only
+  /// while the stored start is still exactly [committed], the start that change saved
+  /// ([sameScheduleSettings]), checked under the lock; throws [ScheduleStaleException]
+  /// (file untouched) when it was edited or deleted since, so a later edit is never undone.
+  ScheduleEntry revertIfUnchanged(ScheduleEntry before, ScheduleEntry committed) {
+    if (before.id != committed.id) throw ScheduleStaleException(committed.id);
+    late ScheduleEntry saved;
+    update((book) {
+      final idx = book.entries.indexWhere((e) => e.id == committed.id);
+      if (idx < 0 || !sameScheduleSettings(book.entries[idx], committed)) {
+        throw ScheduleStaleException(committed.id);
       }
-      final list = [...book.entries]..insert(index.clamp(0, book.entries.length), restored);
+      saved = _restored(before).copyWith(lastStatus: ScheduleStatus.none);
+      return book.copyWith(entries: [...book.entries]..[idx] = saved);
+    });
+    return saved;
+  }
+
+  /// Undo of a confirmed deletion (compare-and-undo, all or nothing): puts every one of
+  /// [removed] (the `(index, entry)` list of [removeAllIfUnchanged]) back in one write,
+  /// only while none of their ids is stored again; throws [ScheduleStaleException] (file
+  /// untouched) when one is, so an existing start is never overwritten and a batch is
+  /// never half restored. Throws [ScheduleLimitException] when they no longer fit.
+  void restoreAllIfAbsent(List<(int, ScheduleEntry)> removed) {
+    if (removed.isEmpty) throw ArgumentError('nothing to restore');
+    final ids = {for (final r in removed) r.$2.id};
+    if (ids.length != removed.length) throw ScheduleStaleException(removed.first.$2.id);
+    update((book) {
+      for (final e in book.entries) {
+        if (ids.contains(e.id)) throw ScheduleStaleException(e.id);
+      }
+      final list = [...book.entries];
+      for (final (index, entry) in removed.reversed) {
+        list.insert(index.clamp(0, list.length), _restored(entry));
+      }
       return book.copyWith(entries: list);
     });
   }

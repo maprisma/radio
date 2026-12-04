@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.9 — 2026-12-04
+
+- **Programme & schedule: Undo is compare-and-undo** (port of Earth Radio Map 0.7.12, HANCORE #16741): Undo after Confirm no longer works by id. It compares under the schedule lock with the exact start that Confirm saved and writes nothing when anything changed meanwhile: a created start is deleted only while it is unchanged (`ScheduleStore.removeAllIfUnchanged`), a changed start is put back only while it is still the committed one (`ScheduleStore.revertIfUnchanged`), and deleted starts come back all or nothing, only while none of their ids is stored again — an existing start is never overwritten (`ScheduleStore.restoreAllIfAbsent`). A stale Undo turns the card into "Cannot undo: this scheduled start was changed in the meantime." (`ProgrammeUndoStaleAnswer`, new text in all 8 languages); Undo of a programme scheduled from the card's clock toggle does the same and says so in a toast.
+
 ## 0.9.8 — 2026-12-04
 
 No helper is promised to be local any more (family rule, after marketplace review #16363 of Chords: even a llama-server or LM Studio port on this computer may be a proxy that passes a question on):

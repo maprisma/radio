@@ -535,5 +535,6 @@
   "{0} stations loaded · {1}": "{0} zenders geladen · {1}",
   "{0} stations on globe": "{0} zenders op de globe",
   "{0} stations · {1}": "{0} zenders · {1}",
-  "{0}: stations {1}/{2}…": "{0}: zenders {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: zenders {1}/{2}…",
+  "Cannot undo: this scheduled start was changed in the meantime.": "Ongedaan maken niet mogelijk: deze geplande start is intussen gewijzigd."
 }

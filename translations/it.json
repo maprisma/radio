@@ -535,5 +535,6 @@
   "{0} stations loaded · {1}": "{0} stazioni caricate · {1}",
   "{0} stations on globe": "{0} stazioni sul globo",
   "{0} stations · {1}": "{0} stazioni · {1}",
-  "{0}: stations {1}/{2}…": "{0}: emittenti {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: emittenti {1}/{2}…",
+  "Cannot undo: this scheduled start was changed in the meantime.": "Impossibile annullare: questo avvio programmato è stato modificato nel frattempo."
 }

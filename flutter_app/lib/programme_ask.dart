@@ -85,6 +85,15 @@ class ProgrammeCancelledAnswer extends ProgrammeAskResult {
   const ProgrammeCancelledAnswer({super.ruleParser});
 }
 
+/// Undo after Confirm found a start changed, deleted or created again since Confirm
+/// saved it: nothing was undone (a later edit is never thrown away).
+class ProgrammeUndoStaleAnswer extends ProgrammeAskResult {
+  const ProgrammeUndoStaleAnswer({super.ruleParser});
+}
+
+/// What an Undo of a confirmed answer did.
+enum ProgrammeUndo { undone, stale, failed }
+
 /// A start was created after Confirm (Undo / Edit / Open schedule).
 class ProgrammeScheduledAnswer extends ProgrammeAskResult {
   const ProgrammeScheduledAnswer({required this.entry, super.assumed, super.ruleParser});
@@ -666,20 +675,24 @@ class ProgrammeAsk {
     }
   }
 
-  /// Reverts what [a] did; false when there was nothing to undo.
-  bool undo(ProgrammeAskResult a) {
-    switch (a) {
-      case ProgrammeScheduledAnswer(:final entry):
-        return model.removeSchedule(entry.id) != null;
-      case ProgrammeDeletedAnswer(:final removed):
-        for (final x in removed.reversed) {
-          model.restoreSchedule(x.$1, x.$2);
-        }
-        return true;
-      case ProgrammeModifiedAnswer(:final before):
-        return model.updateSchedule(before) != null;
-      default:
-        return false;
+  /// Reverts what [a] committed, as one compare-and-undo under the schedule lock against
+  /// the exact starts Confirm saved (never by id alone): a created start is deleted and a
+  /// changed one reverted only while it is still exactly as saved; deleted starts come
+  /// back only while none of their ids exists again (all or nothing). Anything changed in
+  /// the meantime gives [ProgrammeUndo.stale] and writes nothing; [ProgrammeUndo.failed]
+  /// when there was nothing to undo or the write failed.
+  ProgrammeUndo undo(ProgrammeAskResult a) {
+    try {
+      final done = switch (a) {
+        ProgrammeScheduledAnswer(:final entry) => model.removeSchedulesIfUnchanged([entry]) != null,
+        ProgrammeDeletedAnswer(:final removed) => model.restoreSchedulesIfAbsent(removed),
+        ProgrammeModifiedAnswer(:final before, :final after) =>
+          model.revertScheduleIfUnchanged(before, after) != null,
+        _ => false,
+      };
+      return done ? ProgrammeUndo.undone : ProgrammeUndo.failed;
+    } on ScheduleStaleException {
+      return ProgrammeUndo.stale;
     }
   }
 }

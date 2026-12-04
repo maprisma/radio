@@ -305,6 +305,64 @@ void main() {
       expect(() => store.removeAllIfUnchanged(shown), throwsA(isA<ScheduleStaleException>()));
       expect(store.read().entries.single.id, a.id);
     });
+
+    test('compare-and-undo never erases a later edit (HANCORE #16741 port)', () {
+      final daily = ScheduleRule.repeating(ScheduleRepeat.daily, 7, 0, zone: berlin);
+      String file() => File(store.filePath).readAsStringSync();
+
+      // Undo of an add: deleted only while still exactly as saved
+      final added = store.add(store.draft(station: station('a'), rule: daily));
+      store.replace(added.copyWith(label: 'user edit', durationMin: 30));
+      var before = file();
+      expect(() => store.removeAllIfUnchanged([added]), throwsA(isA<ScheduleStaleException>()));
+      expect(file(), before);
+      expect(store.read().byId(added.id)!.label, 'user edit');
+
+      // Undo of a change: reverted only while still the committed start
+      final shown = store.read().byId(added.id)!;
+      final committed = store.replaceIfUnchanged(shown, shown.copyWith(durationMin: 45));
+      store.replace(committed.copyWith(label: 'later edit'));
+      before = file();
+      expect(() => store.revertIfUnchanged(shown, committed), throwsA(isA<ScheduleStaleException>()));
+      expect(file(), before);
+      expect((store.read().byId(added.id)!.label, store.read().byId(added.id)!.durationMin), ('later edit', 45));
+      // a mismatched id is stale too
+      final other = store.add(store.draft(station: station('b', name: 'WDR 5'), rule: daily));
+      expect(() => store.revertIfUnchanged(shown, other), throwsA(isA<ScheduleStaleException>()));
+      // unchanged since: the start before the change comes back at its place
+      final current = store.read().byId(added.id)!;
+      final changed = store.replaceIfUnchanged(current, current.copyWith(durationMin: 5));
+      expect(store.revertIfUnchanged(current, changed).durationMin, 45);
+      expect(store.read().entries.map((e) => e.id), [added.id, other.id]);
+      // deleted since: stale, nothing written
+      final gone = store.read().byId(other.id)!;
+      final goneChanged = store.replaceIfUnchanged(gone, gone.copyWith(durationMin: 10));
+      store.remove(other.id);
+      before = file();
+      expect(() => store.revertIfUnchanged(gone, goneChanged), throwsA(isA<ScheduleStaleException>()));
+      expect(file(), before);
+      store.restore(1, gone);
+
+      // Undo of a deletion: all or nothing, an id stored again is never overwritten
+      final removed = store.removeAllIfUnchanged(store.read().entries);
+      expect(store.read().entries, isEmpty);
+      final recreated = store.add(
+        removed.first.$2.copyWith(station: station('c', name: 'SWR 2'), label: 'recreated'),
+      );
+      before = file();
+      expect(() => store.restoreAllIfAbsent(removed), throwsA(isA<ScheduleStaleException>()));
+      expect(file(), before);
+      expect(store.read().entries.single.label, 'recreated');
+      // absent again: the whole batch comes back in order
+      store.remove(recreated.id);
+      store.restoreAllIfAbsent(removed);
+      expect(store.read().entries.map((e) => e.id), [added.id, other.id]);
+      // duplicate ids in one batch are refused
+      expect(
+        () => store.restoreAllIfAbsent([removed.first, removed.first]),
+        throwsA(isA<ScheduleStaleException>()),
+      );
+    });
   });
 
   group('dispatcher', () {

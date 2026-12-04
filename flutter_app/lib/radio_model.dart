@@ -566,17 +566,24 @@ class RadioModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Undo of a start created, deleted or changed by Ask AI.
-  bool undoProgrammeAnswer() {
+  /// Undo of a start created, deleted or changed by Ask AI (compare-and-undo: a start
+  /// changed in the meantime is left alone and the card says so).
+  ProgrammeUndo undoProgrammeAnswer() {
     final ask = _programmeAsk;
     final a = _programmeAnswer;
-    if (ask == null || a == null) return false;
-    final done = ask.undo(a);
-    if (done) {
-      _programmeAnswer = null;
-      notifyListeners();
+    if (ask == null || a == null) return ProgrammeUndo.failed;
+    final result = ask.undo(a);
+    switch (result) {
+      case ProgrammeUndo.undone:
+        _programmeAnswer = null;
+        notifyListeners();
+      case ProgrammeUndo.stale:
+        _programmeAnswer = ProgrammeUndoStaleAnswer(ruleParser: a.ruleParser);
+        notifyListeners();
+      case ProgrammeUndo.failed:
+        break;
     }
-    return done;
+    return result;
   }
 
   /// A playable station for a known station: the favorite itself, else the list station
@@ -1396,6 +1403,20 @@ class RadioModel extends ChangeNotifier {
   /// [ScheduleStaleException] when one changed.
   List<(int, ScheduleEntry)>? removeSchedulesIfUnchanged(List<ScheduleEntry> shown) =>
       _changeSchedules<List<(int, ScheduleEntry)>>((store) => store.removeAllIfUnchanged(shown));
+
+  /// Undo of a confirmed change: [before] again only while the start is still exactly
+  /// [committed]; null on failure, throws [ScheduleStaleException] when it changed.
+  ScheduleEntry? revertScheduleIfUnchanged(ScheduleEntry before, ScheduleEntry committed) =>
+      _changeSchedules<ScheduleEntry>((store) => store.revertIfUnchanged(before, committed));
+
+  /// Undo of a confirmed deletion: all of [removed] back, only while none of their ids
+  /// exists again; false on failure, throws [ScheduleStaleException] when one does.
+  bool restoreSchedulesIfAbsent(List<(int, ScheduleEntry)> removed) =>
+      _changeSchedules<bool>((store) {
+        store.restoreAllIfAbsent(removed);
+        return true;
+      }) ??
+      false;
 
   void restoreSchedule(int index, ScheduleEntry entry) =>
       _changeSchedules((store) => store.restore(index, entry));

@@ -426,6 +426,108 @@ void main() {
     expect(model.scheduleEntries.map((e) => '${e.rule.hour}:${e.rule.minute}').toSet(), {'7:0', '9:0'});
   });
 
+  testWidgets('Undo after Confirm is compare-and-undo: a start changed since is never undone (stale)', (tester) async {
+    final model = await pumpAskAi(tester);
+    const staleText = 'Cannot undo: this scheduled start was changed in the meantime.';
+    Future<void> undoIsStale() async {
+      await tester.tap(find.byKey(const ValueKey('programme-answer-undo')));
+      await pumpUi(tester);
+      expect(model.programmeAnswer, isA<ProgrammeUndoStaleAnswer>());
+      expect(find.byKey(const ValueKey('programme-answer-undo-stale')), findsOneWidget);
+      expect(find.text(staleText), findsOneWidget);
+      expect(find.byKey(const ValueKey('programme-answer-undo')), findsNothing);
+    }
+
+    void clear() {
+      for (final e in [...model.scheduleEntries]) {
+        model.removeSchedule(e.id);
+      }
+    }
+
+    // 1. created, then edited elsewhere: Undo leaves the edit alone
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async => intentJson({
+      'intent': 'schedule_start',
+      'stations': ['Deutschlandfunk'],
+      'day_from': '2026-12-03',
+      'day_to': '2026-12-03',
+      'time_from': '07:00',
+      'repeat': 'once',
+    });
+    await ask(tester, 'Start Deutschlandfunk tomorrow at 7');
+    await tester.tap(find.byKey(const ValueKey('programme-answer-confirm')));
+    await pumpUi(tester);
+    expect(model.programmeAnswer, isA<ProgrammeScheduledAnswer>());
+    final created = model.scheduleEntries.single;
+    model.updateSchedule(created.copyWith(durationMin: 45));
+    var file = File(paths.schedulesFile).readAsStringSync();
+    await undoIsStale();
+    expect(File(paths.schedulesFile).readAsStringSync(), file);
+    expect(model.scheduleEntries.single.durationMin, 45);
+
+    // 2. changed, then edited elsewhere: Undo does not put the old start back
+    clear();
+    model.addSchedule(
+      model.draftSchedule(station: dlf, rule: ScheduleRule.repeating(ScheduleRepeat.daily, 7, 0, zone: berlin)),
+    );
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async => intentJson({
+      'intent': 'modify_schedule',
+      'stations': ['Deutschlandfunk'],
+      'time_from': '08:30',
+    });
+    await ask(tester, 'Move the Deutschlandfunk start to 8:30');
+    await tester.tap(find.byKey(const ValueKey('programme-answer-confirm')));
+    await pumpUi(tester);
+    expect(model.programmeAnswer, isA<ProgrammeModifiedAnswer>());
+    model.updateSchedule(model.scheduleEntries.single.copyWith(label: 'manual edit'));
+    file = File(paths.schedulesFile).readAsStringSync();
+    await undoIsStale();
+    expect(File(paths.schedulesFile).readAsStringSync(), file);
+    final kept = model.scheduleEntries.single;
+    expect(('${kept.rule.hour}:${kept.rule.minute}', kept.label), ('8:30', 'manual edit'));
+
+    // 3. deleted, then a start with the same id stored again: never overwritten
+    clear();
+    model.addSchedule(
+      model.draftSchedule(station: dlf, rule: ScheduleRule.repeating(ScheduleRepeat.daily, 7, 0, zone: berlin)),
+    );
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async => intentJson({
+      'intent': 'delete_schedule',
+      'stations': ['Deutschlandfunk'],
+    });
+    await ask(tester, 'Delete the Deutschlandfunk start');
+    await tester.tap(find.byKey(const ValueKey('programme-answer-confirm')));
+    await pumpUi(tester);
+    final deleted = model.programmeAnswer! as ProgrammeDeletedAnswer;
+    expect(model.scheduleEntries, isEmpty);
+    model.addSchedule(deleted.removed.single.$2.copyWith(label: 'recreated'));
+    file = File(paths.schedulesFile).readAsStringSync();
+    await undoIsStale();
+    expect(File(paths.schedulesFile).readAsStringSync(), file);
+    expect(model.scheduleEntries.single.label, 'recreated');
+  });
+
+  testWidgets('Undo of a programme hit scheduled from the card leaves a later edit alone', (tester) async {
+    ai.onAskRaw = ({required helperId, required prompt, schema}) async => intentJson({
+      'intent': 'search_programmes',
+      'stations': ['Deutschlandfunk'],
+      'day_from': '2026-12-02',
+      'day_to': '2026-12-02',
+      'time_from': '18:00',
+      'time_to': '23:00',
+    });
+    final model = await pumpAskAi(tester);
+    await ask(tester, 'Was läuft heute Abend im Deutschlandfunk?');
+    await tester.ensureVisible(find.byKey(const ValueKey('programme-hit-schedule-0')));
+    await tester.tap(find.byKey(const ValueKey('programme-hit-schedule-0')));
+    await pumpUi(tester);
+    final entry = model.scheduleEntries.single;
+    model.updateSchedule(entry.copyWith(durationMin: 90));
+    await tester.tap(find.text('Undo'));
+    await pumpUi(tester);
+    expect(model.scheduleEntries.single.durationMin, 90);
+    expect(find.text('Cannot undo: this scheduled start was changed in the meantime.'), findsOneWidget);
+  });
+
   testWidgets('an unmatched schedule_ref deletes nothing; a bare delete asks first', (tester) async {
     final model = await pumpAskAi(tester);
     model.addSchedule(
