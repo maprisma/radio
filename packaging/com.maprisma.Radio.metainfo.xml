@@ -15,7 +15,7 @@
   <releases>
     <release version="0.9.8" date="2026-12-04">
       <description>
-        <p>Ollama is no longer treated as local: it can forward a question to a cloud model, so saved favorites and custom station nicknames now only go to llama-server or LM Studio, Ollama models are not labelled Local and show the token hint, and an Ollama consent saved earlier is cleared. A helper chosen in Maprisma Settings that is not ready is reported instead of replaced, and every helper list and the asked helper follow one order, local first (llama-server and LM Studio, then Ollama, AI agents last).</p>
+        <p>Ask AI no longer promises that any helper keeps a question on this computer. Before you ask, the page names where the question goes (the helper and, for a model server, its address) and warns that the helper may pass it on to other services. Saved favorites and custom station nicknames go only to a helper you approved for them; the approval names the helper, can be withdrawn, and earlier approvals are asked again. A helper chosen in Maprisma Settings that is not ready is reported instead of replaced, and every helper list and the asked helper follow one order: llama-server and LM Studio, then Ollama, AI agents last.</p>
       </description>
     </release>
     <release version="0.9.7" date="2026-12-04">

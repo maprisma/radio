@@ -287,7 +287,8 @@ class RadioModel extends ChangeNotifier {
     if (_tokenHintDismissed || settings['ai_token_hint'] == false) return false;
     if (!effectiveAiEnabled(settings)) return false;
     final helper = activeAiHelper(settings);
-    return helper != null && !helper.local;
+    // an AI agent's plan limits / API tokens (the destination note is shown regardless)
+    return helper != null && !helper.modelServer;
   }
 
   void dismissTokenHint() {
@@ -360,7 +361,7 @@ class RadioModel extends ChangeNotifier {
     }
     if (helper == null) {
       _aiError = tr(
-        'No AI helper is ready. Sign in to an AI agent or start a local LLM, then refresh in Settings › AI.',
+        'No AI helper is ready. Sign in to an AI agent or start llama-server, LM Studio or Ollama, then refresh in Settings › AI.',
       );
       notifyListeners();
       return;
@@ -387,6 +388,7 @@ class RadioModel extends ChangeNotifier {
         current: () => !_disposed && seq == _aiAskSeq,
         typedOnly: typedOnly,
         includeFavorites: shareFavorites,
+        favoritesApprovedFor: approvedFavoritesHelperId(cfg),
       );
       await _runProgrammeStep(seq, ask.run);
       return;

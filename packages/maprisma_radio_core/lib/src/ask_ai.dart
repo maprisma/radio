@@ -2,8 +2,8 @@
 ///
 /// Discovers signed-in CLI AI helpers (via `maprisma_core_kit/ai.dart` with
 /// strictly tool-disabled argv, never a shell) and loopback model servers
-/// (llama-server `:8080`, LM Studio `:1234`, local; Ollama `:11434`, never local: it
-/// can forward a question to a cloud model), builds
+/// (llama-server `:8080`, LM Studio `:1234`, Ollama `:11434`; any helper may pass a
+/// question on, so none is called local), builds
 /// context-aware radio prompts in the active UI language, and parses bounded
 /// plain-text answers with validated, URL-free Topic Search and Station Filter
 /// actions.
@@ -44,7 +44,7 @@ const int radioAskMaxOutputBytes = 256 * 1024;
 /// Maximum plain-text answer length rendered in the UI.
 const int radioAskMaxAnswerChars = 20000;
 
-/// Short loopback HTTP probe timeout for discovering local LLM servers.
+/// Short loopback HTTP probe timeout for discovering model servers.
 const Duration radioLocalProbeTimeout = Duration(milliseconds: 800);
 
 const int _agentFileMaxBytes = 256 * 1024 * 1024;
@@ -802,17 +802,18 @@ final RegExp _nonChatModelRe = RegExp(
 );
 final RegExp _ollamaCloudTagRe = RegExp(r'[:-]cloud$', caseSensitive: false);
 
-/// Error of a request with saved favorites or private station names to Ollama or an AI
-/// agent: those only ever go to a local model server ([radioHelperIsLocal]).
-const String radioAiLocalOnlyError =
-    'Saved favorites are only sent to llama-server or LM Studio on this PC, never to Ollama (it can forward a question to a cloud model) or AI agents.';
+/// Error of a request with saved favorites or private station names to a helper the user
+/// did not approve for them ([aiHelperConsentKey]): refused before anything runs.
+const String radioAiNotApprovedError =
+    'Saved favorites are only sent to an AI helper you approved for them.';
 
-/// The note of every usable Ollama model: never "local", never "stays on this PC".
-const String radioOllamaNote =
-    'Ollama can forward a question to a cloud model, so Maprisma Radio does not promise that it stays on this PC.';
+/// Whether a request carrying saved favorites may go to [helperId]: only when the user's
+/// approval names that very helper ([approvedFor], from [approvedFavoritesHelperId]).
+bool radioPrivateDataApproved(String helperId, String? approvedFor) =>
+    approvedFor != null && approvedFor.isNotEmpty && approvedFor == helperId;
 
 /// pi's default model name (`defaultModel` in `~/.pi/agent/settings.json`), for the
-/// helper's label only: pi is an agent and never counts as local, whatever it uses.
+/// helper's label only: pi is an agent, whatever model it uses.
 String? _piDefaultModel(String home) {
   if (home.isEmpty) return null;
   final bytes = readRegularBytes(
@@ -864,20 +865,23 @@ abstract class RadioAskRunner {
     bool includeFavorites = false,
     bool includePrivateNames = false,
     Map<String, RadioStation>? verifiedStations,
+    String? favoritesApprovedFor,
   });
 
   /// One raw request for the "Programme & schedule" category: [prompt] as built by the
   /// caller, [schema] as structured output for local servers (llama.cpp / LM Studio
   /// `response_format: json_schema`, ollama `format`), temperature 0. Agent CLIs get the
-  /// schema inside the prompt. Returns the bounded raw reply text. [requireLocal]: only a
-  /// local model server may answer ([radioHelperIsLocal]); an Ollama or agent id is refused
-  /// with [radioAiLocalOnlyError] before anything runs (set whenever saved favorites are in it).
+  /// schema inside the prompt. Returns the bounded raw reply text. [withFavorites]: saved
+  /// favorites are in [prompt], so [favoritesApprovedFor] (the helper the user approved for
+  /// them) must be [helperId]; otherwise it is refused with [radioAiNotApprovedError]
+  /// before anything runs. No locality test: an approval is the only key.
   Future<String> askRaw({
     required String helperId,
     required String helperName,
     required String prompt,
     Map<String, Object?>? schema,
-    bool requireLocal = false,
+    bool withFavorites = false,
+    String? favoritesApprovedFor,
   });
 
   void cancel();
@@ -889,9 +893,8 @@ abstract class RadioAskRunner {
 
 /// True for helpers that take a JSON schema as structured output (the loopback model
 /// servers llama-server, LM Studio and Ollama); agent CLIs need the schema in the prompt.
-/// Says nothing about locality ([radioHelperIsLocal]).
 bool radioHelperTakesSchema(String helperId) =>
-    radioHelperIsLocal(helperId) || radioHelperIsOllama(helperId);
+    radioHelperServerName(helperId) != null;
 
 final class _AskToken {
   bool cancelled = false;
@@ -1000,7 +1003,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
                     ) !=
                     FileSystemEntityType.notFound,
           );
-      // an agent is an agent, whatever model it uses (never local; the label only)
+      // an agent is an agent, whatever model it uses (the label only)
       final name = s.id == 'pi' && piModel != null ? 'pi · $piModel' : s.name;
       out.add(
         RadioAiHelper(
@@ -1021,14 +1024,14 @@ class SystemRadioAskRunner implements RadioAskRunner {
         _probeOpenAiServer(
           port: llamaPort,
           prefix: 'llama',
-          labelPrefix: 'Local LLM',
-          note: 'Direct local llama-server model (127.0.0.1:$llamaPort).',
+          labelPrefix: 'llama-server',
+          note: 'llama-server model at 127.0.0.1:$llamaPort.',
         ),
         _probeOpenAiServer(
           port: lmStudioPort,
           prefix: 'lmstudio',
           labelPrefix: 'LM Studio',
-          note: 'Direct local LM Studio model (127.0.0.1:$lmStudioPort).',
+          note: 'LM Studio model at 127.0.0.1:$lmStudioPort.',
         ),
         _probeOllama(),
       ]);
@@ -1037,7 +1040,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       }
     }
 
-    // Automatic's order, local first: llama-server / LM Studio, Ollama, AI agents last
+    // Automatic's order: llama-server / LM Studio, Ollama, AI agents last
     return radioAutomaticOrder(out);
   }
 
@@ -1050,17 +1053,18 @@ class SystemRadioAskRunner implements RadioAskRunner {
           name: 'Ollama · $id',
           installed: true,
           ready: true,
-          note: radioOllamaNote,
+          note: 'Ollama model at 127.0.0.1:$ollamaPort.',
           verified: true,
+          address: '127.0.0.1:$ollamaPort',
         ),
     ];
   }
 
-  /// The chat models Ollama has on this PC. Its cloud models (`remote_host` /
+  /// The chat models Ollama lists as its own. Its cloud models (`remote_host` /
   /// `remote_model`, a `-cloud` / `:cloud` tag) are left out: Ollama forwards those to
-  /// ollama.com, off this PC, so they are neither listed nor used. A best-effort filter
-  /// only: the model behind a name can change before the chat request, so Ollama is never
-  /// counted as local ([radioHelperIsLocal], [radioOllamaNote]).
+  /// ollama.com, so they are neither listed nor used. A best-effort filter
+  /// only: the model behind a name can change before the chat request, and any helper may
+  /// pass a question on, so nothing is promised about where a question ends up.
   Future<List<String>> _ollamaLocalModels() async {
     final data = await _probeLoopbackJson(ollamaPort, '/api/tags');
     final models = data is Map ? data['models'] : null;
@@ -1102,6 +1106,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
           ready: true,
           note: note,
           verified: true,
+          address: '127.0.0.1:$port',
         ),
       );
     }
@@ -1162,6 +1167,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
     bool includeFavorites = false,
     bool includePrivateNames = false,
     Map<String, RadioStation>? verifiedStations,
+    String? favoritesApprovedFor,
   }) async {
     // If the previous request was just cancelled, wait briefly for its cleanup to finish.
     if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
@@ -1171,10 +1177,11 @@ class SystemRadioAskRunner implements RadioAskRunner {
         // Fall through to busy check below.
       }
     }
-    // saved favorites and private station names only ever go to a local model server
-    // (llama-server, LM Studio), never to Ollama or an agent
-    if ((includeFavorites || includePrivateNames) && !radioHelperIsLocal(helperId)) {
-      throw RadioAiError(radioAiLocalOnlyError);
+    // saved favorites and private station names only go to the helper the user approved
+    // for them (an approval names its helper; no locality test)
+    if ((includeFavorites || includePrivateNames) &&
+        !radioPrivateDataApproved(helperId, favoritesApprovedFor)) {
+      throw RadioAiError(radioAiNotApprovedError);
     }
     if (_busy) throw RadioAiError('Another Ask AI request is already running.');
     final trimmedPrompt = userPrompt.trim();
@@ -1261,11 +1268,12 @@ class SystemRadioAskRunner implements RadioAskRunner {
     required String helperName,
     required String prompt,
     Map<String, Object?>? schema,
-    bool requireLocal = false,
+    bool withFavorites = false,
+    String? favoritesApprovedFor,
   }) async {
-    // Ollama and agents are never local, whatever model they use: refused before anything runs
-    if (requireLocal && !radioHelperIsLocal(helperId)) {
-      throw RadioAiError(radioAiLocalOnlyError);
+    // saved favorites only go to the helper the user approved: refused before anything runs
+    if (withFavorites && !radioPrivateDataApproved(helperId, favoritesApprovedFor)) {
+      throw RadioAiError(radioAiNotApprovedError);
     }
     if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
       try {
@@ -1345,23 +1353,23 @@ class SystemRadioAskRunner implements RadioAskRunner {
     Map<String, Object?>? schema,
   }) async {
     if (!_isValidChatModel(model)) {
-      throw RadioAiError('Unknown local model.');
+      throw RadioAiError('$serverName: unknown model.');
     }
     if (port <= 0 || port >= 65536) {
-      throw RadioAiError('Invalid local LLM port.');
+      throw RadioAiError('$serverName: invalid port.');
     }
     final isOllama = kind == 'ollama';
     // a server that is down is an error: Maprisma Radio never starts one (no ollama.service)
     final trusted = (trustPort ?? loopbackPortTrusted)(port);
     if (trusted == null) throw RadioAiError('$serverName is not running.');
-    if (!trusted) throw RadioAiError('Port $port is not your local LLM server.');
+    if (!trusted) throw RadioAiError('Port $port is not your $serverName.');
     if (isOllama) {
-      // best effort, not a "stays local" promise (Ollama is never local): only a model
-      // Ollama lists on this PC; it forwards its cloud models to ollama.com
+      // best effort, no promise: only a model Ollama lists as its own; it forwards its
+      // cloud models to ollama.com
       final have = await _ollamaLocalModels();
       if (token.cancelled) throw RadioAiError('Request cancelled.');
       if (!have.contains(model) && !have.contains('$model:latest')) {
-        throw RadioAiError('Ollama: not a model on this PC (cloud models are not used).');
+        throw RadioAiError('Ollama: not one of its own models (cloud models are not used).');
       }
     }
     final path = isOllama ? '/api/chat' : '/v1/chat/completions';
@@ -1407,7 +1415,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       final res = await req.close().timeout(timeout);
       if (token.cancelled) throw RadioAiError('Request cancelled.');
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw RadioAiError('Local LLM returned HTTP ${res.statusCode}.');
+        throw RadioAiError('$serverName returned HTTP ${res.statusCode}.');
       }
       final rawBytes = await _readBoundedHttp(
         res,
@@ -1424,10 +1432,10 @@ class SystemRadioAskRunner implements RadioAskRunner {
       try {
         decoded = jsonDecode(utf8.decode(rawBytes, allowMalformed: true));
       } on FormatException {
-        throw RadioAiError('Invalid JSON reply from local LLM.');
+        throw RadioAiError('Invalid JSON reply from $serverName.');
       }
       if (decoded is! Map) {
-        throw RadioAiError('Invalid JSON reply from local LLM.');
+        throw RadioAiError('Invalid JSON reply from $serverName.');
       }
       String? content;
       if (isOllama) {
@@ -1445,7 +1453,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
         }
       }
       if (content == null || content.trim().isEmpty) {
-        throw RadioAiError('Empty reply from local LLM.');
+        throw RadioAiError('Empty reply from $serverName.');
       }
       if (utf8.encode(content).length > radioAskMaxOutputBytes) {
         throw RadioAiError('The AI answer exceeded the size limit.');
@@ -1457,7 +1465,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       rethrow;
     } on Object catch (e) {
       if (token.cancelled) throw RadioAiError('Request cancelled.');
-      throw RadioAiError('Local LLM request failed: $e');
+      throw RadioAiError('$serverName request failed: $e');
     } finally {
       client.close(force: true);
       if (identical(_activeHttpClient, client)) _activeHttpClient = null;
@@ -1924,8 +1932,17 @@ class FakeRadioAskRunner implements RadioAskRunner {
     Map<String, Object?>? schema,
   })? onAskRaw;
 
-  /// Every [askRaw] call (prompt, schema, helper, requireLocal).
-  final List<({String prompt, Map<String, Object?>? schema, String helperId, bool requireLocal})> rawCalls =
+  /// Every [askRaw] call (prompt, schema, helper, withFavorites, favoritesApprovedFor).
+  final List<
+    ({
+      String prompt,
+      Map<String, Object?>? schema,
+      String helperId,
+      bool withFavorites,
+      String? favoritesApprovedFor,
+    })
+  >
+  rawCalls =
       [];
   bool _busy = false;
   _AskToken? _activeToken;
@@ -1969,11 +1986,18 @@ class FakeRadioAskRunner implements RadioAskRunner {
     required String helperName,
     required String prompt,
     Map<String, Object?>? schema,
-    bool requireLocal = false,
+    bool withFavorites = false,
+    String? favoritesApprovedFor,
   }) async {
-    rawCalls.add((prompt: prompt, schema: schema, helperId: helperId, requireLocal: requireLocal));
-    if (requireLocal && !radioHelperIsLocal(helperId)) {
-      throw RadioAiError(radioAiLocalOnlyError);
+    rawCalls.add((
+      prompt: prompt,
+      schema: schema,
+      helperId: helperId,
+      withFavorites: withFavorites,
+      favoritesApprovedFor: favoritesApprovedFor,
+    ));
+    if (withFavorites && !radioPrivateDataApproved(helperId, favoritesApprovedFor)) {
+      throw RadioAiError(radioAiNotApprovedError);
     }
     if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
       await _activeCleanup;
@@ -2028,7 +2052,12 @@ class FakeRadioAskRunner implements RadioAskRunner {
     bool includeFavorites = false,
     bool includePrivateNames = false,
     Map<String, RadioStation>? verifiedStations,
+    String? favoritesApprovedFor,
   }) async {
+    if ((includeFavorites || includePrivateNames) &&
+        !radioPrivateDataApproved(helperId, favoritesApprovedFor)) {
+      throw RadioAiError(radioAiNotApprovedError);
+    }
     if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
       await _activeCleanup;
     }

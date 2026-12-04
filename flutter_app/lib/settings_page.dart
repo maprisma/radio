@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:maprisma_ui/settings.dart';
 
+import 'ai_destination.dart';
 import 'guide_updates_section.dart';
 import 'radio_model.dart';
 
@@ -64,7 +65,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
       settings,
       activeHelper,
     );
-    // saved favorites only ever go to a local model server, never to an agent
+    // saved favorites only go to a helper the user approved (the approval names it)
     final activeConsentKey = aiHelperConsentKey(activeHelper);
     final showFavConfirm =
         !aiTypedOnly &&
@@ -83,23 +84,18 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
         '',
         autoResolved != null
             ? trf('Automatic ({0})', [
-                autoResolved.local
-                    ? trf('{0} · Local', [autoResolved.name])
-                    : autoResolved.name,
+                autoResolved.name,
               ])
             : tr('Automatic'),
       ),
       for (final h in readyHelpers)
-        (h.id, h.local ? trf('{0} · Local', [h.name]) : h.name),
+        (h.id, h.name),
     ];
     if (aiHelperValue.isNotEmpty &&
         !aiHelperChoices.any((c) => c.$1 == aiHelperValue)) {
       aiHelperChoices.add((aiHelperValue, aiHelperValue));
     }
-    final readyNames = [
-      for (final h in readyHelpers)
-        h.local ? trf('{0} · Local', [h.name]) : h.name,
-    ];
+    final readyNames = [for (final h in readyHelpers) h.name];
     final aiStatusDescription = model.aiHelpersLoading
         ? tr('Checking AI helpers…')
         : (readyNames.isEmpty
@@ -276,7 +272,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                     key: const ValueKey('settings-ai-enabled'),
                     title: tr('Ask AI'),
                     description: tr(
-                      'Topics scout, station finder, now playing context, and listening briefings via an AI agent or local LLM',
+                      'Topics scout, station finder, now playing context, and listening briefings via an AI agent or a model server (llama-server, LM Studio, Ollama)',
                     ),
                     value: aiMode,
                     choices: [
@@ -293,7 +289,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                     key: const ValueKey('settings-ai-helper'),
                     title: tr('AI helper'),
                     description: tr(
-                      'Choose an AI agent, a local LLM (llama-server, LM Studio) or Ollama. Automatic takes llama-server or LM Studio first, then Ollama, then an AI agent.',
+                      'Choose an AI agent or a model server (llama-server, LM Studio, Ollama). Automatic takes llama-server or LM Studio first, then Ollama, then an AI agent. Any of them may pass a question on to other services; Maprisma Radio cannot check this.',
                     ),
                     value: aiHelperValue,
                     choices: aiHelperChoices,
@@ -322,7 +318,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                     key: const ValueKey('settings-ai-token-hint'),
                     title: tr('Show token usage hint'),
                     description: tr(
-                      'Display a closable note on the Ask AI screen when using an AI agent or Ollama',
+                      'Display a closable note about plan limits and API tokens on the Ask AI screen when using an AI agent',
                     ),
                     value: aiTokenHint,
                     onChanged: (v) => onSetting('ai_token_hint', v),
@@ -343,7 +339,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                     key: const ValueKey('settings-ai-share-favorites'),
                     title: tr('Include saved favorites in Ask AI'),
                     description: tr(
-                      'Saved favorites are only sent to llama-server or LM Studio on this PC, never to Ollama (it can forward a question to a cloud model) or AI agents.',
+                      'Saved favorites are only sent to an AI helper you approved for them. The approval names the helper; another helper asks again.',
                     ),
                     value: aiShareFavorites,
                     onChanged: (aiTypedOnly || activeConsentKey.isEmpty)
@@ -362,63 +358,15 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                   if (showFavConfirm)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                      child: Container(
-                        key: const ValueKey('settings-ai-fav-confirm'),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: scheme.primary.withValues(alpha: 0.08),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: scheme.primary.withValues(alpha: 0.35),
-                          ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              trf('Send saved favorites to {0}?', [
-                                activeHelper.name,
-                              ]),
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              trf(
-                                'This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent.',
-                                [activeHelper.name],
-                              ),
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 6,
-                              children: [
-                                OutlinedButton(
-                                  key: const ValueKey('settings-ai-fav-cancel'),
-                                  onPressed: () => setState(
-                                    () => _pendingFavConfirmKey = null,
-                                  ),
-                                  child: Text(tr('Cancel')),
-                                ),
-                                FilledButton(
-                                  key: const ValueKey('settings-ai-fav-accept'),
-                                  onPressed: () {
-                                    setState(
-                                      () => _pendingFavConfirmKey = null,
-                                    );
-                                    onSetting('ai_share_favorites', true);
-                                  },
-                                  child: Text(tr('Include favorites')),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
+                      child: FavoritesApprovalCard(
+                        keyPrefix: 'settings-ai',
+                        helper: activeHelper,
+                        onCancel: () =>
+                            setState(() => _pendingFavConfirmKey = null),
+                        onApprove: () {
+                          setState(() => _pendingFavConfirmKey = null);
+                          onSetting('ai_share_favorites', true);
+                        },
                       ),
                     ),
                 ],

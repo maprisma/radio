@@ -207,8 +207,8 @@ ProgrammeSource? _sourceOf(ProgrammeService service, KnownStation k) {
 
 /// The hits Pass 2 may send to the helper for ranking.
 ///
-/// [withFavorites] (saved favorites confirmed for a local model server): every hit. Otherwise
-/// (always for an AI agent) only public registry stations, never a favorite's own entry
+/// [withFavorites] (saved favorites approved for the helper that is asked): every hit.
+/// Otherwise only public registry stations, never a favorite's own entry
 /// (`fav:<uuid>`, e.g. an AzuraCast stream); with no station named ([stationsNamed] false),
 /// only those of [localeCountry] — none when it is unknown, so nothing derived from the
 /// favorites' countries is sent (the hits stay in their own order instead).

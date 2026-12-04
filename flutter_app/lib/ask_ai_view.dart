@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
+import 'ai_destination.dart';
 import 'programme_answer_card.dart';
 import 'radio_model.dart';
 import 'theme.dart';
@@ -235,8 +236,12 @@ class _AskAiViewState extends State<AskAiView> {
       widget.settings,
       activeHelper,
     );
-    // saved favorites only ever go to a local model server, never to an agent
+    // saved favorites only go to a helper the user approved for them (any helper may be
+    // approved; the approval names it, so another helper asks again)
     final activeConsentKey = aiHelperConsentKey(activeHelper);
+    final missingHelper = model.aiHelpersLoaded && !model.aiHelpersLoading
+        ? model.missingAiHelper(widget.settings)
+        : null;
     final favoritesAllowed = activeConsentKey.isNotEmpty;
     final showFavConfirm =
         !busy &&
@@ -299,6 +304,7 @@ class _AskAiViewState extends State<AskAiView> {
                       helpers: model.readyAiHelpers,
                       activeHelper: activeHelper,
                       sharedHelperId: model.sharedAiHelper,
+                      missingHelperId: missingHelper,
                       selectedHelperId: normalizeAiHelperSetting(
                         widget.settings['ai_helper'],
                       ),
@@ -312,12 +318,34 @@ class _AskAiViewState extends State<AskAiView> {
                 ),
                 const SizedBox(height: 10),
 
-                // Token hint card (closable; only when non-local helper & setting on): an
-                // agent's tokens, or for Ollama that it may forward to a cloud model
+                // A chosen helper that is not ready: an error, never replaced by another one
+                if (missingHelper != null && enabled) ...[
+                  Container(
+                    key: const ValueKey('ask-ai-missing-helper'),
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                    decoration: BoxDecoration(
+                      color: scheme.errorContainer.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(radii.control),
+                      border: Border.all(
+                        color: scheme.error.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Text(
+                      trf(
+                        '{0} is not available. Start it or choose another AI helper in Settings › AI, then refresh.',
+                        [missingHelper],
+                      ),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+
+                // Token hint card (closable; an AI agent's plan limits or API tokens; the
+                // setting hides only this cost note, never the destination below)
                 if (showTokenHint && activeHelper != null) ...[
                   _TokenHintCard(
                     helperName: activeHelper.name,
-                    ollama: radioHelperIsOllama(activeHelper.id),
                     onClose: model.dismissTokenHint,
                     onDontShowAgain: () {
                       model.dismissTokenHint();
@@ -461,61 +489,27 @@ class _AskAiViewState extends State<AskAiView> {
                 ),
                 const SizedBox(height: 10),
 
-                // Inline confirmation before sending saved favorites to an AI helper
+                // Inline approval before saved favorites go to this helper: names the
+                // destination and carries the forwarding warning
                 if (showFavConfirm) ...[
-                  Container(
-                    key: const ValueKey('ask-ai-fav-confirm'),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: scheme.primary.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(radii.control),
-                      border: Border.all(
-                        color: scheme.primary.withValues(alpha: 0.35),
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          trf('Send saved favorites to {0}?', [activeHelper.name]),
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          trf(
-                            'This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent.',
-                            [activeHelper.name],
-                          ),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: [
-                            OutlinedButton(
-                              key: const ValueKey('ask-ai-fav-cancel'),
-                              onPressed: () =>
-                                  setState(() => _pendingFavConfirmKey = null),
-                              child: Text(tr('Cancel')),
-                            ),
-                            FilledButton(
-                              key: const ValueKey('ask-ai-fav-accept'),
-                              onPressed: () {
-                                setState(() => _pendingFavConfirmKey = null);
-                                widget.onSetting('ai_share_favorites', true);
-                              },
-                              child: Text(tr('Include favorites')),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
+                  FavoritesApprovalCard(
+                    keyPrefix: 'ask-ai',
+                    helper: activeHelper,
+                    radius: radii.control,
+                    onCancel: () =>
+                        setState(() => _pendingFavConfirmKey = null),
+                    onApprove: () {
+                      setState(() => _pendingFavConfirmKey = null);
+                      widget.onSetting('ai_share_favorites', true);
+                    },
                   ),
+                  const SizedBox(height: 10),
+                ],
+
+                // Where the question goes, before it is sent: always shown (the token
+                // hint setting never hides it)
+                if (activeHelper != null) ...[
+                  AiDestinationNote(helper: activeHelper),
                   const SizedBox(height: 10),
                 ],
 
@@ -617,13 +611,9 @@ class _AskAiViewState extends State<AskAiView> {
                           if (_category == RadioAiCategory.programme &&
                               activeHelper != null)
                             Tooltip(
-                              message: favoritesAllowed
-                                  ? tr(
-                                      'Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.',
-                                    )
-                                  : tr(
-                                      'Saved favorites are only sent to llama-server or LM Studio on this PC, never to Ollama (it can forward a question to a cloud model) or AI agents.',
-                                    ),
+                              message: tr(
+                                'Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts. Only after you approve this helper for them; another helper asks again.',
+                              ),
                               child: InkWell(
                                 borderRadius: BorderRadius.circular(6),
                                 onTap: (busy || typedOnly || !favoritesAllowed)
@@ -832,6 +822,7 @@ class _HelperSelectorBar extends StatelessWidget {
     required this.helpers,
     required this.activeHelper,
     required this.sharedHelperId,
+    this.missingHelperId,
     required this.selectedHelperId,
     required this.loading,
     required this.busy,
@@ -843,6 +834,9 @@ class _HelperSelectorBar extends StatelessWidget {
   final List<RadioAiHelper> helpers;
   final RadioAiHelper? activeHelper;
   final String sharedHelperId;
+
+  /// The chosen helper (here or in Maprisma Settings) when it is not ready, else null.
+  final String? missingHelperId;
   final String selectedHelperId;
   final bool loading;
   final bool busy;
@@ -850,8 +844,7 @@ class _HelperSelectorBar extends StatelessWidget {
   final VoidCallback onRefresh;
   final VoidCallback onOpenSettings;
 
-  static String _helperDisplayLabel(RadioAiHelper h) =>
-      h.local ? trf('{0} · Local', [h.name]) : h.name;
+  static String _helperDisplayLabel(RadioAiHelper h) => h.name;
 
   @override
   Widget build(BuildContext context) {
@@ -872,13 +865,17 @@ class _HelperSelectorBar extends StatelessWidget {
       sharedHelper: sharedHelperId,
       helpers: helpers,
     );
-    final autoLabel = autoResolved != null
+    final missing = missingHelperId;
+    final autoLabel = normalizedSelected.isEmpty && missing != null
+        ? trf('{0} (not available)', [missing])
+        : autoResolved != null
         ? trf('Automatic ({0})', [_helperDisplayLabel(autoResolved)])
         : tr('Automatic');
 
+    // the bool: a model server (llama-server, LM Studio, Ollama), for its icon only
     final choices = <(String, String, bool)>[
-      ('', autoLabel, autoResolved?.local ?? false),
-      for (final h in helpers) (h.id, _helperDisplayLabel(h), h.local),
+      ('', autoLabel, autoResolved?.modelServer ?? false),
+      for (final h in helpers) (h.id, _helperDisplayLabel(h), h.modelServer),
     ];
     if (normalizedSelected.isNotEmpty &&
         !choices.any((c) => c.$1 == normalizedSelected)) {
@@ -945,18 +942,18 @@ class _HelperSelectorBar extends StatelessWidget {
                           fontWeight: FontWeight.w600,
                         ),
                         items: [
-                          for (final (id, label, isLocal) in choices)
+                          for (final (id, label, isServer) in choices)
                             DropdownMenuItem<String>(
                               value: id,
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Icon(
-                                    isLocal
-                                        ? Icons.computer_rounded
+                                    isServer
+                                        ? Icons.dns_rounded
                                         : Icons.auto_awesome_outlined,
                                     size: 14,
-                                    color: isLocal
+                                    color: isServer
                                         ? marks.running
                                         : scheme.onSurfaceVariant,
                                   ),
@@ -1033,13 +1030,9 @@ class _TokenHintCard extends StatelessWidget {
     required this.helperName,
     required this.onClose,
     required this.onDontShowAgain,
-    this.ollama = false,
   });
 
   final String helperName;
-
-  /// Ollama: no tokens, but it may forward a question to a cloud model (never "local").
-  final bool ollama;
   final VoidCallback onClose;
   final VoidCallback onDontShowAgain;
 
@@ -1074,9 +1067,7 @@ class _TokenHintCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  ollama
-                      ? trf('Every question goes to {0}', [helperName])
-                      : trf('Uses the tokens of {0}', [helperName]),
+                  trf('Uses the tokens of {0}', [helperName]),
                   key: const ValueKey('ask-ai-token-hint-title'),
                   style: theme.textTheme.bodySmall?.copyWith(
                     fontWeight: FontWeight.w700,
@@ -1084,13 +1075,9 @@ class _TokenHintCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  ollama
-                      ? tr(
-                          'Ollama can forward a question to a cloud model, so Maprisma Radio does not promise that it stays on this PC. For questions that never leave this computer, choose llama-server or LM Studio in Settings › AI.',
-                        )
-                      : tr(
-                          'Each question uses this agent\'s plan limits or API tokens. A local LLM (llama-server, LM Studio) runs on this PC for free in Settings › AI.',
-                        ),
+                  tr(
+                    'Each question uses this agent\'s plan limits or API tokens. llama-server and LM Studio use no API tokens of an online service (Settings › AI).',
+                  ),
                   key: const ValueKey('ask-ai-token-hint-body'),
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,

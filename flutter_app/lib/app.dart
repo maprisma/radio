@@ -329,7 +329,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   void setSetting(String key, Object? value) {
     try {
       if (key == 'ai_share_favorites') {
-        // consent exists only for a local model server (agents never get favorites)
+        // the approval names the helper it was given for (any helper; no locality test)
         final consent = value == true
             ? aiHelperConsentKey(model.activeAiHelper(settings))
             : '';

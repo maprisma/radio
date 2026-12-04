@@ -45,34 +45,46 @@ bool validAiSetting(String key, Object? value) => switch (key) {
   _ => false,
 };
 
-/// Whether [helperId] is a local model server that Maprisma Radio itself talks to over
-/// loopback HTTP and that runs every model on this PC: llama-server (`llama:`) and
-/// LM Studio (`lmstudio:`), decided by the id alone.
+/// Whether [helperId] is a llama-server (`llama:`) or LM Studio (`lmstudio:`) model: the
+/// first tier of Automatic's order, decided by the id alone.
 ///
-/// Ollama (`ollama:`) is never local (0.9.8): its daemon can forward a question to a cloud
-/// model, and its `/api/chat` takes a bare model name with no local-only switch, so no
-/// check before the send can hold for the send itself. AI agents (Claude Code, Codex,
-/// Hermes, pi and every other CLI) are never local either, whatever model they are set up
-/// with: their final endpoint is theirs to choose. Saved favorites and private station
-/// names never go to Ollama or an agent.
-bool radioHelperIsLocal(String helperId) {
+/// A tier for the order only, never a promise (0.9.8): a model server on this PC can still
+/// pass a question on (a local proxy, a cloud model behind it), so no text, consent or
+/// data rule depends on it. Saved favorites and private station names go only to a helper
+/// the user approved for them ([aiHelperConsentKey]).
+bool radioHelperIsModelServer(String helperId) {
   for (final prefix in const ['llama:', 'lmstudio:']) {
     if (helperId.startsWith(prefix) && helperId.length > prefix.length) return true;
   }
   return false;
 }
 
-/// Whether [helperId] is an Ollama model (`ollama:<model>`): its own tier, never local.
+/// Whether [helperId] is an Ollama model (`ollama:<model>`): Automatic's second tier.
 bool radioHelperIsOllama(String helperId) =>
     helperId.startsWith('ollama:') && helperId.length > 'ollama:'.length;
 
-/// 0 a local model server (llama-server / LM Studio), 1 Ollama, 2 an AI agent: by id alone.
+/// 0 llama-server / LM Studio, 1 Ollama, 2 an AI agent: by id alone (the order only).
 int radioHelperTier(String helperId) =>
-    radioHelperIsLocal(helperId) ? 0 : (radioHelperIsOllama(helperId) ? 1 : 2);
+    radioHelperIsModelServer(helperId) ? 0 : (radioHelperIsOllama(helperId) ? 1 : 2);
 
-/// [helpers] in Automatic's order, local first: llama-server / LM Studio, then Ollama, AI
-/// agents last (stable within a tier; the same order as maprisma-kit's `resolveSharedHelper`). Every list and every pick goes through it, so the helper lists,
-/// the shown helper, Automatic and the helper that is asked always agree.
+/// Default loopback ports of the model servers Maprisma Radio talks to.
+const radioLlamaPort = 8080;
+const radioLmStudioPort = 1234;
+const radioOllamaPort = 11434;
+
+/// The server behind a model-server helper id (`llama-server`, `LM Studio`, `Ollama`), or
+/// null for an AI agent.
+String? radioHelperServerName(String helperId) {
+  if (helperId.startsWith('llama:')) return 'llama-server';
+  if (helperId.startsWith('lmstudio:')) return 'LM Studio';
+  if (radioHelperIsOllama(helperId)) return 'Ollama';
+  return null;
+}
+
+/// [helpers] in Automatic's order: llama-server / LM Studio, then Ollama, AI agents last
+/// (stable within a tier; the same order as maprisma-kit's `resolveSharedHelper`). Every
+/// list and every pick goes through it, so the helper lists, the shown helper, Automatic
+/// and the helper that is asked always agree.
 List<RadioAiHelper> radioAutomaticOrder(Iterable<RadioAiHelper> helpers) {
   final tiers = [<RadioAiHelper>[], <RadioAiHelper>[], <RadioAiHelper>[]];
   for (final h in helpers) {
@@ -81,18 +93,33 @@ List<RadioAiHelper> radioAutomaticOrder(Iterable<RadioAiHelper> helpers) {
   return [...tiers[0], ...tiers[1], ...tiers[2]];
 }
 
-/// Consent key for saved favorites sharing with [helper]: only local model servers
-/// (llama-server, LM Studio) have one (`'<id>|local'`); Ollama and agents get `''`
-/// (there is nothing to consent to). Switching helpers needs fresh confirmation;
-/// consents saved for agents or Ollama by older versions (`'pi|local'`,
-/// `'claude|cloud'`, `'ollama:…|local'` …) never match again and are cleared.
+/// Suffix of a saved-favorites approval (0.9.8). Approvals of older versions (`'<id>|local'`,
+/// `'<id>|cloud'`) were granted because a helper counted as local; they never match again
+/// and are cleared, so the user is asked again.
+const radioFavoritesApprovalSuffix = '|approved';
+
+/// Approval key for sending saved favorites to [helper]: `'<id>|approved'` for every
+/// helper (a model server, Ollama or an AI agent alike; no locality test), `''` without
+/// one. The approval names its helper, so another helper needs a fresh approval.
 String aiHelperConsentKey(RadioAiHelper? helper) {
   final id = helper?.id.trim() ?? '';
-  return id.isNotEmpty && radioHelperIsLocal(id) ? '$id|local' : '';
+  return id.isEmpty ? '' : '$id$radioFavoritesApprovalSuffix';
 }
 
-/// Whether saved favorites sharing was confirmed for [activeHelper], a local model
-/// server (always false for Ollama and agents).
+/// The helper id the user approved for saved favorites, or `''` (none, an approval of an
+/// older version, or "Only send what I typed" on).
+String approvedFavoritesHelperId(Map<String, dynamic> settings) {
+  if (settings['ai_share_favorites'] != true || settings['ai_typed_only'] == true) {
+    return '';
+  }
+  final raw = settings['ai_share_favorites_helper'];
+  if (raw is! String) return '';
+  final key = raw.trim();
+  if (!key.endsWith(radioFavoritesApprovalSuffix)) return '';
+  return key.substring(0, key.length - radioFavoritesApprovalSuffix.length);
+}
+
+/// Whether saved favorites sharing was approved for [activeHelper] itself.
 bool aiShareFavoritesMatchesHelper(
   Map<String, dynamic> settings,
   RadioAiHelper? activeHelper,
@@ -126,6 +153,7 @@ class RadioAiHelper {
     this.ready = false,
     this.note = '',
     this.verified = false,
+    this.address = '',
   });
 
   final String id;
@@ -134,9 +162,26 @@ class RadioAiHelper {
   final bool ready;
   final String note;
 
-  /// A local model server (by id only, [radioHelperIsLocal]); Ollama and agents never are.
-  bool get local => radioHelperIsLocal(id);
+  /// A llama-server, LM Studio or Ollama model ([radioHelperServerName]); the kind only,
+  /// never a promise about where a question goes next.
+  bool get modelServer => radioHelperServerName(id) != null;
   final bool verified;
+
+  /// `host:port` of a model server's model (`127.0.0.1:8080`), `''` for an AI agent.
+  final String address;
+
+  /// Where a question to this helper is sent: the model server's loopback address (its
+  /// default port when discovery left none), `''` for an AI agent.
+  String get destinationAddress {
+    if (address.isNotEmpty) return address;
+    final port = switch (radioHelperServerName(id)) {
+      'llama-server' => radioLlamaPort,
+      'LM Studio' => radioLmStudioPort,
+      'Ollama' => radioOllamaPort,
+      _ => 0,
+    };
+    return port == 0 ? '' : '127.0.0.1:$port';
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -147,10 +192,11 @@ class RadioAiHelper {
           other.installed == installed &&
           other.ready == ready &&
           other.note == note &&
-          other.verified == verified);
+          other.verified == verified &&
+          other.address == address);
 
   @override
-  int get hashCode => Object.hash(id, name, installed, ready, note, verified);
+  int get hashCode => Object.hash(id, name, installed, ready, note, verified, address);
 }
 
 /// Returns only helpers that are ready to answer right now, in Automatic's order

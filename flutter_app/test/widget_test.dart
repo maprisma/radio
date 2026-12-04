@@ -828,7 +828,7 @@ void main() {
   );
 
   testWidgets(
-    'Ask AI: category switch, example fill-only, inline local LLM selector, mock answer, and action chip jump to Topics & Stations',
+    'Ask AI: category switch, example fill-only, inline helper selector, destination note, mock answer, and action chip jump to Topics & Stations',
     (tester) async {
       final paths = RadioPaths(
         configDir: p.join(tmp.path, 'config-ai'),
@@ -853,7 +853,7 @@ void main() {
           ),
           RadioAiHelper(
             id: 'llama:qwen3',
-            name: 'Local LLM · qwen3',
+            name: 'llama-server · qwen3',
             installed: true,
             ready: true,
             verified: true,
@@ -906,11 +906,20 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(AskAiView), findsOneWidget);
-      // Automatic is local first (llama-server here): no token hint
-      expect(find.text('Automatic (Local LLM · qwen3 · Local)'), findsOneWidget);
+      // Automatic takes llama-server first: no token hint, but the destination and the
+      // forwarding warning are always shown (no "Local" label anywhere)
+      expect(find.text('Automatic (llama-server · qwen3)'), findsOneWidget);
+      expect(find.textContaining('· Local'), findsNothing);
       expect(find.byKey(const ValueKey('ask-ai-token-hint')), findsNothing);
+      expect(find.text('Your question goes to llama-server · qwen3 at 127.0.0.1:8080.'), findsOneWidget);
+      expect(
+        find.text('llama-server may pass your question on to other services (for example a cloud model); Maprisma Radio cannot check this.'),
+        findsOneWidget,
+      );
 
-      // Token hint is visible when a cloud helper (Claude Code) is chosen
+      // Token hint is visible when an AI agent (Claude Code) is chosen
+      await tester.ensureVisible(find.byKey(const ValueKey('ask-ai-helper-selector')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('ask-ai-helper-selector')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Claude Code').last);
@@ -924,12 +933,17 @@ void main() {
       expect(find.byKey(const ValueKey('ask-category-now_playing')), findsOneWidget);
       expect(find.byKey(const ValueKey('ask-category-briefing')), findsOneWidget);
 
+      // (the page is taller than the window now: let the composer's scroll-into-view settle)
       await tester.tap(find.byKey(const ValueKey('ask-category-stations')));
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const ValueKey('ask-category-topics')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('ask-category-topics')));
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pumpAndSettle();
 
       // Clicking an example fills the composer WITHOUT sending
+      await tester.ensureVisible(find.byKey(const ValueKey('ask-example-topics-0')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('ask-example-topics-0')));
       await tester.pump(const Duration(milliseconds: 50));
       expect(fakeAi.calls, isEmpty);
@@ -938,6 +952,9 @@ void main() {
       expect(drafted, isNotEmpty);
 
       // Opening Settings and returning preserves draft & renders cleanly at 440x400 with zero overflow
+      // back to the top of the Ask AI page (the composer scrolled into view)
+      await tester.drag(find.byKey(const ValueKey('ask-ai-scroll')), const Offset(0, 2000));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('ask-ai-open-settings')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Back to globe'));
@@ -952,32 +969,39 @@ void main() {
       tester.view.physicalSize = const Size(1400, 860);
       await tester.pump(const Duration(milliseconds: 50));
 
-      // Ollama (0.9.8: never local): no "Local" label, and the hint says it may forward to a cloud model
+      // Ollama: its address and the forwarding warning, also with the token hint off
+      services.settings.set('ai_token_hint', false);
+      await tester.ensureVisible(find.byKey(const ValueKey('ask-ai-helper-selector')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('ask-ai-helper-selector')));
       await tester.pumpAndSettle();
       expect(find.text('Ollama · llama3.2 · Local'), findsNothing);
       await tester.tap(find.text('Ollama · llama3.2').last);
       await tester.pumpAndSettle();
       expect(services.settings.read()['ai_helper'], 'ollama:llama3.2');
-      expect(find.byKey(const ValueKey('ask-ai-token-hint')), findsOneWidget);
-      expect(find.text('Every question goes to Ollama · llama3.2'), findsOneWidget);
+      expect(find.byKey(const ValueKey('ask-ai-token-hint')), findsNothing);
+      expect(find.text('Your question goes to Ollama · llama3.2 at 127.0.0.1:11434.'), findsOneWidget);
       expect(
-        find.text(
-          'Ollama can forward a question to a cloud model, so Maprisma Radio does not promise that it stays on this PC. For questions that never leave this computer, choose llama-server or LM Studio in Settings › AI.',
-        ),
+        find.text('Ollama may pass your question on to other services (for example a cloud model); Maprisma Radio cannot check this.'),
         findsOneWidget,
       );
+      services.settings.set('ai_token_hint', true);
 
-      // Select local LLM (llama-server) directly on AskAiView -> persists ai_helper & hides token hint
+      // Select llama-server directly on AskAiView -> persists ai_helper, no token hint
+      await tester.ensureVisible(find.byKey(const ValueKey('ask-ai-helper-selector')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('ask-ai-helper-selector')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Local LLM · qwen3 · Local').last);
+      await tester.tap(find.text('llama-server · qwen3').last);
       await tester.pumpAndSettle();
 
       expect(services.settings.read()['ai_helper'], 'llama:qwen3');
       expect(find.byKey(const ValueKey('ask-ai-token-hint')), findsNothing);
+      expect(find.byKey(const ValueKey('ask-ai-destination')), findsOneWidget);
 
-      // Submit via Ask button -> uses selected local LLM and renders plain text + action chips
+      // Submit via Ask button -> uses llama-server and renders plain text + action chips
+      await tester.ensureVisible(find.byKey(const ValueKey('ask-ai-submit')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('ask-ai-submit')));
       await tester.pumpAndSettle();
 
@@ -1065,20 +1089,34 @@ void main() {
       expect(find.byKey(const ValueKey('settings-ai-helper')), findsOneWidget);
       expect(find.byKey(const ValueKey('settings-ai-token-hint')), findsOneWidget);
 
-      // Saved favorites never go to an agent (Claude Code here): the switch is greyed out
+      // Saved favorites go only to a helper the user approved (Claude Code here, an agent:
+      // no locality test); the approval names it, warns, and can be withdrawn
       final shareFav = find.byKey(const ValueKey('settings-ai-share-favorites'));
       await tester.ensureVisible(shareFav);
       await tester.pump(const Duration(milliseconds: 80));
       expect(
-        tester.widget<Switch>(find.descendant(of: shareFav, matching: find.byType(Switch))).onChanged,
-        isNull,
-      );
-      expect(
         find.text(
-          'Saved favorites are only sent to llama-server or LM Studio on this PC, never to Ollama (it can forward a question to a cloud model) or AI agents.',
+          'Saved favorites are only sent to an AI helper you approved for them. The approval names the helper; another helper asks again.',
         ),
         findsOneWidget,
       );
+      await tester.tap(find.descendant(of: shareFav, matching: find.byType(Switch)));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byKey(const ValueKey('settings-ai-fav-confirm')), findsOneWidget);
+      expect(find.text('Send saved favorites to Claude Code?'), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-ai-fav-warning')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const ValueKey('settings-ai-fav-accept')));
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(find.byKey(const ValueKey('settings-ai-fav-accept')));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(services.settings.read()['ai_share_favorites'], isTrue);
+      expect(services.settings.read()['ai_share_favorites_helper'], 'claude|approved');
+      await tester.ensureVisible(shareFav);
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(find.descendant(of: shareFav, matching: find.byType(Switch)));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(services.settings.read()['ai_share_favorites'], isFalse);
+      expect(services.settings.read()['ai_share_favorites_helper'], '');
 
       // Toggle token usage hint off (the AI section sits below Programme guides & stations)
       await tester.ensureVisible(find.byKey(const ValueKey('settings-ai-token-hint')));

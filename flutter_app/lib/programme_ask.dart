@@ -226,12 +226,15 @@ class ProgrammeAsk {
     required this.current,
     this.typedOnly = false,
     this.includeFavorites = false,
+    this.favoritesApprovedFor = '',
   }) : registry = model.programmes.registry {
-    // Saved favorites (names, nicknames, their stations) only take part when they are shared
-    // with a local model server; otherwise (always for Ollama or an agent) stations resolve through the
-    // public registry alone, so nothing an AI call carries is derived from favorites.
+    // Saved favorites (names, nicknames, their stations) only take part when the user
+    // approved this very helper for them (no locality test); otherwise stations resolve
+    // through the public registry alone, so nothing an AI call carries is derived from
+    // favorites.
     final h = helper;
-    withFavorites = includeFavorites && h != null && radioHelperIsLocal(h.id);
+    withFavorites =
+        includeFavorites && h != null && radioPrivateDataApproved(h.id, favoritesApprovedFor);
     known = buildKnownStations(registry, favorites: withFavorites ? model.favorites : const []);
     index = ProgrammeStationIndex(known);
     parser = ProgrammeRuleParser(index, registry: registry);
@@ -243,13 +246,15 @@ class ProgrammeAsk {
   final String language;
   final bool typedOnly;
 
-  /// Saved favorites are in the prompts: every AI call is sent with `requireLocal`, so
-  /// only a local model server may answer (an agent is refused before it runs and the
-  /// rule parser answers instead).
+  /// Saved favorites sharing is on ("Include saved favorites" and its approval).
   final bool includeFavorites;
 
-  /// [includeFavorites] and a local model server: only then do saved favorites take part
-  /// (station index, search scope, prompts, Pass-2 ranking).
+  /// The helper id the user approved for saved favorites ([approvedFavoritesHelperId]).
+  final String favoritesApprovedFor;
+
+  /// [includeFavorites] and [favoritesApprovedFor] names [helper]: only then do saved
+  /// favorites take part (station index, search scope, prompts, Pass-2 ranking), and every
+  /// AI call says so (`withFavorites`), so the runner refuses any other helper before it runs.
   late final bool withFavorites;
 
   /// False once the request was cancelled or replaced; renewed for every follow-up step
@@ -294,7 +299,8 @@ class ProgrammeAsk {
               previousError: previousError,
             ),
             schema: takesSchema ? programmeIntentSchemaForLocalServers() : null,
-            requireLocal: includeFavorites,
+            withFavorites: withFavorites,
+            favoritesApprovedFor: favoritesApprovedFor,
           );
           if (!current()) return const ProgrammeUnclearAnswer();
           aiIntent = parseProgrammeIntentReply(reply);
@@ -449,7 +455,7 @@ class ProgrammeAsk {
     var ranked = const <ProgrammeHit>[];
     final h = helper;
     if (!typedOnly && res.totalMatches > 30 && h != null && current()) {
-      // without saved favorites (always for an agent): public registry stations only, by their
+      // without saved favorites (no approval for this helper): public registry stations only, by their
       // registry name; no station named and no locale country: ranked locally
       final rankPool = programmeRankPool(
         res.hits,
@@ -469,7 +475,8 @@ class ProgrammeAsk {
               candidates: [for (final e in byId.entries) (id: e.key, line: programmeRankLine(e.value, zone))],
               languageCode: language,
             ),
-            requireLocal: includeFavorites,
+            withFavorites: withFavorites,
+            favoritesApprovedFor: favoritesApprovedFor,
           );
           final pick = parseProgrammeRankReply(reply, byId.keys.toSet());
           ranked = [for (final id in pick.ids) byId[id]!.withReason(pick.reasons[id])];
