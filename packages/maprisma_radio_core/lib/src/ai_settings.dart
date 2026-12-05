@@ -67,6 +67,14 @@ bool radioHelperIsOllama(String helperId) =>
 int radioHelperTier(String helperId) =>
     radioHelperIsModelServer(helperId) ? 0 : (radioHelperIsOllama(helperId) ? 1 : 2);
 
+/// Whether private data (saved favorites, custom nicknames) may go to [helperId] at all,
+/// after the user's consent: an AI agent, yes; a model server (llama-server, LM Studio,
+/// Ollama), never. What answers on a loopback port (the server, an ssh -L or container
+/// forward, a proxy to a cloud model) cannot be identified beyond its account, so a
+/// consent for it could only ever name the address (0.9.11).
+bool radioHelperTakesPrivateData(String helperId) =>
+    helperId.trim().isNotEmpty && radioHelperServerName(helperId) == null;
+
 /// Default loopback ports of the model servers Maprisma Radio talks to.
 const radioLlamaPort = 8080;
 const radioLmStudioPort = 1234;
@@ -115,12 +123,15 @@ String radioHelperEndpoint(RadioAiHelper? helper) {
 final _endpointPattern = RegExp(r'^(agent|127\.0\.0\.1:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))$');
 
 /// Approval key for sending saved favorites to [helper]: `'<id>|<endpoint>|approved'`
-/// ([radioHelperEndpoint]) for every helper (a model server, Ollama or an AI agent alike; no
-/// locality test), `''` without one. The approval names its helper and the endpoint its sends
-/// reach, so another helper (or the same id at another endpoint) needs a fresh approval.
+/// ([radioHelperEndpoint], `agent` for an AI agent), `''` without one. The approval names its
+/// helper, so another helper needs a fresh approval.
+///
+/// A model server never gets one ([radioHelperTakesPrivateData], 0.9.11): `''`, so its
+/// favorites switch stays off and a stored server approval no longer matches (it is cleared).
 String aiHelperConsentKey(RadioAiHelper? helper) {
   final id = helper?.id.trim() ?? '';
-  return id.isEmpty ? '' : '$id|${radioHelperEndpoint(helper)}$radioFavoritesApprovalSuffix';
+  if (id.isEmpty || !radioHelperTakesPrivateData(id)) return '';
+  return '$id|${radioHelperEndpoint(helper)}$radioFavoritesApprovalSuffix';
 }
 
 /// The helper id the user approved for saved favorites, or `''` (none, an approval of an
@@ -137,7 +148,9 @@ String approvedFavoritesHelperId(Map<String, dynamic> settings) {
   final cut = rest.lastIndexOf('|');
   // an approval without an endpoint (older versions) counts as none
   if (cut <= 0 || !_endpointPattern.hasMatch(rest.substring(cut + 1))) return '';
-  return rest.substring(0, cut);
+  final id = rest.substring(0, cut);
+  // an approval stored for a model server (0.9.10) does not carry over: never one for a server
+  return radioHelperTakesPrivateData(id) ? id : '';
 }
 
 /// Whether saved favorites sharing was approved for [activeHelper] itself.

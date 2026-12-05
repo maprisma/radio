@@ -540,5 +540,6 @@
   "{0} keeps tools (file reads, MCP servers) that Maprisma Radio cannot switch off, and every question carries station and programme data from the web: it is not used. Choose another AI helper in Settings › AI.": "{0} houdt hulpmiddelen (bestanden lezen, MCP-servers) die Maprisma Radio niet kan uitschakelen, en elke vraag bevat zender- en programmagegevens van het web: hij wordt niet gebruikt. Kies een andere AI-helper in Instellingen › AI.",
   "Not usable here (they keep tools): {0}": "Hier niet bruikbaar (ze houden hulpmiddelen): {0}",
   "The system timer for scheduled starts could not be set up: starts happen only while Maprisma Radio is running. It is tried again every minute.": "De systeemtimer voor geplande starts kon niet worden ingesteld: starts gebeuren alleen zolang Maprisma Radio draait. Elke minuut wordt het opnieuw geprobeerd.",
-  "Scheduled starts will not happen while Maprisma Radio is closed: the system timer could not be set up.": "Geplande starts gebeuren niet zolang Maprisma Radio gesloten is: de systeemtimer kon niet worden ingesteld."
+  "Scheduled starts will not happen while Maprisma Radio is closed: the system timer could not be set up.": "Geplande starts gebeuren niet zolang Maprisma Radio gesloten is: de systeemtimer kon niet worden ingesteld.",
+  "Saved favorites are never sent to a model server: what answers at its address cannot be identified.": "Opgeslagen favorieten worden nooit naar een modelserver gestuurd: wat op zijn adres antwoordt, kan niet worden vastgesteld."
 }

@@ -679,7 +679,8 @@ void main() {
     services.settings.setMany({'ai_share_favorites': false, 'ai_share_favorites_helper': ''});
     await pumpUi(tester);
 
-    // 4. llama-server: no "Local" label; the approval names it with its address
+    // 4. llama-server: no "Local" label; 0.9.11: a model server never gets saved favorites —
+    // the box is off and its tooltip says why, a stored approval (0.9.10) is ignored
     await tester.tap(find.byKey(const ValueKey('ask-ai-helper-selector')));
     await pumpUi(tester);
     expect(find.textContaining('· Local'), findsNothing);
@@ -687,25 +688,31 @@ void main() {
     await pumpUi(tester);
     expect(services.settings.read()['ai_helper'], 'llama:qwen3');
     await tester.ensureVisible(favChk);
-    await tester.tap(favChk);
+    expect(tester.widget<Checkbox>(favChk).onChanged, isNull);
+    expect(
+      tester.widget<Tooltip>(find.byKey(const ValueKey('ask-ai-share-favorites-tip'))).message,
+      'Saved favorites are never sent to a model server: what answers at its address cannot be identified.',
+    );
+    await tester.tap(favChk, warnIfMissed: false);
     await pumpUi(tester);
-    expect(find.byKey(const ValueKey('ask-ai-fav-confirm')), findsOneWidget);
-    expect(find.text('Send saved favorites to llama-server · qwen3 at 127.0.0.1:8080?'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('ask-ai-fav-cancel')));
+    expect(find.byKey(const ValueKey('ask-ai-fav-confirm')), findsNothing);
+    services.settings.setMany({
+      'ai_share_favorites': true,
+      'ai_share_favorites_helper': 'llama:qwen3|127.0.0.1:8080|approved',
+    });
     await pumpUi(tester);
-    expect(services.settings.read()['ai_share_favorites'], isNot(true));
-    await tester.tap(favChk);
-    await pumpUi(tester);
-    await tester.tap(find.byKey(const ValueKey('ask-ai-fav-accept')));
-    await pumpUi(tester);
-    expect(services.settings.read()['ai_share_favorites'], isTrue);
-    expect(services.settings.read()['ai_share_favorites_helper'], 'llama:qwen3|127.0.0.1:8080|approved');
     prompts.clear();
     ai.rawCalls.clear();
     await ask(tester, 'What is on today?');
-    expect(prompts.first, contains('Mom Kitchen Radio'));
+    expect(prompts.first, isNot(contains('Mom Kitchen Radio')));
     expect(ai.rawCalls, isNotEmpty);
-    expect(ai.rawCalls.every((c) => c.withFavorites && c.favoritesApprovedFor == 'llama:qwen3' && c.helperId == 'llama:qwen3'), isTrue);
+    expect(ai.rawCalls.every((c) => !c.withFavorites && c.helperId == 'llama:qwen3'), isTrue);
+    expect(approvedFavoritesHelperId(services.settings.read()), isEmpty);
+    // the stored server approval is cleared when the helper is (re)chosen and reconciled
+    tester.state<RadioAppState>(find.byType(RadioApp)).setSetting('ai_helper', 'llama:qwen3');
+    await pumpUi(tester);
+    expect(services.settings.read()['ai_share_favorites'], isNot(true));
+    expect(services.settings.read()['ai_share_favorites_helper'], '');
 
     // 5. "Only send what I typed" omits KNOWN STATIONS completely
     final typedChk = find.byKey(const ValueKey('ask-ai-typed-only'));
@@ -837,7 +844,8 @@ void main() {
     expect(ollamaAsk.index.lookup('Mom Kitchen Radio'), isEmpty);
     expect(ollamaAsk.known.any((k) => k.station != null || k.key.startsWith('fav:')), isFalse);
 
-    // llama-server with favorites approved for it: the nickname resolves, Pass 2 runs (to it only)
+    // llama-server with a stored approval (0.9.10): 0.9.11 never sends favorites to a model
+    // server, so the nickname does not resolve and favorites take no part
     named = 'Mom Kitchen Radio';
     services.settings.setMany({
       'ai_helper': 'llama:qwen3',
@@ -853,12 +861,13 @@ void main() {
       includeFavorites: true,
       favoritesApprovedFor: approvedFavoritesHelperId(services.settings.read()),
     );
-    expect(localAsk.index.lookup('Mom Kitchen Radio'), isNotEmpty);
+    expect(localAsk.withFavorites, isFalse);
+    expect(localAsk.index.lookup('Mom Kitchen Radio'), isEmpty);
+    expect(localAsk.known.any((k) => k.station != null || k.key.startsWith('fav:')), isFalse);
     ai.rawCalls.clear();
-    final result = await tester.runAsync(localAsk.run);
-    expect(result, isA<ProgrammeSearchAnswer>());
-    expect(ai.rawCalls, hasLength(2));
-    expect(ai.rawCalls.every((c) => c.withFavorites && c.favoritesApprovedFor == 'llama:qwen3' && c.helperId == 'llama:qwen3'), isTrue);
+    await tester.runAsync(localAsk.run);
+    expect(ai.rawCalls, isNotEmpty);
+    expect(ai.rawCalls.every((c) => !c.withFavorites && c.helperId == 'llama:qwen3'), isTrue);
   });
 
   testWidgets('Pass-1 RadioAiError (503) or invalid reply fallback never runs Pass-2 ranking on >30 hits', (tester) async {

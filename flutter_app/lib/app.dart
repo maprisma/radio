@@ -165,8 +165,11 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
       } else if (coldControl.trim().toLowerCase() == 'play' &&
           model.playback.station == null &&
           widget.services.lastStation.load() == null) {
-        // Nothing saved to play: exit cleanly instead of sitting invisible and idle.
-        unawaited(AppWindow.close());
+        // Nothing saved to play: exit cleanly instead of sitting invisible and idle (the
+        // timer gets its final sync first, like every other quit path).
+        unawaited(
+          model.settleScheduleTimer(atQuit: true).then((_) => AppWindow.close()),
+        );
       } else {
         unawaited(model.handleControlCommand(coldControl));
       }
@@ -330,7 +333,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   void setSetting(String key, Object? value) {
     try {
       if (key == 'ai_share_favorites') {
-        // the approval names the helper it was given for (any helper; no locality test)
+        // the approval names the AI agent it was given for (never a model server, 0.9.11)
         final consent = value == true
             ? aiHelperConsentKey(model.activeAiHelper(settings))
             : '';

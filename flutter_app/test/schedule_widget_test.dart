@@ -616,11 +616,18 @@ void main() {
     expect(model.scheduleTimerFailed, isTrue);
     expect(find.text(failedText), findsOneWidget);
 
-    // at quit with starts waiting: one notification that they will not happen
-    await settle(tester, model.settleScheduleTimer(atQuit: true));
-    expect(notifier.sent.map((n) => n.$1), contains(startsWith('Scheduled starts will not happen while Maprisma Radio is closed')));
+    // a normal (failed) sync never notifies
+    expect(notifier.sent, isEmpty);
 
-    // a minute later it is tried again (the files already match: still activated)
+    // a minute later it is tried again: still failing, still shown, no notification
+    calls.clear();
+    await tester.pump(const Duration(seconds: 61));
+    await pumpUi(tester);
+    expect(calls, contains(equals(['restart', scheduleTimerName])));
+    expect(model.scheduleTimerFailed, isTrue);
+    expect(notifier.sent, isEmpty);
+
+    // the next minute it works (the files already match: still activated)
     restartFails = false;
     calls.clear();
     await tester.pump(const Duration(seconds: 61));
@@ -628,5 +635,24 @@ void main() {
     expect(calls, contains(equals(['restart', scheduleTimerName])));
     expect(model.scheduleTimerFailed, isFalse);
     expect(find.text(failedText), findsNothing);
+
+    // quitting right after a failed sync (retry pending): one more sync, then one notification
+    restartFails = true;
+    active = false;
+    model.addSchedule(
+      model.draftSchedule(station: dlf, rule: ScheduleRule.once(now + 3600, zone: model.scheduleZone)),
+    );
+    await pumpUi(tester);
+    expect(model.scheduleTimerFailed, isTrue);
+    calls.clear();
+    await settle(tester, model.settleScheduleTimer(atQuit: true));
+    expect(calls, contains(equals(['restart', scheduleTimerName])), reason: 'the final try at quit');
+    expect(notifier.sent, hasLength(1));
+    expect(notifier.sent.single.$1, startsWith('Scheduled starts will not happen while Maprisma Radio is closed'));
+    // no retry is left armed after the quit sync
+    calls.clear();
+    await tester.pump(const Duration(seconds: 61));
+    await pumpUi(tester);
+    expect(calls, isEmpty);
   });
 }

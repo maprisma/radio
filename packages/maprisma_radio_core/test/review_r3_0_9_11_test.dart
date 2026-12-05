@@ -1,9 +1,9 @@
 // 0.9.11 (port of Earth Radio Map 0.7.15, marketplace review #16741 round 3):
 // 1. A model server's owner is checked on the connection itself (checkLoopbackPeer, after
-//    connecting, before the first byte); a send with saved favorites goes only to a listener
-//    of the user's own account, not to whoever holds the address.
+//    connecting, before the first byte). Saved favorites never go to a model server at all
+//    (agy r1: a consent could only follow the address); they go only to tool-less agents.
 // 2. A failed timer activation is "failed" (shown, retried), never "armed"; matching unit
-//    files do not suppress the retry.
+//    files do not suppress the retry: only an activation this object completed counts.
 // 3. Every prompt carries web data (stations, guides): agents that keep tools (Copilot,
 //    Codex, agy …) are never ready and are refused before anything is sent.
 import 'dart:convert';
@@ -79,12 +79,7 @@ void main() {
       addTearDown(socket.destroy);
       final me = acceptingOwners(server.port, socket.address, socket.port)!.single;
       await checkLoopbackPeer(socket, server.port, uid: me);
-      await checkLoopbackPeer(socket, server.port, uid: me, ownOnly: true);
       // the same connection seen from another account: not its own listener
-      await expectLater(
-        checkLoopbackPeer(socket, server.port, uid: me + 1, ownOnly: true),
-        throwsA(isA<LoopbackPeerRefused>().having((e) => e.message, 'm', loopbackNotOwnListenerError)),
-      );
       if (me > systemUidMax) {
         await expectLater(
           checkLoopbackPeer(socket, server.port, uid: me + 1),
@@ -127,56 +122,84 @@ void main() {
       tmp.deleteSync(recursive: true);
     });
 
-    SystemRadioAskRunner runner({int? pretendUid}) => SystemRadioAskRunner(
+    SystemRadioAskRunner runner({bool refuse = false}) => SystemRadioAskRunner(
       home: tmp.path,
       environment: {'HOME': tmp.path, 'PATH': '/usr/bin:/bin'},
       llamaPort: server.port,
       probeLocalServers: false,
       // the listener looked fine before connecting (a replacement takes the port after it)
       trustPort: (_) => true,
-      checkPeer: pretendUid == null
-          ? null
-          : (socket, port, {required ownOnly}) =>
-                checkLoopbackPeer(socket, port, ownOnly: ownOnly, uid: pretendUid),
+      // refuse: the accepting socket belongs to another account
+      checkPeer: refuse
+          ? (socket, port) async => throw LoopbackPeerRefused('Port $port is not your model server.')
+          : null,
     );
 
-    test('favorites reach the server only when the accepting socket is the user\'s own', () async {
+    test('a question reaches the server only after the check on this connection', () async {
       // real check: this test's own listener
-      expect(
-        await runner().askRaw(
-          helperId: 'llama:m',
-          helperName: 'm',
-          prompt: 'Favorites: Secret Kitchen Radio',
-          withFavorites: true,
-          favoritesApprovedFor: 'llama:m',
-        ),
-        'ok',
-      );
-      expect(utf8.decode(received, allowMalformed: true), contains('Secret Kitchen Radio'));
-
-      // the listener runs under another account: nothing is sent
+      expect(await runner().askRaw(helperId: 'llama:m', helperName: 'm', prompt: 'jazz?'), 'ok');
+      expect(utf8.decode(received, allowMalformed: true), contains('jazz?'));
+      // the accepting socket is someone else's: nothing is sent
       received.clear();
-      final probe = await Socket.connect(lo, server.port);
-      final me = acceptingOwners(server.port, probe.address, probe.port)!.single;
-      probe.destroy();
       await expectLater(
-        runner(pretendUid: me + 1).askRaw(
-          helperId: 'llama:m',
-          helperName: 'm',
-          prompt: 'Favorites: Secret Kitchen Radio',
-          withFavorites: true,
-          favoritesApprovedFor: 'llama:m',
-        ),
-        _aiError(loopbackNotOwnListenerError),
+        runner(refuse: true).askRaw(helperId: 'llama:m', helperName: 'm', prompt: 'jazz?'),
+        _aiError('Port ${server.port} is not your model server.'),
       );
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(received, isEmpty, reason: 'not one byte before the check');
-      if (me > systemUidMax) {
+    });
+
+    test('saved favorites never go to a model server, even with a stored approval', () async {
+      for (final id in ['llama:m', 'lmstudio:m', 'ollama:m']) {
         await expectLater(
-          runner(pretendUid: me + 1).askRaw(helperId: 'llama:m', helperName: 'm', prompt: 'hi'),
-          _aiError('Port ${server.port} is not your model server.'),
+          runner().askRaw(
+            helperId: id,
+            helperName: 'm',
+            prompt: 'Favorites: Secret Kitchen Radio',
+            withFavorites: true,
+            favoritesApprovedFor: id,
+          ),
+          _aiError(radioAiNotApprovedError),
+          reason: id,
         );
-        expect(received, isEmpty);
+        await expectLater(
+          runner().ask(
+            helperId: id,
+            helperName: 'm',
+            category: RadioAiCategory.values.first,
+            userPrompt: 'jazz?',
+            languageCode: 'en',
+            includeFavorites: true,
+            favoritesApprovedFor: id,
+          ),
+          _aiError(radioAiNotApprovedError),
+          reason: id,
+        );
+        expect(radioHelperTakesPrivateData(id), isFalse);
+        expect(radioPrivateDataApproved(id, id), isFalse);
+        // no consent key for a server, and a stored one (0.9.10) does not carry over
+        expect(aiHelperConsentKey(RadioAiHelper(id: id, name: id)), '');
+        expect(
+          approvedFavoritesHelperId({
+            'ai_share_favorites': true,
+            'ai_share_favorites_helper': '$id|127.0.0.1:8080|approved',
+          }),
+          '',
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(received, isEmpty);
+      // the tool-less agents keep the per-helper consent
+      for (final id in ['claude', 'pi', 'hermes', 'omp']) {
+        expect(radioHelperTakesPrivateData(id), isTrue);
+        expect(aiHelperConsentKey(RadioAiHelper(id: id, name: id)), '$id|agent|approved');
+        expect(
+          approvedFavoritesHelperId({
+            'ai_share_favorites': true,
+            'ai_share_favorites_helper': '$id|agent|approved',
+          }),
+          id,
+        );
       }
     });
   });
@@ -325,6 +348,54 @@ void main() {
         ['is-enabled', '--quiet', scheduleTimerName],
         ['is-active', '--quiet', scheduleTimerName],
       ]);
+    });
+
+    test('after a failed daemon-reload an old timer that is still active is not trusted', () async {
+      expect(await sync.sync(book), ScheduleTimerSyncOutcome.armed);
+      // a new start time is written, daemon-reload fails: systemd still runs the OLD timer,
+      // so is-enabled / is-active succeed
+      final later = ScheduleBook(
+        paused: false,
+        entries: [
+          for (final e in book.entries)
+            ScheduleEntry(
+              id: e.id,
+              station: e.station,
+              rule: ScheduleRule.once(now + 7200),
+              nextFireEpoch: now + 7200,
+              enabled: true,
+            ),
+        ],
+      );
+      failing = {'daemon-reload'};
+      expect(await sync.sync(later), ScheduleTimerSyncOutcome.failed);
+      failing = {};
+      calls.clear();
+      // the files match now, the old timer looks active: activated again all the same
+      expect(await sync.sync(later), ScheduleTimerSyncOutcome.armed);
+      expect(calls, anyElement(equals(['daemon-reload'])));
+      expect(calls, anyElement(equals(['restart', scheduleTimerName])));
+      calls.clear();
+      expect(await sync.sync(later), ScheduleTimerSyncOutcome.unchanged);
+    });
+
+    test('a new process (a new object) activates once even when files match and the timer runs', () async {
+      expect(await sync.sync(book), ScheduleTimerSyncOutcome.armed);
+      final fresh = ScheduleTimerSync(
+        unitDir: sync.unitDir,
+        executable: sync.executable,
+        runner: (args) async {
+          calls.add(args);
+          return 0;
+        },
+        clock: () => now,
+      );
+      calls.clear();
+      expect(await fresh.sync(book), ScheduleTimerSyncOutcome.armed);
+      expect(calls, anyElement(equals(['restart', scheduleTimerName])));
+      calls.clear();
+      expect(await fresh.sync(book), ScheduleTimerSyncOutcome.unchanged);
+      expect(calls, hasLength(2));
     });
 
     test('a systemctl that cannot run (null) is a failure too', () async {

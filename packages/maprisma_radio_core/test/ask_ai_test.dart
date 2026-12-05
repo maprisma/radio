@@ -664,10 +664,11 @@ Check out Deutschlandfunk and BBC World Service!
       expect(lmstudio.destinationAddress, '127.0.0.1:1234');
       expect(ollama.destinationAddress, '127.0.0.1:11434');
       expect(claude.destinationAddress, isEmpty);
-      // 0.9.8: every helper can be approved (no locality test); the approval names it
-      // 0.9.x (#16741 review of Earth Radio Map): bound to the endpoint the approval names
-      expect(aiHelperConsentKey(llama), 'llama:qwen|127.0.0.1:8080|approved');
-      expect(aiHelperConsentKey(ollama), 'ollama:llama3.2|127.0.0.1:11434|approved');
+      // 0.9.11: a model server never gets an approval (a consent could only follow its
+      // address); AI agents keep theirs, which names the helper
+      expect(aiHelperConsentKey(llama), isEmpty);
+      expect(aiHelperConsentKey(ollama), isEmpty);
+      expect(aiHelperConsentKey(lmstudio), isEmpty);
       expect(aiHelperConsentKey(pi), 'pi|agent|approved');
       expect(aiHelperConsentKey(claude), 'claude|agent|approved');
       expect(aiHelperConsentKey(null), isEmpty);
@@ -680,20 +681,18 @@ Check out Deutschlandfunk and BBC World Service!
         expect(approvedFavoritesHelperId(cfg), isEmpty, reason: old);
         expect(effectiveAiShareFavorites(cfg, llama), isFalse, reason: old);
       }
-      // the same helper id at another port needs a fresh approval; out-of-range ports never count
-      final moved = RadioAiHelper(id: 'llama:qwen', name: 'llama', ready: true, address: '127.0.0.1:8081');
-      final at8080 = <String, dynamic>{
-        'ai_share_favorites': true, 'ai_share_favorites_helper': aiHelperConsentKey(llama), 'ai_typed_only': false};
-      expect(effectiveAiShareFavorites(at8080, moved), isFalse);
-      for (final port in ['0', '65536', '99999']) {
-        expect(approvedFavoritesHelperId({...at8080, 'ai_share_favorites_helper': 'llama:qwen|127.0.0.1:$port|approved'}),
-            isEmpty, reason: port);
+      // a server approval stored by 0.9.10 does not carry over, at any port
+      for (final port in ['8080', '0', '65536', '99999']) {
+        final cfg = <String, dynamic>{
+          'ai_share_favorites': true,
+          'ai_share_favorites_helper': 'llama:qwen|127.0.0.1:$port|approved',
+          'ai_typed_only': false,
+        };
+        expect(approvedFavoritesHelperId(cfg), isEmpty, reason: port);
+        expect(effectiveAiShareFavorites(cfg, llama), isFalse, reason: port);
       }
-      // the longest allowed id still fits the stored key
-      final long = RadioAiHelper(id: 'lmstudio:${'m' * 150}', name: 'x', ready: true);
-      expect(validAiSetting('ai_share_favorites_helper', aiHelperConsentKey(long)), isTrue);
 
-      for (final h in [llama, ollama, pi, claude]) {
+      for (final h in [pi, claude]) {
         final cfg = <String, dynamic>{
           'ai_share_favorites': true,
           'ai_share_favorites_helper': aiHelperConsentKey(h),
@@ -790,7 +789,7 @@ Check out Deutschlandfunk and BBC World Service!
       );
     });
 
-    test('Ollama gets favorites only when approved: refused before anything is sent', () async {
+    test('Ollama never gets favorites, approved or not: refused before anything is sent', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       var hits = 0;
@@ -841,18 +840,20 @@ Check out Deutschlandfunk and BBC World Service!
       }
       expect(hits, 0, reason: 'nothing reached Ollama');
       expect(runner.busy, isFalse);
-      // without favorites Ollama answers; with an approval for Ollama itself too
-      expect(await runner.askRaw(helperId: 'ollama:llama3.2', helperName: 'Ollama', prompt: 'hi'), 'ok');
-      expect(
-        await runner.askRaw(
+      // 0.9.11: not even with an approval naming Ollama itself (a model server never takes
+      // private data); without favorites Ollama answers
+      await expectLater(
+        runner.askRaw(
           helperId: 'ollama:llama3.2',
           helperName: 'Ollama',
           prompt: 'Favorites: Secret Kitchen Radio',
           withFavorites: true,
           favoritesApprovedFor: 'ollama:llama3.2',
         ),
-        'ok',
+        throwsA(isA<RadioAiError>().having((e) => e.message, 'message', radioAiNotApprovedError)),
       );
+      expect(hits, 0, reason: 'nothing reached Ollama');
+      expect(await runner.askRaw(helperId: 'ollama:llama3.2', helperName: 'Ollama', prompt: 'hi'), 'ok');
     });
 
     test('a model-server question is sent once: a 503 is an error, never a retry or weaker resend', () async {

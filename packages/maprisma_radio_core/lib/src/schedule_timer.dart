@@ -94,6 +94,13 @@ class ScheduleTimerSync {
   final int Function() clock;
   Future<ScheduleTimerSyncOutcome> _queue = Future.value(ScheduleTimerSyncOutcome.absent);
 
+  /// The (service, timer) texts this object itself loaded and started with every step exiting
+  /// 0; null until then, after any failed step, before unit files are written and after a
+  /// removal. Unit files on disk alone never prove that systemd loaded them: a failed
+  /// `daemon-reload` leaves the old timer enabled and active on its old time. A new process
+  /// (a new object) therefore activates once.
+  (String, String)? _armed;
+
   String get servicePath => p.join(unitDir, scheduleServiceName);
   String get timerPath => p.join(unitDir, scheduleTimerName);
 
@@ -135,9 +142,10 @@ class ScheduleTimerSync {
 
   /// Arms, moves or removes the timer for [book]. With [force] the units are rewritten and
   /// the timer re-enabled even when the files did not change (app start). Unit files that
-  /// already match count as `unchanged` only while the timer is enabled and active
-  /// (`is-enabled --quiet`, `is-active --quiet`); otherwise it is activated again, so a
-  /// failed activation is retried instead of being taken for armed.
+  /// already match count as `unchanged` only when this object itself armed exactly these
+  /// texts ([_armed]) and the timer is still enabled and active (`is-enabled --quiet`,
+  /// `is-active --quiet`); otherwise it is activated again, so a failed activation is
+  /// retried instead of being taken for armed.
   Future<ScheduleTimerSyncOutcome> sync(ScheduleBook book, {bool force = false}) {
     final next = _queue
         .then((_) => _sync(book, force: force))
@@ -150,11 +158,13 @@ class ScheduleTimerSync {
     final (svcState, svcCur) = _classifyUnit(servicePath, isTimer: false);
     final (tmrState, tmrCur) = _classifyUnit(timerPath, isTimer: true);
     if (svcState == _UnitOwnership.foreign || tmrState == _UnitOwnership.foreign) {
+      _armed = null;
       return ScheduleTimerSyncOutcome.conflict;
     }
 
     var earliest = book.earliestFire;
     if (earliest <= 0) {
+      _armed = null;
       return _remove(svcState: svcState, tmrState: tmrState);
     }
     // an overdue start runs at once (the dispatcher decides about grace)
@@ -162,11 +172,13 @@ class ScheduleTimerSync {
     if (earliest <= now) earliest = now + 2;
     final service = serviceText();
     final timer = timerText(earliest);
+    final wanted = (service, timer);
     final changed = svcCur != service || tmrCur != timer;
     if (!changed && !force) {
-      if (await _timerActive()) return ScheduleTimerSyncOutcome.unchanged;
-      return _activate();
+      if (_armed == wanted && await _timerActive()) return ScheduleTimerSyncOutcome.unchanged;
+      return _activate(wanted);
     }
+    _armed = null;
     makePrivateFolder(unitDir);
     var createdSvc = false;
     if (svcCur != service) {
@@ -195,7 +207,7 @@ class ScheduleTimerSync {
         atomicPrivateWrite(timerPath, timer);
       }
     }
-    return _activate();
+    return _activate(wanted);
   }
 
   /// The timer is enabled and active (one whose start has passed stays "active (elapsed)").
@@ -204,8 +216,10 @@ class ScheduleTimerSync {
       await runner(['is-active', '--quiet', scheduleTimerName]) == 0;
 
   /// `daemon-reload`, `enable` and `restart` of the timer: `armed` only when every step
-  /// exited 0 (a step that could not run, `null`, is a failure too).
-  Future<ScheduleTimerSyncOutcome> _activate() async {
+  /// exited 0 (a step that could not run, `null`, is a failure too); only then are [wanted]
+  /// remembered as loaded, so matching files on a later sync are trusted.
+  Future<ScheduleTimerSyncOutcome> _activate((String, String) wanted) async {
+    _armed = null;
     for (final args in [
       ['daemon-reload'],
       ['enable', scheduleTimerName],
@@ -213,6 +227,7 @@ class ScheduleTimerSync {
     ]) {
       if (await runner(args) != 0) return ScheduleTimerSyncOutcome.failed;
     }
+    _armed = wanted;
     return ScheduleTimerSyncOutcome.armed;
   }
 

@@ -852,9 +852,13 @@ const String radioAiNotApprovedError =
     'Saved favorites are only sent to an AI helper you approved for them.';
 
 /// Whether a request carrying saved favorites may go to [helperId]: only when the user's
-/// approval names that very helper ([approvedFor], from [approvedFavoritesHelperId]).
+/// approval names that very helper ([approvedFor], from [approvedFavoritesHelperId]) and the
+/// helper takes private data at all ([radioHelperTakesPrivateData]: never a model server).
 bool radioPrivateDataApproved(String helperId, String? approvedFor) =>
-    approvedFor != null && approvedFor.isNotEmpty && approvedFor == helperId;
+    radioHelperTakesPrivateData(helperId) &&
+    approvedFor != null &&
+    approvedFor.isNotEmpty &&
+    approvedFor == helperId;
 
 /// pi's default model name (`defaultModel` in `~/.pi/agent/settings.json`), for the
 /// helper's label only: pi is an agent, whatever model it uses.
@@ -918,7 +922,8 @@ abstract class RadioAskRunner {
   /// schema inside the prompt. Returns the bounded raw reply text. [withFavorites]: saved
   /// favorites are in [prompt], so [favoritesApprovedFor] (the helper the user approved for
   /// them) must be [helperId]; otherwise it is refused with [radioAiNotApprovedError]
-  /// before anything runs. No locality test: an approval is the only key.
+  /// before anything runs. A model server never takes them
+  /// ([radioHelperTakesPrivateData]): refused the same way.
   Future<String> askRaw({
     required String helperId,
     required String helperName,
@@ -979,8 +984,8 @@ class SystemRadioAskRunner implements RadioAskRunner {
   final bool? Function(int port)? trustPort;
 
   /// The owner check on a connected socket before its first byte ([checkLoopbackPeer] by
-  /// default; injectable for tests). [ownOnly]: the request carries private data.
-  final Future<void> Function(Socket socket, int port, {required bool ownOnly})? checkPeer;
+  /// default; injectable for tests).
+  final Future<void> Function(Socket socket, int port)? checkPeer;
 
   Process? _activeProcess;
   bool _activeProcessIsSessionLeader = false;
@@ -1180,7 +1185,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
   Future<Object?> _probeLoopbackJson(int port, String path) async {
     // another user's program on the port is never asked (nor listed)
     if (!_portTrusted(port)) return null;
-    final client = _loopbackClient(port, probeTimeout, ownOnly: false);
+    final client = _loopbackClient(port, probeTimeout);
     try {
       final uri = Uri(scheme: 'http', host: '127.0.0.1', port: port, path: path);
       final req = await client.getUrl(uri).timeout(probeTimeout);
@@ -1231,7 +1236,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       }
     }
     // saved favorites and private station names only go to the helper the user approved
-    // for them (an approval names its helper; no locality test)
+    // for them (an approval names its helper; never a model server)
     if ((includeFavorites || includePrivateNames) &&
         !radioPrivateDataApproved(helperId, favoritesApprovedFor)) {
       throw RadioAiError(radioAiNotApprovedError);
@@ -1272,7 +1277,6 @@ class SystemRadioAskRunner implements RadioAskRunner {
           port: ollamaPort,
           prompt: prompt,
           token: token,
-          ownOnly: includeFavorites || includePrivateNames,
         );
       } else if (helperId.startsWith('llama:')) {
         raw = await _askLoopbackLlm(
@@ -1282,7 +1286,6 @@ class SystemRadioAskRunner implements RadioAskRunner {
           port: llamaPort,
           prompt: prompt,
           token: token,
-          ownOnly: includeFavorites || includePrivateNames,
         );
       } else if (helperId.startsWith('lmstudio:')) {
         raw = await _askLoopbackLlm(
@@ -1292,7 +1295,6 @@ class SystemRadioAskRunner implements RadioAskRunner {
           port: lmStudioPort,
           prompt: prompt,
           token: token,
-          ownOnly: includeFavorites || includePrivateNames,
         );
       } else {
         raw = await _askCliHelper(helperId, prompt, token);
@@ -1359,7 +1361,6 @@ class SystemRadioAskRunner implements RadioAskRunner {
           port: ollamaPort,
           prompt: prompt,
           token: token,
-          ownOnly: withFavorites,
           schema: schema,
         );
       } else if (helperId.startsWith('llama:')) {
@@ -1370,7 +1371,6 @@ class SystemRadioAskRunner implements RadioAskRunner {
           port: llamaPort,
           prompt: prompt,
           token: token,
-          ownOnly: withFavorites,
           schema: schema,
         );
       } else if (helperId.startsWith('lmstudio:')) {
@@ -1381,7 +1381,6 @@ class SystemRadioAskRunner implements RadioAskRunner {
           port: lmStudioPort,
           prompt: prompt,
           token: token,
-          ownOnly: withFavorites,
           schema: schema,
         );
       } else {
@@ -1413,7 +1412,6 @@ class SystemRadioAskRunner implements RadioAskRunner {
     required int port,
     required String prompt,
     required _AskToken token,
-    required bool ownOnly,
     Map<String, Object?>? schema,
   }) async {
     if (!_isValidChatModel(model)) {
@@ -1463,7 +1461,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
           };
 
     // the owner of the socket that accepts this connection is checked before the first byte
-    final client = _loopbackClient(port, const Duration(seconds: 5), ownOnly: ownOnly);
+    final client = _loopbackClient(port, const Duration(seconds: 5));
     _activeHttpClient = client;
     try {
       if (token.cancelled) throw RadioAiError('Request cancelled.');
@@ -1547,12 +1545,10 @@ class SystemRadioAskRunner implements RadioAskRunner {
   /// An [HttpClient] whose every connection goes to `127.0.0.1:`[port] only (no proxy) and
   /// is handed to the request only after the owner check on the connected socket
   /// ([checkLoopbackPeer]): the socket that accepted this very connection belongs to this
-  /// user or a system service, with [ownOnly] (private data) to this user only. Nothing is
-  /// written before that check passed; a refused socket is destroyed unused.
-  HttpClient _loopbackClient(int port, Duration connectTimeout, {required bool ownOnly}) {
-    final check = checkPeer ??
-        (Socket socket, int port, {required bool ownOnly}) =>
-            checkLoopbackPeer(socket, port, ownOnly: ownOnly);
+  /// user or a system service. Nothing is written before that check passed; a refused
+  /// socket is destroyed unused. Private data never comes here ([radioHelperTakesPrivateData]).
+  HttpClient _loopbackClient(int port, Duration connectTimeout) {
+    final check = checkPeer ?? (Socket socket, int port) => checkLoopbackPeer(socket, port);
     return HttpClient()
       ..connectionTimeout = connectTimeout
       ..findProxy = ((_) => 'DIRECT')
@@ -1560,7 +1556,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
         final task = await Socket.startConnect(InternetAddress.loopbackIPv4, port);
         final checked = task.socket.then((socket) async {
           try {
-            await check(socket, port, ownOnly: ownOnly);
+            await check(socket, port);
           } on LoopbackPeerRefused catch (e) {
             socket.destroy();
             throw RadioAiError(e.message);

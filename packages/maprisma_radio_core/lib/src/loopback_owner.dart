@@ -170,21 +170,14 @@ final class LoopbackPeerRefused implements Exception {
   String toString() => message;
 }
 
-/// A request with saved favorites to a model server whose accepting socket is not this
-/// account's own.
-const String loopbackNotOwnListenerError =
-    'The program answering at this address does not run under your account: saved favorites are not sent to it.';
-
 /// On a connected [socket] to `127.0.0.1:`[port], before any byte is sent: the socket
 /// that accepted this very connection (its server side in `/proc/net/tcp(6)`,
-/// [acceptingOwners]) belongs to this user or a system service (uid <= [systemUidMax]);
-/// with [ownOnly] (private data) to this user only. Throws [LoopbackPeerRefused]
-/// otherwise, also when it cannot be told. Binds the check to the listener that answers,
+/// [acceptingOwners]) belongs to this user or a system service (uid <= [systemUidMax]).
+/// Throws [LoopbackPeerRefused] otherwise, also when it cannot be told. Binds the check to the listener that answers,
 /// not to one that listened on the port before (a replacement listener is checked itself).
 Future<void> checkLoopbackPeer(
   Socket socket,
   int port, {
-  bool ownOnly = false,
   String procNet = '/proc/net',
   int? uid,
   int tries = loopbackPeerTries,
@@ -212,11 +205,7 @@ Future<void> checkLoopbackPeer(
   if (owners == null || owners.isEmpty) throw cannotTell;
   final mine = uid ?? _getuid?.call();
   if (mine == null) throw cannotTell;
-  if (ownOnly) {
-    if (owners.any((owner) => owner != mine)) {
-      throw const LoopbackPeerRefused(loopbackNotOwnListenerError);
-    }
-  } else if (!owners.every((owner) => owner == mine || owner <= systemUidMax)) {
+  if (!owners.every((owner) => owner == mine || owner <= systemUidMax)) {
     throw LoopbackPeerRefused('Port $port is not your model server.');
   }
 }

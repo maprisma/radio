@@ -1321,9 +1321,19 @@ class RadioModel extends ChangeNotifier {
   bool get scheduleTimerFailed => _scheduleTimerFailed;
 
   /// One timer sync whose outcome is shown: never taken for armed when it failed or threw.
-  Future<ScheduleTimerSyncOutcome?> _runTimerSync({bool force = false, Duration? limit}) async {
+  /// [quitting]: the last sync before the app quits; a pending retry is dropped and none is
+  /// armed (the caller notifies instead).
+  Future<ScheduleTimerSyncOutcome?> _runTimerSync({
+    bool force = false,
+    Duration? limit,
+    bool quitting = false,
+  }) async {
     final timer = services.scheduleTimer;
     if (timer == null) return null;
+    if (quitting) {
+      _scheduleTimerRetry?.cancel();
+      _scheduleTimerRetry = null;
+    }
     ScheduleTimerSyncOutcome outcome;
     try {
       final sync = timer.sync(_schedules, force: force);
@@ -1331,14 +1341,14 @@ class RadioModel extends ChangeNotifier {
     } on Object {
       outcome = ScheduleTimerSyncOutcome.failed; // systemctl hanging never keeps the app alive
     }
-    _setTimerOutcome(outcome);
+    _setTimerOutcome(outcome, retry: !quitting);
     return outcome;
   }
 
-  void _setTimerOutcome(ScheduleTimerSyncOutcome outcome) {
+  void _setTimerOutcome(ScheduleTimerSyncOutcome outcome, {bool retry = true}) {
     if (_disposed) return;
     final failed = scheduleTimerNotArmed(outcome);
-    if (failed && _scheduleTimerRetry == null) {
+    if (failed && retry && _scheduleTimerRetry == null) {
       _scheduleTimerRetry = Timer(scheduleTimerRetry, () {
         _scheduleTimerRetry = null;
         unawaited(_runTimerSync());
@@ -1360,11 +1370,18 @@ class RadioModel extends ChangeNotifier {
   }
 
   /// Syncs the timer with the current schedule and waits for every queued sync (bounded):
-  /// before the app quits, and after a cold scheduled run. [atQuit]: when the timer could
-  /// not be armed while starts are waiting, one desktop notification says that they will
-  /// not happen while the app is closed.
+  /// before the app quits, and after a cold scheduled run. It always runs one more sync, so
+  /// a failed timer or a pending retry gets its final try here (the [ScheduleTimerSync] only
+  /// trusts unit files it armed itself, so that try re-activates). [atQuit]: no new retry,
+  /// and when the timer still is not armed while starts are waiting, one desktop
+  /// notification says that they will not happen while the app is closed. Only this quit
+  /// path notifies; every other sync just shows its result and retries.
   Future<void> settleScheduleTimer({bool force = false, bool atQuit = false}) async {
-    final outcome = await _runTimerSync(force: force, limit: const Duration(seconds: 10));
+    final outcome = await _runTimerSync(
+      force: force,
+      limit: const Duration(seconds: 10),
+      quitting: atQuit,
+    );
     if (atQuit && scheduleTimerNotArmed(outcome) && _schedules.earliestFire > 0) {
       try {
         await services.notifier.notify(

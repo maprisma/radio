@@ -352,9 +352,14 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                   SettingsToggle(
                     key: const ValueKey('settings-ai-share-favorites'),
                     title: tr('Include saved favorites in Ask AI'),
-                    description: tr(
-                      'Saved favorites are only sent to an AI helper you approved for them. The approval names the helper; another helper asks again.',
-                    ),
+                    // never a model server (0.9.11): the switch is off and says why
+                    description: activeHelper != null && !radioHelperTakesPrivateData(activeHelper.id)
+                        ? tr(
+                            'Saved favorites are never sent to a model server: what answers at its address cannot be identified.',
+                          )
+                        : tr(
+                            'Saved favorites are only sent to an AI helper you approved for them. The approval names the helper; another helper asks again.',
+                          ),
                     value: aiShareFavorites,
                     onChanged: (aiTypedOnly || activeConsentKey.isEmpty)
                         ? null

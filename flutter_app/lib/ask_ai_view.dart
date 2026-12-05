@@ -236,8 +236,8 @@ class _AskAiViewState extends State<AskAiView> {
       widget.settings,
       activeHelper,
     );
-    // saved favorites only go to a helper the user approved for them (any helper may be
-    // approved; the approval names it, so another helper asks again)
+    // saved favorites only go to an AI agent the user approved for them (never a model
+    // server: no consent key for one; the approval names it, so another helper asks again)
     final activeConsentKey = aiHelperConsentKey(activeHelper);
     final missingHelper = model.aiHelpersLoaded && !model.aiHelpersLoading
         ? model.missingAiHelper(widget.settings)
@@ -610,9 +610,15 @@ class _AskAiViewState extends State<AskAiView> {
                           if (_category == RadioAiCategory.programme &&
                               activeHelper != null)
                             Tooltip(
-                              message: tr(
-                                'Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts. Only after you approve this helper for them; another helper asks again.',
-                              ),
+                              key: const ValueKey('ask-ai-share-favorites-tip'),
+                              // never a model server (0.9.11): the box is off and says why
+                              message: radioHelperTakesPrivateData(activeHelper.id)
+                                  ? tr(
+                                      'Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts. Only after you approve this helper for them; another helper asks again.',
+                                    )
+                                  : tr(
+                                      'Saved favorites are never sent to a model server: what answers at its address cannot be identified.',
+                                    ),
                               child: InkWell(
                                 borderRadius: BorderRadius.circular(6),
                                 onTap: (busy || typedOnly || !favoritesAllowed)

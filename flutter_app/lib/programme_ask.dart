@@ -238,7 +238,7 @@ class ProgrammeAsk {
     this.favoritesApprovedFor = '',
   }) : registry = model.programmes.registry {
     // Saved favorites (names, nicknames, their stations) only take part when the user
-    // approved this very helper for them (no locality test); otherwise stations resolve
+    // approved this very helper for them (an AI agent, never a model server); otherwise stations resolve
     // through the public registry alone, so nothing an AI call carries is derived from
     // favorites.
     final h = helper;
