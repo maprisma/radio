@@ -332,10 +332,8 @@ class _AskAiViewState extends State<AskAiView> {
                       ),
                     ),
                     child: Text(
-                      trf(
-                        '{0} is not available. Start it or choose another AI helper in Settings › AI, then refresh.',
-                        [missingHelper],
-                      ),
+                      // an agent that keeps tools is never used here (web data in every prompt)
+                      model.missingAiHelperText(missingHelper),
                       style: theme.textTheme.bodySmall,
                     ),
                   ),

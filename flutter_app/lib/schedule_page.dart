@@ -153,6 +153,15 @@ class SchedulePage extends StatelessWidget {
         tr('Starts also work while the app is closed. A sleeping PC is not woken.'),
         style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
       ),
+      // the systemd timer could not be armed: closed-app starts will not happen (retried)
+      if (model.scheduleTimerFailed)
+        Text(
+          tr(
+            'The system timer for scheduled starts could not be set up: starts happen only while Maprisma Radio is running. It is tried again every minute.',
+          ),
+          key: const ValueKey('schedule-timer-failed'),
+          style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
+        ),
     ];
 
     return Column(

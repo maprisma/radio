@@ -1,6 +1,6 @@
 // maprisma-kit v0.3.4: a catalog helper gets the question only on stdin (never in
-// argv), and a stream-json helper (agy) gets one NDJSON user message and answers
-// with a final result event.
+// argv). 0.9.11: only a catalog agent without tools (Oh My Pi with its tool-less argv) is
+// asked at all; agy (stream-json) and any other catalog agent are refused before they run.
 import 'dart:convert';
 import 'dart:io';
 
@@ -46,10 +46,10 @@ void main() {
         'version': 999,
         'helpers': [
           {
-            'id': 'fakeplain',
-            'command': 'fakeplain',
+            'id': 'omp',
+            'command': 'omp',
             'ask': {
-              'argv': ['fakeplain', '-p', '--quiet'],
+              'argv': ['omp', '-p', '--no-tools', '--no-extensions'],
               'stdin': true,
             },
           },
@@ -95,43 +95,21 @@ void main() {
     await expectLater(ask('fakeargv'), aiError('Unknown AI helper.'));
     expect(File(p.join(tmp.path, 'fakeargv.argv')).existsSync(), isFalse);
 
-    fake('fakeplain', 'Try jazz.');
-    expect(await ask('fakeplain'), 'Try jazz.');
-    final argv = File(p.join(tmp.path, 'fakeplain.argv')).readAsStringSync();
+    fake('omp', 'Try jazz.');
+    expect(await ask('omp'), 'Try jazz.');
+    final argv = File(p.join(tmp.path, 'omp.argv')).readAsStringSync();
     expect(argv, isNot(contains('SECRET-QUESTION-42')));
-    expect(argv.trim().split('\n'), ['-p', '--quiet']);
+    expect(argv.trim().split('\n'), ['-p', '--no-tools', '--no-extensions']);
     expect(
-      File(p.join(tmp.path, 'fakeplain.stdin')).readAsStringSync(),
+      File(p.join(tmp.path, 'omp.stdin')).readAsStringSync(),
       _question,
     );
   });
 
-  test('an agy-format helper gets one NDJSON message on stdin and its result event is the answer', () async {
-    final result = jsonEncode({
-      'event': 'result',
-      'result': {'status': 'SUCCESS', 'response': 'Try late-night jazz.'},
-    });
-    fake('fakeagy', '{"event":"start"}\n$result\n');
-    expect(await ask('fakeagy'), 'Try late-night jazz.');
-    expect(
-      File(p.join(tmp.path, 'fakeagy.argv')).readAsStringSync(),
-      isNot(contains('SECRET-QUESTION-42')),
-    );
-    final stdin = File(p.join(tmp.path, 'fakeagy.stdin')).readAsStringSync();
-    expect(stdin.endsWith('\n'), isTrue);
-    expect(stdin.trim().split('\n'), hasLength(1));
-    final message = jsonDecode(stdin) as Map;
-    expect(message['event'], 'user');
-    expect(message['message']['content'][0]['text'], _question);
-
-    // agy's own error, and output without a result event, are helper failures
-    final failed = jsonEncode({
-      'event': 'result',
-      'result': {'status': 'ERROR', 'error': 'quota exceeded'},
-    });
-    fake('fakeagy', '$failed\n');
-    await expectLater(ask('fakeagy'), aiError('quota exceeded'));
-    fake('fakeagy', 'plain text, no events');
-    await expectLater(ask('fakeagy'), aiError('The AI helper gave no answer.'));
+  test('an agy-format helper keeps tools: refused before it runs (0.9.11)', () async {
+    fake('fakeagy', '{"event":"start"}\n');
+    await expectLater(ask('fakeagy'), aiError(radioAiToolsError));
+    expect(File(p.join(tmp.path, 'fakeagy.argv')).existsSync(), isFalse);
+    expect(File(p.join(tmp.path, 'fakeagy.stdin')).existsSync(), isFalse);
   });
 }

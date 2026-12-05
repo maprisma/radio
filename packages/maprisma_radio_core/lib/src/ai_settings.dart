@@ -175,6 +175,7 @@ class RadioAiHelper {
     this.note = '',
     this.verified = false,
     this.address = '',
+    this.hasTools = false,
   });
 
   final String id;
@@ -190,6 +191,11 @@ class RadioAiHelper {
 
   /// `host:port` of a model server's model (`127.0.0.1:8080`), `''` for an AI agent.
   final String address;
+
+  /// An AI agent that keeps tools Maprisma Radio cannot switch off (file reads, MCP
+  /// servers): never ready, never chosen, refused before anything is sent, because every
+  /// prompt carries station and programme data from the web ([radioHelperSealed]).
+  final bool hasTools;
 
   /// Where a question to this helper is sent: the model server's loopback address (its
   /// default port when discovery left none), `''` for an AI agent.
@@ -214,10 +220,12 @@ class RadioAiHelper {
           other.ready == ready &&
           other.note == note &&
           other.verified == verified &&
-          other.address == address);
+          other.address == address &&
+          other.hasTools == hasTools);
 
   @override
-  int get hashCode => Object.hash(id, name, installed, ready, note, verified, address);
+  int get hashCode =>
+      Object.hash(id, name, installed, ready, note, verified, address, hasTools);
 }
 
 /// Returns only helpers that are ready to answer right now, in Automatic's order

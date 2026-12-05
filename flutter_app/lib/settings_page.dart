@@ -102,13 +102,21 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
       ));
     }
     final readyNames = [for (final h in readyHelpers) h.name];
-    final aiStatusDescription = model.aiHelpersLoading
+    // installed agents that keep tools: listed, never used (every prompt carries web data)
+    final toolNames = [
+      for (final h in model.aiHelpers)
+        if (h.hasTools && h.installed) h.name,
+    ];
+    final readyText = model.aiHelpersLoading
         ? tr('Checking AI helpers…')
         : (readyNames.isEmpty
               ? tr(
                   'No AI helper ready. Sign in to an AI CLI agent or start llama-server, LM Studio or Ollama.',
                 )
               : trf('Ready: {0}', [readyNames.join(', ')]));
+    final aiStatusDescription = model.aiHelpersLoading || toolNames.isEmpty
+        ? readyText
+        : '$readyText\n${trf('Not usable here (they keep tools): {0}', [toolNames.join(', ')])}';
 
     final sourceText = switch (model.catalogSource) {
       CatalogSource.live => tr('Live directory'),

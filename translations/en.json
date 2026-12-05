@@ -536,5 +536,9 @@
   "{0} stations on globe": "{0} stations on globe",
   "{0} stations · {1}": "{0} stations · {1}",
   "{0}: stations {1}/{2}…": "{0}: stations {1}/{2}…",
-  "Cannot undo: this scheduled start was changed in the meantime.": "Cannot undo: this scheduled start was changed in the meantime."
+  "Cannot undo: this scheduled start was changed in the meantime.": "Cannot undo: this scheduled start was changed in the meantime.",
+  "{0} keeps tools (file reads, MCP servers) that Maprisma Radio cannot switch off, and every question carries station and programme data from the web: it is not used. Choose another AI helper in Settings › AI.": "{0} keeps tools (file reads, MCP servers) that Maprisma Radio cannot switch off, and every question carries station and programme data from the web: it is not used. Choose another AI helper in Settings › AI.",
+  "Not usable here (they keep tools): {0}": "Not usable here (they keep tools): {0}",
+  "The system timer for scheduled starts could not be set up: starts happen only while Maprisma Radio is running. It is tried again every minute.": "The system timer for scheduled starts could not be set up: starts happen only while Maprisma Radio is running. It is tried again every minute.",
+  "Scheduled starts will not happen while Maprisma Radio is closed: the system timer could not be set up.": "Scheduled starts will not happen while Maprisma Radio is closed: the system timer could not be set up."
 }

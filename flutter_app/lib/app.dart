@@ -140,7 +140,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
           return;
         }
         await model.cancelAndCleanupAskAi();
-        await model.settleScheduleTimer();
+        await model.settleScheduleTimer(atQuit: true);
         await AppWindow.busy(false);
         widget.services.playbackPublisher.clear();
         await model.player.dispose();
@@ -210,7 +210,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     await _windowSize.flush();
     await model.cancelAndCleanupAskAi();
     await model.stopPlayback();
-    await model.settleScheduleTimer();
+    await model.settleScheduleTimer(atQuit: true);
     await AppWindow.busy(false);
     widget.services.playbackPublisher.clear();
     await model.player.dispose();

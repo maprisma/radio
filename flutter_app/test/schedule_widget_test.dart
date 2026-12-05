@@ -574,4 +574,59 @@ void main() {
     expect(File(p.join(unitDir, scheduleTimerName)).existsSync(), isFalse);
     expect(calls.last, ['daemon-reload']);
   });
+
+  testWidgets('0.9.11: a timer that could not be armed is shown, retried every minute, and noted at quit', (tester) async {
+    final calls = <List<String>>[];
+    var restartFails = true;
+    var active = false; // systemd's view: a failed restart leaves the timer inactive
+    final unitDir = p.join(tmp.path, 'systemd', 'user');
+    services = RadioServices(
+      paths: paths,
+      settings: SettingsStore(paths.settingsFile),
+      favorites: FavoritesStore(paths.favoritesFile),
+      lastStation: LastStationStore(paths.lastStationFile),
+      playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
+      client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
+      player: player,
+      readLook: () async => const {},
+      autoLoadCatalog: false,
+      schedules: ScheduleStore(paths.schedulesFile, zone: const FixedOffsetZone(0), clock: () => now),
+      notifier: notifier,
+      scheduleTimer: ScheduleTimerSync(
+        unitDir: unitDir,
+        executable: '/opt/maprisma-radio/maprisma-radio',
+        runner: (args) async {
+          calls.add(args);
+          if (args.first == 'restart') {
+            if (restartFails) return 1;
+            active = true;
+          }
+          if (args.first == 'is-active') return active ? 0 : 3;
+          return 0;
+        },
+        clock: () => now,
+      ),
+    );
+    const failedText =
+        'The system timer for scheduled starts could not be set up: starts happen only while Maprisma Radio is running. It is tried again every minute.';
+    addDue(jazz, at: now + 1800);
+    await pumpApp(tester, words: const ['--page', 'schedule']);
+    await pumpUi(tester);
+    final model = modelOf(tester);
+    expect(model.scheduleTimerFailed, isTrue);
+    expect(find.text(failedText), findsOneWidget);
+
+    // at quit with starts waiting: one notification that they will not happen
+    await settle(tester, model.settleScheduleTimer(atQuit: true));
+    expect(notifier.sent.map((n) => n.$1), contains(startsWith('Scheduled starts will not happen while Maprisma Radio is closed')));
+
+    // a minute later it is tried again (the files already match: still activated)
+    restartFails = false;
+    calls.clear();
+    await tester.pump(const Duration(seconds: 61));
+    await pumpUi(tester);
+    expect(calls, contains(equals(['restart', scheduleTimerName])));
+    expect(model.scheduleTimerFailed, isFalse);
+    expect(find.text(failedText), findsNothing);
+  });
 }

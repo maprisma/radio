@@ -51,8 +51,17 @@ const String scheduleTimerMarker =
     '# Written by Maprisma Radio (com.maprisma.Radio): '
     'the earliest scheduled start (rewritten after every change).\n';
 
-/// Result of one [ScheduleTimerSync.sync] run.
-enum ScheduleTimerSyncOutcome { armed, unchanged, removed, absent, conflict }
+/// Result of one [ScheduleTimerSync.sync] run. `armed` only when `daemon-reload`, `enable`
+/// and `restart` of the timer all exited 0; any failing step is `failed`.
+enum ScheduleTimerSyncOutcome { armed, unchanged, removed, absent, conflict, failed }
+
+/// Whether a [ScheduleTimerSync.sync] outcome means no timer will start the app while it is
+/// closed (the Schedule page says so; the app tries again every [scheduleTimerRetry]).
+bool scheduleTimerNotArmed(ScheduleTimerSyncOutcome? outcome) =>
+    outcome == ScheduleTimerSyncOutcome.failed || outcome == ScheduleTimerSyncOutcome.conflict;
+
+/// How often the app tries again to arm a timer that could not be armed.
+const Duration scheduleTimerRetry = Duration(seconds: 60);
 
 enum _UnitOwnership { absent, owned, foreign }
 
@@ -125,7 +134,10 @@ class ScheduleTimerSync {
       'WantedBy=timers.target\n';
 
   /// Arms, moves or removes the timer for [book]. With [force] the units are rewritten and
-  /// the timer re-enabled even when the files did not change (app start).
+  /// the timer re-enabled even when the files did not change (app start). Unit files that
+  /// already match count as `unchanged` only while the timer is enabled and active
+  /// (`is-enabled --quiet`, `is-active --quiet`); otherwise it is activated again, so a
+  /// failed activation is retried instead of being taken for armed.
   Future<ScheduleTimerSyncOutcome> sync(ScheduleBook book, {bool force = false}) {
     final next = _queue
         .then((_) => _sync(book, force: force))
@@ -151,7 +163,10 @@ class ScheduleTimerSync {
     final service = serviceText();
     final timer = timerText(earliest);
     final changed = svcCur != service || tmrCur != timer;
-    if (!changed && !force) return ScheduleTimerSyncOutcome.unchanged;
+    if (!changed && !force) {
+      if (await _timerActive()) return ScheduleTimerSyncOutcome.unchanged;
+      return _activate();
+    }
     makePrivateFolder(unitDir);
     var createdSvc = false;
     if (svcCur != service) {
@@ -180,9 +195,24 @@ class ScheduleTimerSync {
         atomicPrivateWrite(timerPath, timer);
       }
     }
-    await runner(['daemon-reload']);
-    await runner(['enable', scheduleTimerName]);
-    await runner(['restart', scheduleTimerName]);
+    return _activate();
+  }
+
+  /// The timer is enabled and active (one whose start has passed stays "active (elapsed)").
+  Future<bool> _timerActive() async =>
+      await runner(['is-enabled', '--quiet', scheduleTimerName]) == 0 &&
+      await runner(['is-active', '--quiet', scheduleTimerName]) == 0;
+
+  /// `daemon-reload`, `enable` and `restart` of the timer: `armed` only when every step
+  /// exited 0 (a step that could not run, `null`, is a failure too).
+  Future<ScheduleTimerSyncOutcome> _activate() async {
+    for (final args in [
+      ['daemon-reload'],
+      ['enable', scheduleTimerName],
+      ['restart', scheduleTimerName],
+    ]) {
+      if (await runner(args) != 0) return ScheduleTimerSyncOutcome.failed;
+    }
     return ScheduleTimerSyncOutcome.armed;
   }
 

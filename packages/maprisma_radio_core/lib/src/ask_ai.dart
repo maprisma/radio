@@ -802,6 +802,50 @@ final RegExp _nonChatModelRe = RegExp(
 );
 final RegExp _ollamaCloudTagRe = RegExp(r'[:-]cloud$', caseSensitive: false);
 
+/// Agents of Maprisma Radio's own argv whose tools are all switched off: Claude Code
+/// (`--tools ""`, `--strict-mcp-config` without `--mcp-config`: no built-in tool, no MCP
+/// server), pi (`--no-tools --no-mcp`), Hermes (`-t todo`: only an in-memory task list).
+/// Codex is not one: its read-only sandbox lets it read files.
+const Set<String> _sealedOwnHelpers = {'claude', 'pi', 'hermes'};
+
+/// Catalog agents that are sealed only with exactly this argv: Oh My Pi (`--no-tools`:
+/// "load no MCP, LSP, extensions, custom tools or memory").
+const Map<String, List<String>> _sealedCatalogArgv = {
+  'omp': ['omp', '-p', '--no-tools', '--no-extensions'],
+};
+
+bool _specSealed(_CliHelperSpec spec) {
+  final catalog = spec.catalog;
+  if (catalog == null) return _sealedOwnHelpers.contains(spec.id);
+  final pinned = _sealedCatalogArgv[spec.id];
+  if (pinned == null || !catalog.stdin || catalogAskFormat(catalog) != 'text') {
+    return false;
+  }
+  if (spec.argv.length != pinned.length) return false;
+  for (var i = 0; i < pinned.length; i++) {
+    if (spec.argv[i] != pinned[i]) return false;
+  }
+  return true;
+}
+
+/// Whether [helperId] runs without any tool: a model server's model (one chat request, no
+/// tools), or an agent whose argv switches off every tool and MCP server. Every Maprisma
+/// Radio prompt carries text from the web (station names, stream titles, programme guide
+/// descriptions), so only these helpers are ever asked. Copilot (the MCP servers of the
+/// user's own Copilot settings cannot all be switched off), Codex (its read-only sandbox
+/// reads files), Antigravity, Cursor, Grok, OpenClaw and any other catalog agent are not.
+bool radioHelperSealed(String helperId, {HelpersCatalog? catalog}) {
+  if (radioHelperServerName(helperId) != null) return true;
+  final spec = _allCliHelpers(catalog).where((h) => h.id == helperId).firstOrNull;
+  return spec != null && _specSealed(spec);
+}
+
+/// Error of a request to an agent that keeps tools ([radioHelperSealed] is false):
+/// refused before anything runs.
+const String radioAiToolsError =
+    'This AI helper keeps tools that cannot be switched off (file reads, MCP servers): '
+    'station and programme data from the web is not sent to it.';
+
 /// Error of a request with saved favorites or private station names to a helper the user
 /// did not approve for them ([aiHelperConsentKey]): refused before anything runs.
 const String radioAiNotApprovedError =
@@ -915,6 +959,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
     this.probeLocalServers = true,
     this.catalogOverride,
     this.trustPort,
+    this.checkPeer,
   }) : environment = Map.unmodifiable(environment ?? Platform.environment),
        home = home ?? (environment ?? Platform.environment)['HOME'] ?? '';
 
@@ -929,8 +974,13 @@ class SystemRadioAskRunner implements RadioAskRunner {
   final bool probeLocalServers;
   final HelpersCatalog? catalogOverride;
 
-  /// Who listens on a loopback port ([loopbackPortTrusted] by default).
+  /// Who listens on a loopback port ([loopbackPortTrusted] by default): a first filter
+  /// before connecting.
   final bool? Function(int port)? trustPort;
+
+  /// The owner check on a connected socket before its first byte ([checkLoopbackPeer] by
+  /// default; injectable for tests). [ownOnly]: the request carries private data.
+  final Future<void> Function(Socket socket, int port, {required bool ownOnly})? checkPeer;
 
   Process? _activeProcess;
   bool _activeProcessIsSessionLeader = false;
@@ -1005,16 +1055,21 @@ class SystemRadioAskRunner implements RadioAskRunner {
           );
       // an agent is an agent, whatever model it uses (the label only)
       final name = s.id == 'pi' && piModel != null ? 'pi · $piModel' : s.name;
+      // an agent that keeps tools is never ready here: every prompt carries web data
+      final hasTools = !_specSealed(s);
       out.add(
         RadioAiHelper(
           id: s.id,
           name: name,
           installed: installed,
-          ready: installed && signedIn,
-          note: (bin != null && !jailSatisfied)
+          ready: installed && signedIn && !hasTools,
+          note: hasTools
+              ? radioAiToolsError
+              : (bin != null && !jailSatisfied)
               ? 'Needs bubblewrap (bwrap) to run jailed.'
               : s.note,
           verified: s.verified,
+          hasTools: hasTools,
         ),
       );
     }
@@ -1125,9 +1180,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
   Future<Object?> _probeLoopbackJson(int port, String path) async {
     // another user's program on the port is never asked (nor listed)
     if (!_portTrusted(port)) return null;
-    final client = HttpClient()
-      ..connectionTimeout = probeTimeout
-      ..findProxy = (_) => 'DIRECT';
+    final client = _loopbackClient(port, probeTimeout, ownOnly: false);
     try {
       final uri = Uri(scheme: 'http', host: '127.0.0.1', port: port, path: path);
       final req = await client.getUrl(uri).timeout(probeTimeout);
@@ -1183,6 +1236,8 @@ class SystemRadioAskRunner implements RadioAskRunner {
         !radioPrivateDataApproved(helperId, favoritesApprovedFor)) {
       throw RadioAiError(radioAiNotApprovedError);
     }
+    // every prompt carries station and programme data from the web: tool agents never
+    _refuseToolAgents(helperId);
     if (_busy) throw RadioAiError('Another Ask AI request is already running.');
     final trimmedPrompt = userPrompt.trim();
     if (trimmedPrompt.isEmpty) throw RadioAiError('Please enter a question.');
@@ -1217,6 +1272,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
           port: ollamaPort,
           prompt: prompt,
           token: token,
+          ownOnly: includeFavorites || includePrivateNames,
         );
       } else if (helperId.startsWith('llama:')) {
         raw = await _askLoopbackLlm(
@@ -1226,6 +1282,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
           port: llamaPort,
           prompt: prompt,
           token: token,
+          ownOnly: includeFavorites || includePrivateNames,
         );
       } else if (helperId.startsWith('lmstudio:')) {
         raw = await _askLoopbackLlm(
@@ -1235,6 +1292,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
           port: lmStudioPort,
           prompt: prompt,
           token: token,
+          ownOnly: includeFavorites || includePrivateNames,
         );
       } else {
         raw = await _askCliHelper(helperId, prompt, token);
@@ -1275,6 +1333,8 @@ class SystemRadioAskRunner implements RadioAskRunner {
     if (withFavorites && !radioPrivateDataApproved(helperId, favoritesApprovedFor)) {
       throw RadioAiError(radioAiNotApprovedError);
     }
+    // the programme prompt carries station names and guide data: tool agents never
+    _refuseToolAgents(helperId);
     if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
       try {
         await _activeCleanup!.timeout(const Duration(seconds: 3));
@@ -1299,6 +1359,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
           port: ollamaPort,
           prompt: prompt,
           token: token,
+          ownOnly: withFavorites,
           schema: schema,
         );
       } else if (helperId.startsWith('llama:')) {
@@ -1309,6 +1370,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
           port: llamaPort,
           prompt: prompt,
           token: token,
+          ownOnly: withFavorites,
           schema: schema,
         );
       } else if (helperId.startsWith('lmstudio:')) {
@@ -1319,6 +1381,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
           port: lmStudioPort,
           prompt: prompt,
           token: token,
+          ownOnly: withFavorites,
           schema: schema,
         );
       } else {
@@ -1350,6 +1413,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
     required int port,
     required String prompt,
     required _AskToken token,
+    required bool ownOnly,
     Map<String, Object?>? schema,
   }) async {
     if (!_isValidChatModel(model)) {
@@ -1398,9 +1462,8 @@ class SystemRadioAskRunner implements RadioAskRunner {
             ],
           };
 
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 5)
-      ..findProxy = (_) => 'DIRECT';
+    // the owner of the socket that accepts this connection is checked before the first byte
+    final client = _loopbackClient(port, const Duration(seconds: 5), ownOnly: ownOnly);
     _activeHttpClient = client;
     try {
       if (token.cancelled) throw RadioAiError('Request cancelled.');
@@ -1470,6 +1533,45 @@ class SystemRadioAskRunner implements RadioAskRunner {
       client.close(force: true);
       if (identical(_activeHttpClient, client)) _activeHttpClient = null;
     }
+  }
+
+  /// Refuses, before anything runs, every helper that is not [radioHelperSealed]: every
+  /// Maprisma Radio prompt carries third-party text (station metadata, programme guides).
+  void _refuseToolAgents(String helperId) {
+    if (radioHelperServerName(helperId) != null) return;
+    final spec = _allCliHelpers(catalogOverride).where((h) => h.id == helperId).firstOrNull;
+    if (spec == null) throw RadioAiError('Unknown AI helper.');
+    if (!_specSealed(spec)) throw RadioAiError(radioAiToolsError);
+  }
+
+  /// An [HttpClient] whose every connection goes to `127.0.0.1:`[port] only (no proxy) and
+  /// is handed to the request only after the owner check on the connected socket
+  /// ([checkLoopbackPeer]): the socket that accepted this very connection belongs to this
+  /// user or a system service, with [ownOnly] (private data) to this user only. Nothing is
+  /// written before that check passed; a refused socket is destroyed unused.
+  HttpClient _loopbackClient(int port, Duration connectTimeout, {required bool ownOnly}) {
+    final check = checkPeer ??
+        (Socket socket, int port, {required bool ownOnly}) =>
+            checkLoopbackPeer(socket, port, ownOnly: ownOnly);
+    return HttpClient()
+      ..connectionTimeout = connectTimeout
+      ..findProxy = ((_) => 'DIRECT')
+      ..connectionFactory = (uri, proxyHost, proxyPort) async {
+        final task = await Socket.startConnect(InternetAddress.loopbackIPv4, port);
+        final checked = task.socket.then((socket) async {
+          try {
+            await check(socket, port, ownOnly: ownOnly);
+          } on LoopbackPeerRefused catch (e) {
+            socket.destroy();
+            throw RadioAiError(e.message);
+          } on Object {
+            socket.destroy();
+            throw RadioAiError('Cannot tell who answers at 127.0.0.1:$port.');
+          }
+          return socket;
+        });
+        return ConnectionTask.fromSocket(checked, task.cancel);
+      };
   }
 
   Future<Uint8List?> _readBoundedHttp(

@@ -508,7 +508,12 @@ void main() {
 
       calls.clear();
       await sync.sync(bookWith(utc(2026, 12, 3, 15, 35)));
-      expect(calls, isEmpty, reason: 'unchanged units need no systemctl call');
+      // 0.9.11: unchanged units only check that the timer is enabled and active
+      expect(calls, [
+        ['is-enabled', '--quiet', scheduleTimerName],
+        ['is-active', '--quiet', scheduleTimerName],
+      ], reason: 'unchanged units are not activated again while the timer runs');
+      calls.clear();
       await sync.sync(bookWith(utc(2026, 12, 3, 15, 35)), force: true);
       expect(calls, hasLength(3));
 

@@ -280,6 +280,23 @@ class RadioModel extends ChangeNotifier {
     return chosen;
   }
 
+  /// Why the chosen helper [missing] ([missingAiHelper]) is not used: an agent that keeps
+  /// tools never is (every prompt carries station and programme data from the web), any
+  /// other one is not running or not signed in.
+  String missingAiHelperText(String missing) {
+    final tools = _aiHelpers.where((h) => h.id == missing && h.hasTools).firstOrNull;
+    if (tools != null) {
+      return trf(
+        '{0} keeps tools (file reads, MCP servers) that Maprisma Radio cannot switch off, and every question carries station and programme data from the web: it is not used. Choose another AI helper in Settings › AI.',
+        [tools.name],
+      );
+    }
+    return trf(
+      '{0} is not available. Start it or choose another AI helper in Settings › AI, then refresh.',
+      [missing],
+    );
+  }
+
   bool effectiveShareFavorites(Map<String, dynamic> settings) =>
       effectiveAiShareFavorites(settings, activeAiHelper(settings));
 
@@ -352,10 +369,7 @@ class RadioModel extends ChangeNotifier {
     final missing = missingAiHelper(cfg);
     if (helper == null && missing != null) {
       // a chosen helper that is not ready is an error, never replaced by another one
-      _aiError = trf(
-        '{0} is not available. Start it or choose another AI helper in Settings › AI, then refresh.',
-        [missing],
-      );
+      _aiError = missingAiHelperText(missing);
       notifyListeners();
       return;
     }
@@ -1270,6 +1284,8 @@ class RadioModel extends ChangeNotifier {
   ScheduleBook _schedules = ScheduleBook.empty;
   DateTime? _schedulesModified;
   Timer? _scheduleCheck;
+  Timer? _scheduleTimerRetry;
+  bool _scheduleTimerFailed = false;
   String? _autoStopUuid;
   bool _scheduleRunning = false;
   String? _scheduleError;
@@ -1299,25 +1315,67 @@ class RadioModel extends ChangeNotifier {
   /// Why the last schedule change failed (translated), or null.
   String? get scheduleError => _scheduleError;
 
+  /// The systemd timer could not be armed (its last sync was `failed` or `conflict`): starts
+  /// happen only while the app runs. The Schedule page says so; it is tried again every
+  /// [scheduleTimerRetry] until a sync arms it.
+  bool get scheduleTimerFailed => _scheduleTimerFailed;
+
+  /// One timer sync whose outcome is shown: never taken for armed when it failed or threw.
+  Future<ScheduleTimerSyncOutcome?> _runTimerSync({bool force = false, Duration? limit}) async {
+    final timer = services.scheduleTimer;
+    if (timer == null) return null;
+    ScheduleTimerSyncOutcome outcome;
+    try {
+      final sync = timer.sync(_schedules, force: force);
+      outcome = await (limit == null ? sync : sync.timeout(limit));
+    } on Object {
+      outcome = ScheduleTimerSyncOutcome.failed; // systemctl hanging never keeps the app alive
+    }
+    _setTimerOutcome(outcome);
+    return outcome;
+  }
+
+  void _setTimerOutcome(ScheduleTimerSyncOutcome outcome) {
+    if (_disposed) return;
+    final failed = scheduleTimerNotArmed(outcome);
+    if (failed && _scheduleTimerRetry == null) {
+      _scheduleTimerRetry = Timer(scheduleTimerRetry, () {
+        _scheduleTimerRetry = null;
+        unawaited(_runTimerSync());
+      });
+    }
+    if (failed != _scheduleTimerFailed) {
+      _scheduleTimerFailed = failed;
+      notifyListeners();
+    }
+  }
+
   void _startScheduleChecks({required bool syncTimer}) {
     _reloadSchedules(notify: false);
     _scheduleCheck = Timer.periodic(
       const Duration(seconds: 15),
       (_) => unawaited(checkSchedules()),
     );
-    final timer = services.scheduleTimer;
-    if (timer != null && syncTimer) unawaited(timer.sync(_schedules, force: true));
+    if (syncTimer) unawaited(_runTimerSync(force: true));
   }
 
   /// Syncs the timer with the current schedule and waits for every queued sync (bounded):
-  /// before the app quits, and after a cold scheduled run.
-  Future<void> settleScheduleTimer({bool force = false}) async {
-    final timer = services.scheduleTimer;
-    if (timer == null) return;
-    try {
-      await timer.sync(_schedules, force: force).timeout(const Duration(seconds: 10));
-    } on Object {
-      // systemctl hanging never keeps the app alive
+  /// before the app quits, and after a cold scheduled run. [atQuit]: when the timer could
+  /// not be armed while starts are waiting, one desktop notification says that they will
+  /// not happen while the app is closed.
+  Future<void> settleScheduleTimer({bool force = false, bool atQuit = false}) async {
+    final outcome = await _runTimerSync(force: force, limit: const Duration(seconds: 10));
+    if (atQuit && scheduleTimerNotArmed(outcome) && _schedules.earliestFire > 0) {
+      try {
+        await services.notifier.notify(
+          tr(
+            'Scheduled starts will not happen while Maprisma Radio is closed: the system timer could not be set up.',
+          ),
+          tr('Maprisma Radio'),
+        );
+      } on Object {
+        // a missing notification daemon never keeps the app alive
+      }
     }
   }
 
@@ -1328,9 +1386,7 @@ class RadioModel extends ChangeNotifier {
   }
 
   Future<void> _syncScheduleTimer() async {
-    final timer = services.scheduleTimer;
-    if (timer == null) return;
-    await timer.sync(_schedules);
+    await _runTimerSync();
   }
 
   /// The in-app check (every 15 s): reload a changed file, fire due starts.
@@ -1700,6 +1756,7 @@ class RadioModel extends ChangeNotifier {
     _sleepTimer?.cancel();
     _scanTimer?.cancel();
     _scheduleCheck?.cancel();
+    _scheduleTimerRetry?.cancel();
     services.askAi.cancel();
     services.playbackPublisher.clear();
     services.tileCache.dispose();

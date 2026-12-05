@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.11" date="2026-12-05">
+      <description>
+        <p>Ask AI: a model server gets a question only after the program that accepted the connection was checked (saved favorites only to one running under your account), and AI agents that keep tools (such as GitHub Copilot or Codex) are no longer used, because every question carries station and programme data from the web. Scheduled starts: a system timer that could not be set up is shown and tried again every minute.</p>
+      </description>
+    </release>
     <release version="0.9.10" date="2026-12-05">
       <description>
         <p>Saved favorites: the approval to send them to an AI helper now also names the address its questions go to (127.0.0.1 and the port for a model server). An approval given by an earlier version is asked again once.</p>
