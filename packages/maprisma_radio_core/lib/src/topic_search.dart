@@ -44,7 +44,7 @@ const int maxSummaryLength = 400;
 const int maxDurationSeconds = 7 * 86400;
 
 // No URL in this agent: some broadcaster CDNs (CBC/Akamai) stall requests whose agent holds a URL.
-const String topicUserAgent = 'MaprismaRadio/0.9.11 (Maprisma app)';
+const String topicUserAgent = 'MaprismaRadio/0.9.12 (Maprisma app)';
 const int maxTopicResponseBytes = 2 * 1024 * 1024; // 2 MiB hard cap
 
 /// Validates that [url] is a safe, non-local `https://` URL.

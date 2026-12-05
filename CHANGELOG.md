@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.12 — 2026-12-05
+
+- maprisma-kit v0.3.5: Copilot denies file reads and its built-in MCP servers (Maprisma Radio still never asks Copilot). Test: `kit_035_copilot_test`.
+
 ## 0.9.11 — 2026-12-05
 
 Port of Earth Radio Map 0.7.15 (marketplace review #16741, round 3):
