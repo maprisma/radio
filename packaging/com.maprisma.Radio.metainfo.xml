@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.10" date="2026-12-05">
+      <description>
+        <p>Saved favorites: the approval to send them to an AI helper now also names the address its questions go to (127.0.0.1 and the port for a model server). An approval given by an earlier version is asked again once.</p>
+      </description>
+    </release>
     <release version="0.9.9" date="2026-12-04">
       <description>
         <p>Programme &amp; schedule: Undo after Confirm only reverts what that Confirm saved, and only while it is still exactly so. A start created or changed by Ask AI and edited elsewhere since is left alone, deleted starts come back only all together and never over a start stored again under the same id, and the card says "Cannot undo: this scheduled start was changed in the meantime." The same applies to Undo of a programme scheduled from the answer card.</p>

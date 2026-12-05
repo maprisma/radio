@@ -1110,7 +1110,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('settings-ai-fav-accept')));
       await tester.pump(const Duration(milliseconds: 80));
       expect(services.settings.read()['ai_share_favorites'], isTrue);
-      expect(services.settings.read()['ai_share_favorites_helper'], 'claude|approved');
+      expect(services.settings.read()['ai_share_favorites_helper'], 'claude|agent|approved');
       await tester.ensureVisible(shareFav);
       await tester.pump(const Duration(milliseconds: 80));
       await tester.tap(find.descendant(of: shareFav, matching: find.byType(Switch)));

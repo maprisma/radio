@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.10 — 2026-12-05
+
+- **Favorites approval bound to the endpoint** (port of Earth Radio Map 0.7.14, HANCORE #16741: the plugin advertised an IPv4 listener while a separate IPv6 listener on the same port could receive favorites approved by helper id): the saved approval is now `<id>|<endpoint>|approved` (`aiHelperConsentKey`, `radioHelperEndpoint`: the helper's `destinationAddress` `127.0.0.1:<port>` for a model server, the address the approval names and every request uses, or `agent`). `approvedFavoritesHelperId` accepts only that form; approvals of 0.9.9 and earlier (`<id>|approved`, `<id>|local`) count as none and are asked again. The stored key may be 200 characters (was 180), so the longest model id still fits. Maprisma Radio already reached model servers only at `127.0.0.1` (the IPv4 literal; no `localhost`, no `[::1]`). Tests: `ask_ai_test.dart` (key format, old keys rejected, long id).
+
 ## 0.9.9 — 2026-12-04
 
 - **Programme & schedule: Undo is compare-and-undo** (port of Earth Radio Map 0.7.12, HANCORE #16741): Undo after Confirm no longer works by id. It compares under the schedule lock with the exact start that Confirm saved and writes nothing when anything changed meanwhile: a created start is deleted only while it is unchanged (`ScheduleStore.removeAllIfUnchanged`), a changed start is put back only while it is still the committed one (`ScheduleStore.revertIfUnchanged`), and deleted starts come back all or nothing, only while none of their ids is stored again — an existing start is never overwritten (`ScheduleStore.restoreAllIfAbsent`). A stale Undo turns the card into "Cannot undo: this scheduled start was changed in the meantime." (`ProgrammeUndoStaleAnswer`, new text in all 8 languages); Undo of a programme scheduled from the card's clock toggle does the same and says so in a toast.

@@ -623,7 +623,7 @@ void main() {
     expect(find.byKey(const ValueKey('ask-ai-fav-warning')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('ask-ai-fav-accept')));
     await pumpUi(tester);
-    expect(services.settings.read()['ai_share_favorites_helper'], 'claude|approved');
+    expect(services.settings.read()['ai_share_favorites_helper'], 'claude|agent|approved');
     prompts.clear();
     ai.rawCalls.clear();
     await ask(tester, 'What is on today?');
@@ -676,7 +676,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('ask-ai-fav-accept')));
     await pumpUi(tester);
     expect(services.settings.read()['ai_share_favorites'], isTrue);
-    expect(services.settings.read()['ai_share_favorites_helper'], 'llama:qwen3|approved');
+    expect(services.settings.read()['ai_share_favorites_helper'], 'llama:qwen3|127.0.0.1:8080|approved');
     prompts.clear();
     ai.rawCalls.clear();
     await ask(tester, 'What is on today?');
@@ -819,7 +819,7 @@ void main() {
     services.settings.setMany({
       'ai_helper': 'llama:qwen3',
       'ai_share_favorites': true,
-      'ai_share_favorites_helper': 'llama:qwen3|approved',
+      'ai_share_favorites_helper': 'llama:qwen3|127.0.0.1:8080|approved',
     });
     final localAsk = ProgrammeAsk(
       model,
@@ -909,7 +909,7 @@ void main() {
     services.settings.setMany({
       'ai_helper': 'claude',
       'ai_share_favorites': true,
-      'ai_share_favorites_helper': 'claude|approved',
+      'ai_share_favorites_helper': 'claude|agent|approved',
     });
     ai.onAskRaw = ({required helperId, required prompt, schema}) async => intentJson({
       'intent': 'search_programmes',

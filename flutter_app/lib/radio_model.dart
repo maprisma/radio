@@ -388,7 +388,8 @@ class RadioModel extends ChangeNotifier {
         current: () => !_disposed && seq == _aiAskSeq,
         typedOnly: typedOnly,
         includeFavorites: shareFavorites,
-        favoritesApprovedFor: approvedFavoritesHelperId(cfg),
+        // only an approval of this helper at this endpoint counts (defense in depth)
+        favoritesApprovedFor: shareFavorites ? approvedFavoritesHelperId(cfg) : '',
       );
       await _runProgrammeStep(seq, ask.run);
       return;

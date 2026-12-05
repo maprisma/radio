@@ -665,11 +665,33 @@ Check out Deutschlandfunk and BBC World Service!
       expect(ollama.destinationAddress, '127.0.0.1:11434');
       expect(claude.destinationAddress, isEmpty);
       // 0.9.8: every helper can be approved (no locality test); the approval names it
-      expect(aiHelperConsentKey(llama), 'llama:qwen|approved');
-      expect(aiHelperConsentKey(ollama), 'ollama:llama3.2|approved');
-      expect(aiHelperConsentKey(pi), 'pi|approved');
-      expect(aiHelperConsentKey(claude), 'claude|approved');
+      // 0.9.x (#16741 review of Earth Radio Map): bound to the endpoint the approval names
+      expect(aiHelperConsentKey(llama), 'llama:qwen|127.0.0.1:8080|approved');
+      expect(aiHelperConsentKey(ollama), 'ollama:llama3.2|127.0.0.1:11434|approved');
+      expect(aiHelperConsentKey(pi), 'pi|agent|approved');
+      expect(aiHelperConsentKey(claude), 'claude|agent|approved');
       expect(aiHelperConsentKey(null), isEmpty);
+      expect(radioHelperEndpoint(lmstudio), '127.0.0.1:1234');
+      // approvals not bound to an endpoint (older versions) count as none
+      for (final old in ['llama:qwen|approved', 'claude|approved', 'llama:qwen|local',
+          'llama:qwen|[::1]:8080|approved', 'llama:qwen|10.0.0.2:8080|approved']) {
+        final cfg = <String, dynamic>{
+          'ai_share_favorites': true, 'ai_share_favorites_helper': old, 'ai_typed_only': false};
+        expect(approvedFavoritesHelperId(cfg), isEmpty, reason: old);
+        expect(effectiveAiShareFavorites(cfg, llama), isFalse, reason: old);
+      }
+      // the same helper id at another port needs a fresh approval; out-of-range ports never count
+      final moved = RadioAiHelper(id: 'llama:qwen', name: 'llama', ready: true, address: '127.0.0.1:8081');
+      final at8080 = <String, dynamic>{
+        'ai_share_favorites': true, 'ai_share_favorites_helper': aiHelperConsentKey(llama), 'ai_typed_only': false};
+      expect(effectiveAiShareFavorites(at8080, moved), isFalse);
+      for (final port in ['0', '65536', '99999']) {
+        expect(approvedFavoritesHelperId({...at8080, 'ai_share_favorites_helper': 'llama:qwen|127.0.0.1:$port|approved'}),
+            isEmpty, reason: port);
+      }
+      // the longest allowed id still fits the stored key
+      final long = RadioAiHelper(id: 'lmstudio:${'m' * 150}', name: 'x', ready: true);
+      expect(validAiSetting('ai_share_favorites_helper', aiHelperConsentKey(long)), isTrue);
 
       for (final h in [llama, ollama, pi, claude]) {
         final cfg = <String, dynamic>{

@@ -40,7 +40,7 @@ bool validAiSetting(String key, Object? value) => switch (key) {
   'ai_share_favorites' => value is bool,
   'ai_share_favorites_helper' =>
     value == null ||
-        (value is String && value.length <= 180 && !value.contains('\x00')),
+        (value is String && value.length <= 200 && !value.contains('\x00')),
   'ai_typed_only' => value is bool,
   _ => false,
 };
@@ -99,16 +99,28 @@ List<RadioAiHelper> radioAutomaticOrder(Iterable<RadioAiHelper> helpers) {
 }
 
 /// Suffix of a saved-favorites approval (0.9.8). Approvals of older versions (`'<id>|local'`,
-/// `'<id>|cloud'`) were granted because a helper counted as local; they never match again
-/// and are cleared, so the user is asked again.
+/// `'<id>|cloud'`, and `'<id>|approved'` of 0.9.8 to 0.9.x, not bound to an endpoint) never
+/// match again and are cleared, so the user is asked again.
 const radioFavoritesApprovalSuffix = '|approved';
 
-/// Approval key for sending saved favorites to [helper]: `'<id>|approved'` for every
-/// helper (a model server, Ollama or an AI agent alike; no locality test), `''` without
-/// one. The approval names its helper, so another helper needs a fresh approval.
+/// The one endpoint a send to [helper] reaches: a model server's loopback address
+/// ([RadioAiHelper.destinationAddress], `127.0.0.1:<port>`, the address the approval names and
+/// every request uses), `'agent'` for an AI agent, `''` without a helper.
+String radioHelperEndpoint(RadioAiHelper? helper) {
+  if (helper == null || helper.id.trim().isEmpty) return '';
+  final address = helper.destinationAddress;
+  return address.isEmpty ? 'agent' : address;
+}
+
+final _endpointPattern = RegExp(r'^(agent|127\.0\.0\.1:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))$');
+
+/// Approval key for sending saved favorites to [helper]: `'<id>|<endpoint>|approved'`
+/// ([radioHelperEndpoint]) for every helper (a model server, Ollama or an AI agent alike; no
+/// locality test), `''` without one. The approval names its helper and the endpoint its sends
+/// reach, so another helper (or the same id at another endpoint) needs a fresh approval.
 String aiHelperConsentKey(RadioAiHelper? helper) {
   final id = helper?.id.trim() ?? '';
-  return id.isEmpty ? '' : '$id$radioFavoritesApprovalSuffix';
+  return id.isEmpty ? '' : '$id|${radioHelperEndpoint(helper)}$radioFavoritesApprovalSuffix';
 }
 
 /// The helper id the user approved for saved favorites, or `''` (none, an approval of an
@@ -121,7 +133,11 @@ String approvedFavoritesHelperId(Map<String, dynamic> settings) {
   if (raw is! String) return '';
   final key = raw.trim();
   if (!key.endsWith(radioFavoritesApprovalSuffix)) return '';
-  return key.substring(0, key.length - radioFavoritesApprovalSuffix.length);
+  final rest = key.substring(0, key.length - radioFavoritesApprovalSuffix.length);
+  final cut = rest.lastIndexOf('|');
+  // an approval without an endpoint (older versions) counts as none
+  if (cut <= 0 || !_endpointPattern.hasMatch(rest.substring(cut + 1))) return '';
+  return rest.substring(0, cut);
 }
 
 /// Whether saved favorites sharing was approved for [activeHelper] itself.
