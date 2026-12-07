@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.13 — 2026-12-07
+
+- maprisma-kit v0.4.0 (`41708f7`): built-in self-update and desktop compatibility hints (`Updater` with `id: radio`, `repo: maprisma/radio`, `assetPrefix: Maprisma-Radio`), `UpdateHeaderButton` in the toolbar, and `UpdateSettingsSection` in Settings.
+
 ## 0.9.12 — 2026-12-05
 
 - maprisma-kit v0.3.5: Copilot denies file reads and its built-in MCP servers (Maprisma Radio still never asks Copilot). Test: `kit_035_copilot_test`.

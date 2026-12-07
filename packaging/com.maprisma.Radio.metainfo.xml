@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.13" date="2026-12-07">
+      <description>
+        <p>Built-in self-update and desktop compatibility check (maprisma-kit v0.4.0): shows an update indicator in the toolbar and adds an Updates section in Settings with schedule, compatibility hints and in-place AppImage updates.</p>
+      </description>
+    </release>
     <release version="0.9.12" date="2026-12-05">
       <description>
         <p>Updated shared Maprisma components: GitHub Copilot is now started without file reads and without its built-in MCP servers. Maprisma Radio itself still does not use Copilot.</p>

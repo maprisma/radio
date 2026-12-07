@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
+import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
 import 'package:maprisma_ui/window_style.dart';
 
@@ -33,6 +34,7 @@ class RadioApp extends StatefulWidget {
     this.relook = const Duration(seconds: 5),
     this.screenshots,
     this.words = const [],
+    this.updater,
   });
 
   final RadioServices services;
@@ -40,6 +42,7 @@ class RadioApp extends StatefulWidget {
   final Duration? relook;
   final String? screenshots;
   final List<String> words;
+  final Updater? updater;
 
   @override
   State<RadioApp> createState() => RadioAppState();
@@ -55,6 +58,8 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   final _navigator = GlobalKey<NavigatorState>();
   final _messenger = GlobalKey<ScaffoldMessengerState>();
   final home = GlobalKey<RadioHomeState>();
+  late final Updater _updater;
+  late final bool _ownsUpdater;
   Timer? _relook, _lookCooling;
   WindowStyleWatcher? _windowStyle;
   MprisBridge? _mpris;
@@ -93,6 +98,17 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     configureLanguage(settings['language'] as String?);
+    _ownsUpdater = widget.updater == null;
+    _updater = widget.updater ??
+        Updater(
+          UpdateApp(
+            id: 'radio',
+            repo: 'maprisma/radio',
+            assetPrefix: 'Maprisma-Radio',
+            version: '0.9.13',
+          ),
+          language: currentLanguage,
+        );
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
     _mpris = MprisBridge(
@@ -178,6 +194,12 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
         (_) => home.currentState?.openWords(widget.words),
       );
     }
+    if (coldControl == null &&
+        _ownsUpdater &&
+        widget.relook != null &&
+        !Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(_updater.start());
+    }
     _titlebar();
   }
 
@@ -262,6 +284,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     _mpris?.dispose();
     model.removeListener(_syncBusy);
     model.dispose();
+    if (_ownsUpdater) _updater.dispose();
     _windowSize.dispose();
     _windowPlace.dispose();
     _relook?.cancel();
@@ -476,6 +499,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
         settings: settings,
         onSetting: setSetting,
         windowVisible: _windowVisible,
+        updater: _updater,
       ),
     );
   }

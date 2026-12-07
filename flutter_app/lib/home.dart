@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_core_kit/process.dart' show readBoundedText;
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
+import 'package:maprisma_ui/update.dart';
 
 import 'ask_ai_view.dart';
 import 'earth_globe.dart';
@@ -36,12 +37,14 @@ class RadioHome extends StatefulWidget {
     required this.settings,
     required this.onSetting,
     this.windowVisible = true,
+    this.updater,
   });
 
   final RadioModel model;
   final Map<String, dynamic> settings;
   final void Function(String key, Object? value) onSetting;
   final bool windowVisible;
+  final Updater? updater;
 
   @override
   State<RadioHome> createState() => RadioHomeState();
@@ -1391,6 +1394,13 @@ class RadioHomeState extends State<RadioHome> {
           onPressed: _showShortcutsDialog,
           icon: const Icon(Icons.help_outline_rounded, size: 20),
         ),
+        if (widget.updater case final updater?)
+          UpdateHeaderButton(
+            updater: updater,
+            onOpenSettings: () => setState(() => _showSettings = true),
+            language: currentLanguage,
+            compact: compact,
+          ),
         IconButton(
           key: const ValueKey('open-settings'),
           tooltip: tr('Settings'),
@@ -1436,6 +1446,7 @@ class RadioHomeState extends State<RadioHome> {
           onSetting: widget.onSetting,
           onBack: () => setState(() => _showSettings = false),
           onSyncEarthRadioMap: _syncEarthRadioMap,
+          updater: widget.updater,
         ),
       );
     }
@@ -2280,6 +2291,14 @@ class RadioHomeState extends State<RadioHome> {
                               label: Text(tr('Full view')),
                             ),
                     ),
+                    if (widget.updater case final updater?)
+                      UpdateHeaderButton(
+                        updater: updater,
+                        onOpenSettings: () =>
+                            setState(() => _showSettings = true),
+                        language: currentLanguage,
+                        compact: true,
+                      ),
                     IconButton(
                       key: const ValueKey('open-settings'),
                       tooltip: tr('Settings'),

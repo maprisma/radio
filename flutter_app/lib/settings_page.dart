@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:maprisma_ui/settings.dart';
+import 'package:maprisma_ui/update.dart';
 
 import 'ai_destination.dart';
 import 'guide_updates_section.dart';
@@ -17,6 +18,7 @@ class RadioSettingsPage extends StatefulWidget {
     required this.onSetting,
     required this.onBack,
     this.onSyncEarthRadioMap,
+    this.updater,
   });
 
   final Map<String, dynamic> settings;
@@ -24,6 +26,7 @@ class RadioSettingsPage extends StatefulWidget {
   final void Function(String key, Object? value) onSetting;
   final VoidCallback onBack;
   final VoidCallback? onSyncEarthRadioMap;
+  final Updater? updater;
 
   @override
   State<RadioSettingsPage> createState() => _RadioSettingsPageState();
@@ -390,6 +393,11 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                     ),
                 ],
               ),
+              if (widget.updater case final updater?)
+                UpdateSettingsSection(
+                  updater: updater,
+                  language: currentLanguage,
+                ),
               Padding(
                 padding: const EdgeInsets.only(top: 12),
                 child: Text(

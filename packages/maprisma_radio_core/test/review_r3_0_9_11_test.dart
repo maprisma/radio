@@ -9,7 +9,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:maprisma_core_kit/ai.dart' show parseHelpersCatalog;
+import 'package:maprisma_core_kit/ai.dart' show parseHelpersCatalog, shippedHelpersCatalog;
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -223,6 +223,7 @@ void main() {
       home: tmp.path,
       environment: {'HOME': tmp.path, 'PATH': '${bin.path}:/usr/bin:/bin', 'ANTHROPIC_API_KEY': 'x'},
       probeLocalServers: false,
+      catalogOverride: shippedHelpersCatalog,
     );
 
     test('are refused before anything runs, in both send paths', () async {

@@ -1130,6 +1130,8 @@ void main() {
         of: find.byKey(const ValueKey('settings-ai-enabled')),
         matching: find.byType(DropdownButton<String>),
       );
+      await tester.ensureVisible(aiEnabledDropdown);
+      await tester.pump(const Duration(milliseconds: 80));
       await tester.tap(aiEnabledDropdown);
       await tester.pump(const Duration(milliseconds: 120));
       await tester.tap(find.text('Off').last);
