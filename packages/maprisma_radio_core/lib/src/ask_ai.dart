@@ -896,6 +896,17 @@ void _killProcessTree(Process proc, {required bool isSessionLeader}) {
 abstract class RadioAskRunner {
   Future<List<RadioAiHelper>> discoverHelpers();
 
+  /// What llama-server offered at the last [discoverHelpers]: [LocalServerModels.notLoadable]
+  /// when it runs but lists only models.ini presets without a model file (no `llama:` helper
+  /// then, so Automatic skips llama.cpp and the app says so); [LocalServerModels.none] when it
+  /// is not running, lists nothing or was not asked.
+  LocalServerModels get llamaModels;
+
+  /// The llama.cpp models folder to show (`LLAMA_ARG_MODELS_DIR` of
+  /// `~/.config/llama.cpp/server.env`, the home as `~`), null when unknown. Only shown, never
+  /// used to load or download a model.
+  String? llamaModelsFolder();
+
   String readSharedHelperChoice();
 
   Future<RadioAiAnswer> ask({
@@ -986,6 +997,20 @@ class SystemRadioAskRunner implements RadioAskRunner {
   /// The owner check on a connected socket before its first byte ([checkLoopbackPeer] by
   /// default; injectable for tests).
   final Future<void> Function(Socket socket, int port)? checkPeer;
+
+  LocalServerModels _llamaModels = LocalServerModels.none;
+
+  @override
+  LocalServerModels get llamaModels => _llamaModels;
+
+  @override
+  String? llamaModelsFolder() {
+    final dir = llamaModelsDir(configHome: configHome, env: environment);
+    if (dir == null) return null;
+    final h = environment['HOME'] ?? '';
+    if (h.isEmpty || h == '/') return dir;
+    return dir == h || dir.startsWith('$h/') ? '~${dir.substring(h.length)}' : dir;
+  }
 
   Process? _activeProcess;
   bool _activeProcessIsSessionLeader = false;
@@ -1079,6 +1104,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
       );
     }
 
+    var llamaModels = LocalServerModels.none;
     if (probeLocalServers) {
       final localLists = await Future.wait([
         _probeOpenAiServer(
@@ -1086,6 +1112,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
           prefix: 'llama',
           labelPrefix: 'llama-server',
           note: 'llama-server model at 127.0.0.1:$llamaPort.',
+          onState: (state) => llamaModels = state,
         ),
         _probeOpenAiServer(
           port: lmStudioPort,
@@ -1099,6 +1126,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
         out.addAll(list);
       }
     }
+    _llamaModels = llamaModels;
 
     // Automatic's order: llama-server / LM Studio, Ollama, AI agents last
     return radioAutomaticOrder(out);
@@ -1148,14 +1176,18 @@ class SystemRadioAskRunner implements RadioAskRunner {
     required String prefix,
     required String labelPrefix,
     required String note,
+    void Function(LocalServerModels state)? onState,
   }) async {
     if (port <= 0 || port >= 65536) return const [];
     final data = await _probeLoopbackJson(port, '/v1/models');
     final items = data is Map ? data['data'] : null;
     if (items is! List) return const [];
+    onState?.call(localServerModelsState(items));
     final out = <RadioAiHelper>[];
     final seen = <String>{};
-    for (final item in items.whereType<Map>()) {
+    // only models the server can load: a llama.cpp router also lists models.ini presets
+    // without a model file, which must never become a helper (nor Automatic's pick)
+    for (final item in loadableLocalServerModels(items)) {
       final id = '${item['id'] ?? ''}'.trim();
       if (!_isValidChatModel(id) || !seen.add(id)) continue;
       out.add(
@@ -2026,6 +2058,15 @@ class FakeRadioAskRunner implements RadioAskRunner {
   List<RadioAiHelper> helpers;
   String sharedHelper;
   Duration delay;
+
+  @override
+  LocalServerModels llamaModels = LocalServerModels.none;
+
+  /// What [llamaModelsFolder] returns.
+  String? llamaFolder;
+
+  @override
+  String? llamaModelsFolder() => llamaFolder;
   Future<RadioAiAnswer> Function({
     required String helperId,
     required String helperName,

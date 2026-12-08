@@ -117,9 +117,15 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                   'No AI helper ready. Sign in to an AI CLI agent or start llama-server, LM Studio or Ollama.',
                 )
               : trf('Ready: {0}', [readyNames.join(', ')]));
-    final aiStatusDescription = model.aiHelpersLoading || toolNames.isEmpty
-        ? readyText
-        : '$readyText\n${trf('Not usable here (they keep tools): {0}', [toolNames.join(', ')])}';
+    final aiStatusLines = [
+      readyText,
+      // llama-server runs, but its models.ini lists no model file: not ready, never Automatic
+      if (!model.aiHelpersLoading && model.llamaNoModelsText != null)
+        model.llamaNoModelsText!,
+      if (!model.aiHelpersLoading && toolNames.isNotEmpty)
+        trf('Not usable here (they keep tools): {0}', [toolNames.join(', ')]),
+    ];
+    final aiStatusDescription = aiStatusLines.join('\n');
 
     final sourceText = switch (model.catalogSource) {
       CatalogSource.live => tr('Live directory'),

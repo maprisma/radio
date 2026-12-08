@@ -541,5 +541,7 @@
   "Not usable here (they keep tools): {0}": "Non utilizzabili qui (mantengono strumenti): {0}",
   "The system timer for scheduled starts could not be set up: starts happen only while Maprisma Radio is running. It is tried again every minute.": "Non è stato possibile configurare il timer di sistema per gli avvii programmati: gli avvii avvengono solo mentre Maprisma Radio è in esecuzione. Si riprova ogni minuto.",
   "Scheduled starts will not happen while Maprisma Radio is closed: the system timer could not be set up.": "Gli avvii programmati non avverranno finché Maprisma Radio è chiuso: non è stato possibile configurare il timer di sistema.",
-  "Saved favorites are never sent to a model server: what answers at its address cannot be identified.": "I preferiti salvati non vengono mai inviati a un server di modelli: ciò che risponde al suo indirizzo non può essere identificato."
+  "Saved favorites are never sent to a model server: what answers at its address cannot be identified.": "I preferiti salvati non vengono mai inviati a un server di modelli: ciò che risponde al suo indirizzo non può essere identificato.",
+  "llama.cpp is running — no models in {0} yet.": "llama.cpp è in esecuzione — ancora nessun modello nella cartella {0}.",
+  "its model folder": "dei modelli"
 }

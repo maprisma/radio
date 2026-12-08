@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:maprisma_core_kit/ai.dart' show LocalServerModels;
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
 import 'guide_updates.dart';
@@ -220,6 +221,12 @@ class RadioModel extends ChangeNotifier {
   // --- Ask AI getters ---
   List<RadioAiHelper> get aiHelpers => _aiHelpers;
   List<RadioAiHelper> get readyAiHelpers => readyRadioHelpers(_aiHelpers);
+
+  /// llama-server runs but lists only models.ini presets without a model file: none of them
+  /// is a helper (Automatic skips llama.cpp), and Settings › AI says so with this text; null
+  /// otherwise.
+  String? get llamaNoModelsText => _llamaNoModelsText;
+  String? _llamaNoModelsText;
   bool get aiHelpersLoaded => _aiHelpersLoaded;
   bool get aiHelpersLoading => _aiHelpersLoading;
   String get sharedAiHelper => _sharedAiHelper;
@@ -330,6 +337,12 @@ class RadioModel extends ChangeNotifier {
       if (_disposed) return;
       _sharedAiHelper = shared;
       _aiHelpers = discovered;
+      _llamaNoModelsText =
+          services.askAi.llamaModels == LocalServerModels.notLoadable
+          ? trf('llama.cpp is running — no models in {0} yet.', [
+              services.askAi.llamaModelsFolder() ?? tr('its model folder'),
+            ])
+          : null;
       _aiHelpersLoaded = true;
     } on Object {
       if (!_disposed) {
@@ -374,9 +387,11 @@ class RadioModel extends ChangeNotifier {
       return;
     }
     if (helper == null) {
+      final noModels = _llamaNoModelsText;
       _aiError = tr(
         'No AI helper is ready. Sign in to an AI agent or start llama-server, LM Studio or Ollama, then refresh in Settings › AI.',
       );
+      if (noModels != null) _aiError = '$noModels\n$_aiError';
       notifyListeners();
       return;
     }

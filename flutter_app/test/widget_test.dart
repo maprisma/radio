@@ -9,6 +9,7 @@ import 'package:maprisma_radio/osm_map.dart';
 import 'package:maprisma_radio/services.dart';
 import 'package:maprisma_radio/settings_store.dart';
 import 'package:maprisma_radio/topic_search_view.dart';
+import 'package:maprisma_core_kit/ai.dart' show LocalServerModels;
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:path/path.dart' as p;
 
@@ -1220,6 +1221,52 @@ void main() {
       expect(find.byType(AskAiView), findsOneWidget);
       expect(find.text('codex (not available)'), findsOneWidget);
       expect(find.byKey(const ValueKey('ask-ai-missing-helper')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'llama-server with only presets (no model file): not-ready text in Settings › AI and Ask AI errors, no llama helper',
+    (tester) async {
+      final paths = RadioPaths(
+        configDir: p.join(tmp.path, 'config-ai-nomodels'),
+        cacheDir: p.join(tmp.path, 'cache-ai-nomodels'),
+        runtimeDir: p.join(tmp.path, 'run-ai-nomodels'),
+      );
+      final fakeAi = FakeRadioAskRunner(helpers: const [])
+        ..llamaModels = LocalServerModels.notLoadable
+        ..llamaFolder = '~/models';
+      services = RadioServices(
+        paths: paths,
+        settings: SettingsStore(paths.settingsFile),
+        favorites: FavoritesStore(paths.favoritesFile),
+        lastStation: LastStationStore(paths.lastStationFile),
+        playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
+        client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
+        player: fakePlayer,
+        askAi: fakeAi,
+        readLook: () async => const {},
+        autoLoadCatalog: false,
+      );
+      await pumpRadioApp(tester, size: const Size(1400, 900));
+      final state = tester.state<RadioAppState>(find.byType(RadioApp));
+      await tester.runAsync(state.model.refreshAiHelpers);
+      await tester.pump(const Duration(milliseconds: 80));
+      const text = 'llama.cpp is running — no models in ~/models yet.';
+      expect(state.model.llamaNoModelsText, text);
+      expect(state.model.readyAiHelpers, isEmpty);
+      final cfg = {...services.settings.read(), 'ai_enabled': true};
+      expect(state.model.activeAiHelper(cfg), isNull);
+      await tester.runAsync(() => state.model.askAi(RadioAiCategory.topics, 'Jazz', settings: cfg));
+      expect(state.model.aiError, startsWith('$text\n'));
+      expect(fakeAi.calls, isEmpty);
+
+      // without a known folder: "its model folder"; a loadable model: no text
+      fakeAi.llamaFolder = null;
+      await tester.runAsync(state.model.refreshAiHelpers);
+      expect(state.model.llamaNoModelsText, 'llama.cpp is running — no models in its model folder yet.');
+      fakeAi.llamaModels = LocalServerModels.loadable;
+      await tester.runAsync(state.model.refreshAiHelpers);
+      expect(state.model.llamaNoModelsText, isNull);
     },
   );
 }
