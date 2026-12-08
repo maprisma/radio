@@ -4,6 +4,7 @@ use radio_bar::paths::Paths;
 use radio_bar::programs::Programs;
 use radio_bar::state::{self, Look, PlaybackState, PlaybackStatus, ScheduleReader, ScheduleSummary};
 use radio_bar::{SNI_ID, TRAY_NAME, toggle};
+mod watcher;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc};
 use zbus::{
@@ -362,6 +363,18 @@ async fn refresh(
     Ok(())
 }
 
+/// Starts a command in the background (stdin closed); a task on the tray's one thread reaps it.
+fn start(c: radio_bar::programs::Command) {
+    match tokio::process::Command::new(&c.program).args(&c.args).stdin(std::process::Stdio::null()).spawn() {
+        Ok(mut child) => {
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+        }
+        Err(error) => eprintln!("maprisma-radio bar: could not start {}: {error}", c.program.display()),
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths = Paths::session();
@@ -390,55 +403,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(zbus::Error::NameTaken) => return Ok(()),
         Err(error) => return Err(error.into()),
     }
-    let watcher_connection = connection.clone();
-    tokio::spawn(async move {
-        let mut registered = String::new();
-        loop {
-            let owner = match zbus::fdo::DBusProxy::new(&watcher_connection).await {
-                Ok(p) => p
-                    .get_name_owner("org.kde.StatusNotifierWatcher".try_into().unwrap())
-                    .await
-                    .map(|s| s.to_string())
-                    .unwrap_or_default(),
-                Err(_) => String::new(),
-            };
-            if owner.is_empty() {
-                registered.clear();
-            } else if owner != registered
-                && let Ok(proxy) = zbus::Proxy::new(
-                    &watcher_connection,
-                    owner.as_str(),
-                    "/StatusNotifierWatcher",
-                    "org.kde.StatusNotifierWatcher",
-                )
-                .await
-                && proxy
-                    .call::<_, _, ()>("RegisterStatusNotifierItem", &(TRAY_NAME,))
-                    .await
-                    .is_ok()
-            {
-                registered = owner;
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    });
+    // Register with the watcher now and whenever one (re)appears (Plasma or the shell restarted).
+    tokio::spawn(watcher::keep_registered(connection.clone(), TRAY_NAME.into()));
+    // Every second: the files are read again only when they changed (stat per look).
+    let mut reader = state::Reader::default();
+    let mut settings = radio_bar::stamp::Watch::default();
+    settings.changed(&paths.settings()); // read above
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                radio_bar::i18n::set_language(&paths.language());
+                if settings.changed(&paths.settings()) {
+                    radio_bar::i18n::set_language(&paths.language());
+                }
                 let schedule = schedules.summary(&paths, state::now_epoch());
-                refresh(&state, &connection, state::shown(&paths, proc), state::playback(&paths, proc), schedule).await?;
+                refresh(&state, &connection, reader.shown(&paths, proc), reader.playback(&paths, proc), schedule).await?;
             }
             Some(action) = rx.recv() => {
                 match action {
                     Action::Toggle => toggle::click_session(),
-                    Action::Open => programs.open().spawn_logged(),
-                    Action::Play => programs.play().spawn_logged(),
-                    Action::Pause => programs.pause().spawn_logged(),
-                    Action::Stop => programs.stop().spawn_logged(),
-                    Action::Settings => programs.settings().spawn_logged(),
-                    Action::Schedule => programs.schedule().spawn_logged(),
+                    Action::Open => start(programs.open()),
+                    Action::Play => start(programs.play()),
+                    Action::Pause => start(programs.pause()),
+                    Action::Stop => start(programs.stop()),
+                    Action::Settings => start(programs.settings()),
+                    Action::Schedule => start(programs.schedule()),
                     Action::Quit => return Ok(()),
                 }
             }

@@ -3,6 +3,7 @@
 pub mod i18n;
 pub mod paths;
 pub mod programs;
+pub mod stamp;
 pub mod state;
 pub mod toggle;
 

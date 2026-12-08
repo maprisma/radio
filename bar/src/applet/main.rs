@@ -40,12 +40,24 @@ fn watch() -> Subscription<Message> {
                 let paths = Paths::session();
                 let proc = std::path::Path::new("/proc");
                 let mut schedules = ScheduleReader::default();
+                // The files are read again only when they changed; sent on only when it changed.
+                let mut reader = state::Reader::default();
+                let mut settings = radio_bar::stamp::Watch::default();
+                let mut last = None;
                 loop {
-                    radio_bar::i18n::set_language(&paths.language());
-                    let shown = state::shown(&paths, proc);
-                    let playback = state::playback(&paths, proc);
+                    let language_changed = settings.changed(&paths.settings());
+                    if language_changed {
+                        radio_bar::i18n::set_language(&paths.language());
+                    }
+                    let shown = reader.shown(&paths, proc);
+                    let playback = reader.playback(&paths, proc);
                     let schedule = schedules.summary(&paths, state::now_epoch());
-                    let _ = output.try_send(Message::State(shown, playback, schedule));
+                    let now = (shown, playback, schedule);
+                    if (language_changed || last.as_ref() != Some(&now))
+                        && output.try_send(Message::State(now.0, now.1.clone(), now.2.clone())).is_ok()
+                    {
+                        last = Some(now);
+                    }
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
             },

@@ -85,11 +85,7 @@ pub fn window_alive(proc: &Path, p: Process) -> bool {
 }
 
 pub fn shown(paths: &Paths, proc: &Path) -> bool {
-    let Some(file) = paths.pid_file() else { return false };
-    match read_regular_file(&file, MAX_PID_FILE_BYTES).as_deref().and_then(parse_pid_file) {
-        Some(process) => window_alive(proc, process),
-        None => false,
-    }
+    Reader::default().shown(paths, proc)
 }
 
 pub fn parse_playback_file(text: &str) -> Option<(Process, PlaybackState)> {
@@ -121,24 +117,41 @@ pub fn parse_last_station(text: &str) -> Option<String> {
 }
 
 pub fn playback(paths: &Paths, proc: &Path) -> PlaybackState {
-    if let Some(file) = paths.playback_file()
-        && let Some(text) = read_regular_file(&file, MAX_PLAYBACK_BYTES)
-        && let Some((process, state)) = parse_playback_file(&text)
-        && window_alive(proc, process)
-    {
-        return state;
+    Reader::default().playback(paths, proc)
+}
+
+/// [shown] and [playback] for a bar that looks every second: each file is read again only when
+/// it changed; whether the window it names still runs is checked every time.
+#[derive(Default)]
+pub struct Reader {
+    pid: crate::stamp::Cached<Option<Process>>,
+    playback: crate::stamp::Cached<Option<(Process, PlaybackState)>>,
+    last_station: crate::stamp::Cached<Option<String>>,
+}
+
+impl Reader {
+    pub fn shown(&mut self, paths: &Paths, proc: &Path) -> bool {
+        let Some(file) = paths.pid_file() else { return false };
+        let process = *self.pid.get(&file, |f| read_regular_file(f, MAX_PID_FILE_BYTES).as_deref().and_then(parse_pid_file));
+        process.is_some_and(|p| window_alive(proc, p))
     }
-    if let Some(text) = read_regular_file(&paths.last_station_file(), MAX_LAST_STATION_BYTES)
-        && let Some(name) = parse_last_station(&text)
-    {
-        return PlaybackState {
-            status: PlaybackStatus::Stopped,
-            station: Some(name),
-            title: None,
-            has_station: true,
-        };
+
+    pub fn playback(&mut self, paths: &Paths, proc: &Path) -> PlaybackState {
+        if let Some(file) = paths.playback_file()
+            && let Some((process, state)) =
+                self.playback.get(&file, |f| read_regular_file(f, MAX_PLAYBACK_BYTES).as_deref().and_then(parse_playback_file))
+            && window_alive(proc, *process)
+        {
+            return state.clone();
+        }
+        let last = self.last_station.get(&paths.last_station_file(), |f| {
+            read_regular_file(f, MAX_LAST_STATION_BYTES).as_deref().and_then(parse_last_station)
+        });
+        match last {
+            Some(name) => PlaybackState { status: PlaybackStatus::Stopped, station: Some(name.clone()), title: None, has_station: true },
+            None => PlaybackState::default(),
+        }
     }
-    PlaybackState::default()
 }
 
 /// Waiting scheduled starts: how many, and the soonest one (UTC seconds, station name).
@@ -485,6 +498,29 @@ mod tests {
         );
         std::fs::write(dir.join("stat"), stat).unwrap();
         std::fs::write(dir.join("comm"), format!("{comm}\n")).unwrap();
+    }
+
+    #[test]
+    fn reader_reads_only_changes() {
+        let root = temp("reader");
+        let proc = root.join("proc");
+        let paths = Paths { home: root.clone(), config: root.join("config"), runtime: Some(root.join("run")) };
+        std::fs::create_dir_all(root.join("run")).unwrap();
+        let mut r = Reader::default();
+        assert!(!r.shown(&paths, &proc));
+        assert_eq!(r.playback(&paths, &proc), PlaybackState::default());
+        std::fs::write(paths.pid_file().unwrap(), "4242 5000\n").unwrap();
+        write_proc(&proc, 4242, "maprisma-radio", 5000);
+        assert!(r.shown(&paths, &proc), "a new pid file is read");
+        let pb = paths.playback_file().unwrap();
+        std::fs::write(&pb, r#"{"pid": 4242, "start": 5000, "status": "playing", "station": "A"}"#).unwrap();
+        assert_eq!(r.playback(&paths, &proc).station.as_deref(), Some("A"));
+        std::fs::write(&pb, r#"{"pid": 4242, "start": 5000, "status": "paused", "station": "B"}"#).unwrap();
+        assert_eq!(r.playback(&paths, &proc).status, PlaybackStatus::Paused, "a changed file is read again");
+        write_proc(&proc, 4242, "maprisma-radio", 9999);
+        assert!(!r.shown(&paths, &proc), "same file, the window gone");
+        assert_eq!(r.playback(&paths, &proc), PlaybackState::default());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
