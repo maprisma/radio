@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.15" date="2026-12-08">
+      <description>
+        <p>Shared maprisma-kit 0.4.3: llama.cpp only offers models that can load, and shows a clear "no models" note when it has none.</p>
+      </description>
+    </release>
     <release version="0.9.14" date="2026-12-08">
       <description>
         <p>Shared maprisma-kit 0.4.1 (performance fixes for watchers, Hyprland polling and look parsing) and a lighter bar/tray helper.</p>
