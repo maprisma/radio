@@ -25,7 +25,7 @@ final RegExp _stationUuid = RegExp(
 class RadioBrowserClient {
   RadioBrowserClient({
     required this.cacheFilePath,
-    this.userAgent = 'MaprismaRadio/0.9.13 (https://maprisma.com)',
+    this.userAgent = 'MaprismaRadio/0.9.14 (https://maprisma.com)',
     List<String>? fallbackMirrors,
     this.cacheTtl = const Duration(hours: 24),
   }) : _mirrors = List<String>.from(
