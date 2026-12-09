@@ -91,6 +91,11 @@ mod tests {
     use super::*;
     use maprisma_kit_applet::bar::TooltipAt;
     use radio_bar::state::PlaybackStatus;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    /// The bar's language is one per process: tests that set it take turns.
+    static LANGUAGE: Mutex<()> = Mutex::new(());
 
     #[test]
     fn ids_and_loop_as_before() {
@@ -122,6 +127,7 @@ mod tests {
 
     #[test]
     fn tooltips() {
+        let _turn = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
         radio_bar::i18n::set_language("en");
         assert_eq!(Radio::tooltip(&Now::default()).as_deref(), Some("Click to open Maprisma Radio"));
         assert_eq!(Radio::tooltip(&Now { shown: true, ..Now::default() }).as_deref(), Some("Click to hide Maprisma Radio"));
@@ -130,5 +136,61 @@ mod tests {
         let (first, second) = tip.split_once('\n').expect("two lines");
         assert_eq!(first, "Click to open Maprisma Radio");
         assert!(second.starts_with("Next: FIP · ") && second.ends_with(" (+1)"), "{second}");
+    }
+
+    fn watch_in(root: &Path) -> RadioWatch {
+        let paths = Paths { home: root.to_path_buf(), config: root.join("config"), runtime: Some(root.join("run")) };
+        RadioWatch {
+            language: Language::new(paths.settings()),
+            paths,
+            reader: state::Reader::default(),
+            schedules: ScheduleReader::default(),
+        }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("radio-applet-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_watch_follows_the_language() {
+        let _turn = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
+        let root = temp("lang");
+        let mut watch = watch_in(&root);
+        std::fs::write(watch.paths.settings(), r#"{"language": "fr"}"#).unwrap();
+        assert!(watch.language_changed(), "the first look");
+        assert_eq!(radio_bar::i18n::current(), "fr");
+        assert!(!watch.language_changed(), "unchanged");
+        std::fs::write(watch.paths.settings(), r#"{"language": "pl", "volume": 1}"#).unwrap();
+        assert!(watch.language_changed());
+        assert_eq!(radio_bar::i18n::current(), "pl");
+        radio_bar::i18n::set_language("en");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_watch_reads_the_files() {
+        let root = temp("read");
+        let mut watch = watch_in(&root);
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        assert_eq!(rt.block_on(watch.read()), Now::default(), "nothing there: hidden, stopped, nothing waiting");
+        std::fs::write(
+            watch.paths.schedules_file(),
+            r#"{"entries": [{"enabled": true, "next_fire_epoch": 4000000000, "station": {"name": "FIP"}}]}"#,
+        )
+        .unwrap();
+        std::fs::write(watch.paths.last_station_file(), r#"{"name": "FIP", "streamUrl": "http://x"}"#).unwrap();
+        // no window: its pid file (a pid that isn't a Radio window) doesn't count
+        std::fs::create_dir_all(root.join("run")).unwrap();
+        std::fs::write(watch.paths.pid_file().unwrap(), format!("{} 1\n", std::process::id())).unwrap();
+        let now = rt.block_on(watch.read());
+        assert!(!now.shown);
+        assert_eq!(now.playback.station.as_deref(), Some("FIP"), "the last station");
+        assert_eq!(now.playback.status, PlaybackStatus::Stopped);
+        assert_eq!(now.schedule, ScheduleSummary { pending: 1, next: Some((4_000_000_000, "FIP".into())) });
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

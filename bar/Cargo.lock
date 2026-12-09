@@ -3146,10 +3146,6 @@ dependencies = [
 [[package]]
 name = "maprisma-kit"
 version = "0.4.0"
-
-[[package]]
-name = "maprisma-kit"
-version = "0.4.0"
 source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.4.0#5e79bbcf9439ea0e820a6abb31ce2a548e7639ae"
 dependencies = [
  "tokio",
@@ -3157,12 +3153,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "maprisma-kit"
+version = "0.5.0"
+
+[[package]]
 name = "maprisma-kit-applet"
 version = "0.5.0"
 dependencies = [
  "libc",
  "libcosmic",
- "maprisma-kit 0.4.0",
+ "maprisma-kit 0.5.0",
  "serde_json",
  "tokio",
 ]
@@ -3173,7 +3173,7 @@ version = "0.4.0"
 source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.4.0#5e79bbcf9439ea0e820a6abb31ce2a548e7639ae"
 dependencies = [
  "futures-util",
- "maprisma-kit 0.4.0 (git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.4.0)",
+ "maprisma-kit 0.4.0",
  "tokio",
  "zbus",
 ]
