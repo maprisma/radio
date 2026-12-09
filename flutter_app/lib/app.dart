@@ -240,7 +240,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
           id: 'radio',
           repo: 'maprisma/radio',
           assetPrefix: 'Maprisma-Radio',
-          version: '0.9.18',
+          version: '0.9.19',
         ),
         language: currentLanguage,
       ),

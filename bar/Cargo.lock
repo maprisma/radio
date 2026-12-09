@@ -3177,7 +3177,7 @@ dependencies = [
 
 [[package]]
 name = "maprisma-radio-bar"
-version = "0.9.18"
+version = "0.9.19"
 dependencies = [
  "libc",
  "maprisma-kit-applet",

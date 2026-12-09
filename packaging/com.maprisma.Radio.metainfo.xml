@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.19" date="2026-12-09">
+      <description>
+        <p>Window handling now comes from the shared Maprisma kit (no visible change).</p>
+      </description>
+    </release>
     <release version="0.9.18" date="2026-12-09">
       <description>
         <p>Shared Maprisma kit 0.5.1: crashes and errors are now written to a private error log (~/.local/state/maprisma-radio/errors.log). The window code now comes from the kit (same behaviour).</p>

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.19 — 2026-12-09
+
+- Window handling now comes from the shared Maprisma kit (no visible change).
+
 ## 0.9.18 — 2026-12-09
 
 - Shared Maprisma kit 0.5.1: crashes and errors are now written to a private error log (~/.local/state/maprisma-radio/errors.log). The window code now comes from the kit (same behaviour).
