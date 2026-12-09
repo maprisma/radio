@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.18 — 2026-12-09
+
+- Shared Maprisma kit 0.5.1: crashes and errors are now written to a private error log (~/.local/state/maprisma-radio/errors.log). The window code now comes from the kit (same behaviour).
+
 ## 0.9.17 — 2026-12-09
 
 - Panel applet now uses the shared Maprisma kit (no visible change). Through the kit, a Radio window that has already ended no longer counts as shown.
