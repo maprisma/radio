@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.16 — 2026-12-09
+
+- Tray: on the shared maprisma-kit-tray (kit 0.4.0). “Open” and “Hide Maprisma Radio” are separate menu entries, so a click just as the window opens or closes never does the opposite; the tray's title follows a language change right away.
+
 ## 0.9.15 — 2026-12-08
 
 - Shared maprisma-kit 0.4.3: llama.cpp only offers models that can load, and shows a clear "no models" note when it has none.
