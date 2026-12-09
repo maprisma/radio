@@ -10,8 +10,9 @@ dependencies:
   maprisma_core_kit:
     git:
       url: https://github.com/maprisma/maprisma-kit.git
-      ref: 3c0d254b933923a671d573b19f14583799255b74 # v0.4.3
       path: packages/maprisma_core_kit
+      tag_pattern: v{{version}}
+    version: ^0.5.0
   crypto: ^3.0.6
   path: ^1.9.1
 
