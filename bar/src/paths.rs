@@ -1,31 +1,12 @@
 //! Settings and runtime pid file locations for Maprisma Radio's bar icon.
-use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use maprisma_kit_applet::files::{Xdg, language_in};
+use std::path::PathBuf;
+
+/// Reads a small regular file without following a link or waiting on a FIFO (the kit's).
+pub use maprisma_kit_applet::files::read_regular_file;
 
 /// `settings.json` is read on every tick; anything larger is not ours.
 pub const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
-
-/// Reads a small regular file without following a link (`O_NOFOLLOW`) or waiting on a
-/// FIFO/device (`O_NONBLOCK`), checks the opened file itself is regular, and reads at
-/// most `max_bytes`; `None` for anything else or a larger file.
-pub fn read_regular_file(path: &Path, max_bytes: u64) -> Option<String> {
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
-        .ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > max_bytes {
-        return None;
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > max_bytes {
-        return None; // grew while being read
-    }
-    String::from_utf8(buf).ok()
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
@@ -36,15 +17,12 @@ pub struct Paths {
 
 impl Paths {
     pub fn from(env: impl Fn(&str) -> Option<String>) -> Self {
-        let home = PathBuf::from(env("HOME").unwrap_or_else(|| "/".into()));
-        let config = match env("XDG_CONFIG_HOME") {
-            Some(v) if Path::new(&v).is_absolute() => PathBuf::from(v),
-            _ => home.join(".config"),
-        };
-        let runtime = env("XDG_RUNTIME_DIR")
-            .filter(|v| Path::new(v).is_absolute())
-            .map(|v| PathBuf::from(v).join("maprisma-radio"));
-        Paths { config: config.join("maprisma-radio"), runtime, home }
+        let xdg = Xdg::from(env);
+        Paths {
+            config: xdg.config.join("maprisma-radio"),
+            runtime: xdg.runtime.map(|r| r.join("maprisma-radio")),
+            home: xdg.home,
+        }
     }
 
     pub fn session() -> Self {
@@ -73,16 +51,14 @@ impl Paths {
     }
 
     pub fn language(&self) -> String {
-        read_regular_file(&self.settings(), MAX_SETTINGS_BYTES)
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.get("language").and_then(|l| l.as_str()).map(str::to_string))
-            .unwrap_or_else(|| "auto".into())
+        language_in(&self.settings(), MAX_SETTINGS_BYTES)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn xdg_and_defaults() {

@@ -6,7 +6,6 @@ use std::path::Path;
 
 const MAX_PLAYBACK_BYTES: u64 = 4096;
 const MAX_LAST_STATION_BYTES: u64 = 8192;
-const MAX_PID_FILE_BYTES: u64 = 64;
 /// `schedules.json` cap (the app writes at most this much).
 pub const MAX_SCHEDULES_BYTES: u64 = 256 * 1024;
 /// At most this many entries are looked at (the app keeps 100).
@@ -42,11 +41,8 @@ pub fn clean_label(text: &str) -> String {
     out
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Process {
-    pub pid: u32,
-    pub start: u64,
-}
+/// The window's process as its pid or playback file names it (the kit's `pidfile`).
+pub use maprisma_kit_applet::pidfile::{Process, parse_pid_file, start_time};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PlaybackStatus {
@@ -64,24 +60,9 @@ pub struct PlaybackState {
     pub has_station: bool,
 }
 
-pub fn parse_pid_file(text: &str) -> Option<Process> {
-    let mut words = text.split_whitespace();
-    let pid = words.next()?.parse::<u32>().ok().filter(|p| *p > 0)?;
-    let start = words.next()?.parse::<u64>().ok().filter(|s| *s > 0)?;
-    words.next().is_none().then_some(Process { pid, start })
-}
-
-pub fn start_time(stat: &str) -> Option<u64> {
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(19)?.parse().ok()
-}
-
+/// The process is the Radio window (same start time, the name maprisma-radio).
 pub fn window_alive(proc: &Path, p: Process) -> bool {
-    let dir = proc.join(p.pid.to_string());
-    let named = std::fs::read_to_string(dir.join("comm"))
-        .map(|c| c.trim_end() == crate::programs::WINDOW)
-        .unwrap_or(false);
-    named && std::fs::read_to_string(dir.join("stat")).ok().as_deref().and_then(start_time) == Some(p.start)
+    maprisma_kit_applet::pidfile::alive(proc, p, crate::programs::WINDOW)
 }
 
 pub fn shown(paths: &Paths, proc: &Path) -> bool {
@@ -124,7 +105,7 @@ pub fn playback(paths: &Paths, proc: &Path) -> PlaybackState {
 /// it changed; whether the window it names still runs is checked every time.
 #[derive(Default)]
 pub struct Reader {
-    pid: crate::stamp::Cached<Option<Process>>,
+    pid: maprisma_kit_applet::pidfile::PidReader,
     playback: crate::stamp::Cached<Option<(Process, PlaybackState)>>,
     last_station: crate::stamp::Cached<Option<String>>,
 }
@@ -132,8 +113,7 @@ pub struct Reader {
 impl Reader {
     pub fn shown(&mut self, paths: &Paths, proc: &Path) -> bool {
         let Some(file) = paths.pid_file() else { return false };
-        let process = *self.pid.get(&file, |f| read_regular_file(f, MAX_PID_FILE_BYTES).as_deref().and_then(parse_pid_file));
-        process.is_some_and(|p| window_alive(proc, p))
+        self.pid.shown(&file, proc, crate::programs::WINDOW)
     }
 
     pub fn playback(&mut self, paths: &Paths, proc: &Path) -> PlaybackState {

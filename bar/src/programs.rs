@@ -1,42 +1,15 @@
 //! Commands the bar icon launches (argv only, never a shell).
 use std::path::{Path, PathBuf};
 
+/// A program with its arguments, started detached (the kit's).
+pub use maprisma_kit_applet::programs::Command;
+/// The app's program: next to the bar's own, else ~/.local/bin, else on PATH (the kit's).
+pub use maprisma_kit_applet::programs::find as program;
+
 pub const WINDOW: &str = "maprisma-radio";
 
-pub fn program(name: &str, exe: Option<&Path>, home: &Path) -> PathBuf {
-    if let Some(sibling) = exe.and_then(Path::parent).map(|dir| dir.join(name))
-        && sibling.is_file()
-    {
-        return sibling;
-    }
-    let local = home.join(".local/bin").join(name);
-    if local.is_file() { local } else { PathBuf::from(name) }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Command {
-    pub program: PathBuf,
-    pub args: Vec<String>,
-}
-
-impl Command {
-    pub fn spawn(&self) -> std::io::Result<()> {
-        let mut child = std::process::Command::new(&self.program)
-            .args(&self.args)
-            .stdin(std::process::Stdio::null())
-            .spawn()?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Ok(())
-    }
-
-    pub fn spawn_logged(&self) {
-        if let Err(error) = self.spawn() {
-            eprintln!("maprisma-radio bar: could not start {}: {error}", self.program.display());
-        }
-    }
-}
+/// Who says "could not start …" on stderr.
+pub const WHO: &str = "maprisma-radio bar";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Programs {
@@ -53,7 +26,7 @@ impl Programs {
     }
 
     fn window_with(&self, args: &[&str]) -> Command {
-        Command { program: self.window.clone(), args: args.iter().map(|a| a.to_string()).collect() }
+        Command::new(self.window.clone(), args)
     }
 
     pub fn toggle(&self) -> Command {

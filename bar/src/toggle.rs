@@ -1,48 +1,18 @@
-//! Toggle debounce matching the Maprisma app toggle rule.
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+//! A click on the bar icon toggles the window (`maprisma-radio --toggle`), by the family's toggle
+//! rule (maprisma-kit-applet's `toggle`: a click while the window still starts waits for it).
+pub use maprisma_kit_applet::toggle::{START_WAIT, Toggler, wait_until};
 
-pub const START_WAIT: Duration = Duration::from_secs(2);
-const POLL: Duration = Duration::from_millis(50);
-
-pub fn wait_until(opened: Option<Instant>, shown: bool, now: Instant) -> Option<Instant> {
-    let deadline = opened? + START_WAIT;
-    (!shown && now < deadline).then_some(deadline)
-}
-
-#[derive(Default)]
-pub struct Toggler {
-    opened: Mutex<Option<Instant>>,
-}
-
-impl Toggler {
-    pub const fn new() -> Self {
-        Toggler { opened: Mutex::new(None) }
-    }
-
-    pub fn click(&self, shown: impl Fn() -> bool, send: impl FnOnce()) {
-        let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(deadline) = wait_until(*opened, shown(), Instant::now()) {
-            while Instant::now() < deadline && !shown() {
-                std::thread::sleep(POLL);
-            }
-            *opened = None;
-        } else {
-            *opened = if shown() { None } else { Some(Instant::now()) };
-        }
-        send();
-    }
-}
-
+/// The bar process's toggler.
 pub static TOGGLER: Toggler = Toggler::new();
 
+/// A click from the tray or the applet: toggles the session's window on a thread of its own.
 pub fn click_session() {
     std::thread::spawn(|| {
         let paths = crate::paths::Paths::session();
         let programs = crate::programs::Programs::session();
         TOGGLER.click(
             || crate::state::shown(&paths, std::path::Path::new("/proc")),
-            || programs.toggle().spawn_logged(),
+            || programs.toggle().spawn_logged(crate::programs::WHO),
         );
     });
 }
