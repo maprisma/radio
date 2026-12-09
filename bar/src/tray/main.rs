@@ -60,9 +60,9 @@ fn menu(shown: bool, playback: &PlaybackState, schedule: &ScheduleSummary) -> It
     };
     let mut children = Vec::new();
     if let Some(station) = playback.station.as_deref().filter(|s| !s.is_empty()) {
-        // One clean line (no control characters, capped); DBusMenu treats '_' as a mnemonic
-        // marker, so it is doubled and station names render literally.
-        let safe = state::clean_label(station).replace('_', "__");
+        // One clean line (no control characters, capped); plain text: the tray doubles '_'
+        // (DBusMenu's mnemonic marker) itself, so station names render literally.
+        let safe = state::clean_label(station);
         match playback.status {
             PlaybackStatus::Playing => children.push(item(9, format!("♫ {safe}"), false, None)),
             PlaybackStatus::Paused => children.push(item(9, format!("⏸ {safe}"), false, None)),
@@ -77,14 +77,16 @@ fn menu(shown: bool, playback: &PlaybackState, schedule: &ScheduleSummary) -> It
     children.push(item(12, tr("Stop"), can_stop, Some(Action::Stop)));
     children.push(sep(13));
     if let Some((epoch, station)) = &schedule.next {
-        // the station name is one clean line from the app's file; '_' doubled (mnemonics)
-        let safe = state::clean_label(station).replace('_', "__");
+        // the station name is one clean line from the app's file (plain text, as above)
+        let safe = state::clean_label(station);
         let more = if schedule.pending > 1 { format!(" (+{})", schedule.pending - 1) } else { String::new() };
         children.push(item(14, format!("⏰ {} · {safe}{more}", state::local_weekday_time(*epoch)), false, None));
     }
     children.push(item(15, tr("Schedule…"), true, Some(Action::Schedule)));
+    // Each id means one action in every state: a click queued against the menu just before the
+    // window opened or closed must never do the opposite.
     if shown {
-        children.push(item(1, tr("Hide Maprisma Radio"), true, Some(Action::Toggle)));
+        children.push(item(2, tr("Hide Maprisma Radio"), true, Some(Action::Toggle)));
     } else {
         children.push(item(1, tr("Open Maprisma Radio"), true, Some(Action::Open)));
     }
@@ -261,8 +263,9 @@ mod tests {
         assert!(m.find(10).unwrap().enabled);
         assert!(!m.find(11).unwrap().enabled);
         assert!(!m.find(12).unwrap().enabled);
-        assert_eq!(m.find(1).unwrap().label, "Hide Maprisma Radio");
-        assert_eq!(m.find(1).unwrap().action, Some(Action::Toggle));
+        assert_eq!(m.find(2).unwrap().label, "Hide Maprisma Radio");
+        assert_eq!(m.find(2).unwrap().action, Some(Action::Toggle));
+        assert!(m.find(1).is_none());
     }
 
     #[test]
@@ -294,7 +297,7 @@ mod tests {
             ..playing.clone()
         };
         let label = menu(false, &hostile, &ScheduleSummary::default()).find(9).unwrap().label.clone();
-        assert!(label.starts_with("♫ Bad __FM x"));
+        assert!(label.starts_with("♫ Bad _FM x"), "plain text, the tray escapes '_': {label}");
         assert!(!label.chars().any(char::is_control));
         assert!(label.chars().count() <= 2 + state::MAX_LABEL_CHARS + 1);
 
@@ -320,7 +323,7 @@ mod tests {
         assert!(!info.enabled);
         assert_eq!(info.action, None);
         assert!(info.label.starts_with("⏰ "));
-        assert!(info.label.ends_with(" · Evil__FM (+1)"), "{}", info.label);
+        assert!(info.label.ends_with(" · Evil_FM (+1)"), "{}", info.label);
 
         radio_bar::i18n::set_language("de");
         let m_de = menu(false, &PlaybackState::default(), &ScheduleSummary::default());
@@ -362,7 +365,22 @@ mod tests {
         assert_eq!(action_of(Event::Activate { x: 0, y: 0 }, &stopped), Some(Action::Toggle));
         assert_eq!(action_of(Event::SecondaryActivate { x: 0, y: 0 }, &stopped), Some(Action::Open));
         assert_eq!(action_of(Event::Menu(1), &stopped), Some(Action::Open));
-        assert_eq!(action_of(Event::Menu(1), &playing), Some(Action::Toggle), "Hide while shown");
+        assert_eq!(action_of(Event::Menu(2), &playing), Some(Action::Toggle), "Hide while shown");
+        // A click queued just before the window flipped does nothing (never the opposite).
+        assert_eq!(action_of(Event::Menu(1), &playing), None);
+        assert_eq!(action_of(Event::Menu(2), &stopped), None);
+        let ready = Shown {
+            playback: PlaybackState { status: PlaybackStatus::Stopped, station: Some("FIP".into()), title: None, has_station: true },
+            ..Shown::default()
+        };
+        assert_eq!(action_of(Event::Menu(10), &ready), Some(Action::Play));
+        let paused = Shown { playback: PlaybackState { status: PlaybackStatus::Paused, ..ready.playback.clone() }, ..Shown::default() };
+        assert_eq!(action_of(Event::Menu(10), &paused), Some(Action::Play));
+        assert_eq!(action_of(Event::Menu(13), &stopped), None, "separator");
+        let waiting = Shown { schedule: ScheduleSummary { pending: 1, next: Some((1_796_212_800, "FIP".into())) }, ..Shown::default() };
+        assert!(waiting.menu().find(14).is_some());
+        assert_eq!(action_of(Event::Menu(14), &waiting), None, "the schedule line does nothing");
+        assert_eq!(action_of(Event::Scroll { delta: 1, orientation: "vertical".into() }, &stopped), None);
         assert_eq!(action_of(Event::Menu(10), &stopped), None, "Play needs a station");
         assert_eq!(action_of(Event::Menu(11), &playing), Some(Action::Pause));
         assert_eq!(action_of(Event::Menu(12), &playing), Some(Action::Stop));
@@ -373,6 +391,26 @@ mod tests {
         assert_eq!(action_of(Event::Menu(5), &stopped), None);
         assert_eq!(action_of(Event::Menu(99), &stopped), None);
         assert_eq!(action_of(Event::MenuOpened(0), &stopped), None);
+    }
+
+    #[test]
+    fn each_id_means_one_action_in_every_state() {
+        let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen: std::collections::HashMap<i32, Option<Action>> = Default::default();
+        let schedules = [ScheduleSummary::default(), ScheduleSummary { pending: 1, next: Some((1_796_212_800, "FIP".into())) }];
+        for shown in [false, true] {
+            for status in [PlaybackStatus::Stopped, PlaybackStatus::Playing, PlaybackStatus::Paused] {
+                for has_station in [false, true] {
+                    for schedule in &schedules {
+                        let playback = PlaybackState { status, station: has_station.then(|| "FIP".into()), title: None, has_station };
+                        for c in &menu(shown, &playback, schedule).children {
+                            let before = seen.insert(c.id, c.action);
+                            assert!(before.is_none() || before == Some(c.action), "id {} means {:?} and {:?}", c.id, before, c.action);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -394,5 +432,14 @@ mod tests {
         let l = look(&playing);
         assert_eq!(l.icon_name, state::icon(state::look_with(&playing.playback, &playing.schedule)));
         assert!(!l.tooltip_body.contains("<b>"), "no markup from the network: {}", l.tooltip_body);
+        // A scheduled start: the clock icon, the schedule after the status line, escaped.
+        let waiting = Shown { schedule: ScheduleSummary { pending: 2, next: Some((1_796_212_800, "<i>Evil_FM</i>".into())) }, ..Shown::default() };
+        let l = look(&waiting);
+        assert_eq!(l.icon_name, state::icon(Look::Scheduled));
+        let next = state::schedule_line(&waiting.schedule).unwrap();
+        let expected = format!("{}  ·  {next}", state::status_line(false, &waiting.playback));
+        assert_eq!(l.tooltip_body, state::tooltip_markup_safe(&expected));
+        assert!(l.tooltip_body.contains("&lt;i&gt;Evil_FM&lt;/i&gt;"), "{}", l.tooltip_body);
+        assert!(l.tooltip_body.ends_with("(+1)"), "{}", l.tooltip_body);
     }
 }
