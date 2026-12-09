@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:maprisma_ui/errors.dart' show installMaprismaErrorHandlers;
+import 'package:maprisma_ui/window.dart' show WindowSizeController;
 
 import 'app.dart';
 import 'services.dart';
@@ -31,10 +32,9 @@ Future<void> main(List<String> args) async {
   final settings = services.settings.read();
   configureLanguage(settings['language'] as String?);
   privateFilesMessageFormatter = trf;
-  final size = parseWindowSize(settings['window_size']);
-  if (size != null) unawaited(AppWindow.resize(size.$1, size.$2));
+  unawaited(WindowSizeController.restore(appWindow, settings['window_size']));
   final look = await readDesktopLook(
     desktop: detectDesktop(Platform.environment, 'MAPRISMA_RADIO_DESKTOP'),
   ).catchError((_) => <String, dynamic>{});
-  runApp(RadioApp(services: services, look: look, words: args));
+  runApp(RadioApp(services: services, look: look, words: args, startUpdater: true));
 }

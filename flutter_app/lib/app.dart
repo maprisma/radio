@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -7,10 +6,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:maprisma_core_kit/process.dart' as kit show ProcessRunner;
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
-import 'package:maprisma_ui/window_style.dart';
+import 'package:maprisma_ui/window_style.dart' show withWindowAlpha;
 
 import 'appearance.dart';
 import 'home.dart';
@@ -35,6 +35,10 @@ class RadioApp extends StatefulWidget {
     this.screenshots,
     this.words = const [],
     this.updater,
+    this.startUpdater = false,
+    this.window,
+    this.windowEnvironment,
+    this.windowProcessRunner,
   });
 
   final RadioServices services;
@@ -44,13 +48,26 @@ class RadioApp extends StatefulWidget {
   final List<String> words;
   final Updater? updater;
 
+  /// Whether the app's own updater checks for updates (main: true; tests: false); never on a
+  /// silent `--control` start.
+  final bool startUpdater;
+
+  /// The runner's window channel (tests: a FakeWindowChannel); null: [appWindow].
+  final WindowChannelApi? window;
+
+  /// The desktop the window's size and place follow (Maprisma Tiling's kwinrc, Hyprland) and
+  /// how hyprctl runs; null: this process's environment and the real hyprctl (tests: a
+  /// private home and a fake).
+  final Map<String, String>? windowEnvironment;
+  final kit.ProcessRunner? windowProcessRunner;
+
   @override
   State<RadioApp> createState() => RadioAppState();
 }
 
 class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
+  late final WindowChannelApi window = widget.window ?? appWindow;
   late Map<String, dynamic> settings = widget.services.settings.read();
-  late Map<String, dynamic> look = widget.look;
   late final RadioModel model = RadioModel(
     widget.services,
     deferTimerSync: _extractControlArg(widget.words)?.trim().toLowerCase() == 'run-scheduled',
@@ -58,10 +75,22 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   final _navigator = GlobalKey<NavigatorState>();
   final _messenger = GlobalKey<ScaffoldMessengerState>();
   final home = GlobalKey<RadioHomeState>();
-  late final Updater _updater;
-  late final bool _ownsUpdater;
-  Timer? _relook, _lookCooling;
-  WindowStyleWatcher? _windowStyle;
+  late final UpdaterStarter _updates;
+  late final AppWindowEvents _events;
+
+  /// The desktop's look (colours, fonts, corners), read again while the app runs, and
+  /// Maprisma Settings › App windows (see-through windows for all Maprisma apps).
+  late final _looks = LookRefresher(
+    read: widget.services.readLook,
+    initial: widget.look,
+    every: widget.relook,
+    onChanged: (_) {
+      if (!mounted) return;
+      setState(() {});
+      _titlebar();
+    },
+  );
+  Map<String, dynamic> get look => _looks.look;
   MprisBridge? _mpris;
   bool _busy = false;
   bool _windowVisible = true;
@@ -75,40 +104,42 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   late final esc = EscFallback(
     onClose: () {
       home.currentState?.resetForClose();
-      unawaited(AppWindow.hide());
+      unawaited(window.hide());
     },
     sidePage: () => home.currentState?.hasSidePage ?? false,
     onBack: () => home.currentState?.back(),
   );
 
-  late final _windowSize = WindowSizeKeeper(
-    saved: parseWindowSize(settings['window_size']),
-    geometry: AppWindow.geometry,
-    save: (w, h) async => widget.services.settings.set('window_size', [w, h]),
-    tiled: () => tiledByMaprismaTiling('com.maprisma.Radio'),
+  /// The window's size (rule 5a) in settings.json's window_size; Maprisma Tiling on KDE sizes
+  /// the window without GTK knowing.
+  late final _windowSize = WindowSizeController(
+    window: window,
+    read: (key) => settings[key],
+    write: widget.services.settings.set,
+    tilingAppId: 'com.maprisma.Radio',
+    environment: widget.windowEnvironment,
+    processRunner: widget.windowProcessRunner,
   );
 
-  late final _windowPlace = WindowPlaceKeeper(
-    saved: parseWindowPosition(settings['window_position']),
-    save: (x, y) async =>
-        widget.services.settings.set('window_position', [x, y]),
+  /// Hyprland: the window's place (window_position), kept and put back each time it shows.
+  late final _windowPlace = WindowPlaceController(
+    read: (key) => settings[key],
+    write: widget.services.settings.set,
+    environment: widget.windowEnvironment,
+    processRunner: widget.windowProcessRunner,
+  );
+
+  /// The title bar follows the palette (dark or light, plus the GTK header bar colours).
+  late final _titlebarSync = TitlebarSync(
+    window: window,
+    theme: (platform) => theme(platform, 12),
+    colors: true,
   );
 
   @override
   void initState() {
     super.initState();
     configureLanguage(settings['language'] as String?);
-    _ownsUpdater = widget.updater == null;
-    _updater = widget.updater ??
-        Updater(
-          UpdateApp(
-            id: 'radio',
-            repo: 'maprisma/radio',
-            assetPrefix: 'Maprisma-Radio',
-            version: '0.9.18',
-          ),
-          language: currentLanguage,
-        );
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
     _mpris = MprisBridge(
@@ -143,33 +174,41 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
       if (_coldScheduled && !_everShown) unawaited(_quitCleanly());
     };
 
-    AppWindow.listen(
-      onOpen: _secondStart,
-      onControl: (cmd) => unawaited(model.handleControlCommand(cmd)),
+    _events = AppWindowEvents(
+      window,
       onCloseRequest: () async {
         await _windowSize.flush();
         home.currentState?.resetForClose();
         // Keep playing smoothly in the background when the window is closed while a station
         // is playing; only quit cleanly once playback is stopped in the app.
         if (model.playback.isActive) {
-          await AppWindow.hide();
+          await window.hide();
           return;
         }
         await model.cancelAndCleanupAskAi();
         await model.settleScheduleTimer(atQuit: true);
-        await AppWindow.busy(false);
+        await window.busy(false);
         widget.services.playbackPublisher.clear();
         await model.player.dispose();
-        await AppWindow.close();
+        await window.close();
+      },
+      // the tray's silent `--control <command>` while the app runs
+      onOther: (call) {
+        if (call.method != 'control') {
+          throw MissingPluginException('No handler for ${call.method}');
+        }
+        if (call.arguments case final String cmd) {
+          unawaited(model.handleControlCommand(cmd));
+        }
+        return null;
       },
     );
-    unawaited(AppWindow.guard(true));
+    _events.open.listen(_secondStart);
+    unawaited(window.guard(true));
     HardwareKeyboard.instance.addHandler(_f12);
     _windowPlace.start();
-    if (widget.relook case final every?) {
-      _relook = Timer.periodic(every, (_) => _reloadLook());
-      _windowStyle = WindowStyleWatcher();
-    }
+    _windowSize.start();
+    _looks.start();
 
     // Handle cold-start `--control play` immediately (do not wait for a visible frame!).
     final coldControl = _extractControlArg(widget.words);
@@ -184,7 +223,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
         // Nothing saved to play: exit cleanly instead of sitting invisible and idle (the
         // timer gets its final sync first, like every other quit path).
         unawaited(
-          model.settleScheduleTimer(atQuit: true).then((_) => AppWindow.close()),
+          model.settleScheduleTimer(atQuit: true).then((_) => window.close()),
         );
       } else {
         unawaited(model.handleControlCommand(coldControl));
@@ -194,12 +233,20 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
         (_) => home.currentState?.openWords(widget.words),
       );
     }
-    if (coldControl == null &&
-        _ownsUpdater &&
-        widget.relook != null &&
-        !Platform.environment.containsKey('FLUTTER_TEST')) {
-      unawaited(_updater.start());
-    }
+    _updates = UpdaterStarter(
+      given: widget.updater,
+      create: () => Updater(
+        UpdateApp(
+          id: 'radio',
+          repo: 'maprisma/radio',
+          assetPrefix: 'Maprisma-Radio',
+          version: '0.9.18',
+        ),
+        language: currentLanguage,
+      ),
+      // a silent `--control` start never checks for updates
+      startUpdater: widget.startUpdater && coldControl == null,
+    )..start();
     _titlebar();
   }
 
@@ -236,10 +283,10 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     await model.cancelAndCleanupAskAi();
     await model.stopPlayback();
     await model.settleScheduleTimer(atQuit: true);
-    await AppWindow.busy(false);
+    await window.busy(false);
     widget.services.playbackPublisher.clear();
     await model.player.dispose();
-    await AppWindow.close();
+    await window.close();
   }
 
   bool _syncBusyInitialized = false;
@@ -252,7 +299,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     final active = model.playback.isActive;
     if (active != _busy) {
       _busy = active;
-      unawaited(AppWindow.busy(_busy));
+      unawaited(window.busy(_busy));
     }
   }
 
@@ -284,45 +331,23 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     _mpris?.dispose();
     model.removeListener(_syncBusy);
     model.dispose();
-    if (_ownsUpdater) _updater.dispose();
+    _updates.dispose();
     _windowSize.dispose();
     _windowPlace.dispose();
-    _relook?.cancel();
-    _windowStyle?.dispose();
-    _lookCooling?.cancel();
+    _looks.dispose();
+    _events.dispose();
     super.dispose();
   }
 
-  @override
-  void didChangeMetrics() => _windowSize.resized();
-
-  @override
-  void didChangePlatformBrightness() => _reloadLook();
-
+  // The window's size, place and look follow metrics, lifecycle and brightness themselves
+  // (WindowSizeController, WindowPlaceController, LookRefresher).
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _windowPlace.lifecycle(AppLifecycleStateName.values.byName(state.name));
     final visible = state == AppLifecycleState.resumed ||
         state == AppLifecycleState.inactive;
     if (visible) _everShown = true;
     if (visible != _windowVisible) {
       setState(() => _windowVisible = visible);
-    }
-    if (state == AppLifecycleState.resumed && _lookCooling?.isActive != true) {
-      _reloadLook();
-    }
-  }
-
-  Future<void> _reloadLook() async {
-    _lookCooling?.cancel();
-    _lookCooling = Timer(const Duration(seconds: 2), () {});
-    try {
-      final fresh = await widget.services.readLook();
-      if (!mounted || jsonEncode(fresh) == jsonEncode(look)) return;
-      setState(() => look = fresh);
-      _titlebar();
-    } on Object {
-      // Keep previous look on transient read errors.
     }
   }
 
@@ -334,18 +359,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
         fonts: look['fonts'] as Map?,
       );
 
-  void _titlebar() {
-    final platform =
-        WidgetsBinding.instance.platformDispatcher.platformBrightness;
-    final t = theme(platform, 12);
-    final s = t.colorScheme;
-    AppWindow.titlebar(
-      t.brightness == Brightness.dark,
-      background: colorToHex(s.surface),
-      foreground: colorToHex(s.onSurface),
-      border: colorToHex(s.outlineVariant),
-    );
-  }
+  void _titlebar() => unawaited(_titlebarSync.sync());
 
   void _secondStart(List<String> words) {
     _everShown = true;
@@ -469,7 +483,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
       settings['corners'] as String? ?? 'desktop',
       look['rounding'] as int?,
     );
-    final style = _windowStyle;
+    final style = _looks.windowStyle;
     if (style == null) return _buildApp(context, radius, 1);
     return ValueListenableBuilder<double>(
       valueListenable: style,
@@ -499,7 +513,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
         settings: settings,
         onSetting: setSetting,
         windowVisible: _windowVisible,
-        updater: _updater,
+        updater: _updates.updater,
       ),
     );
   }
