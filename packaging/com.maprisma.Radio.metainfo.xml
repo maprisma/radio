@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.17" date="2026-12-09">
+      <description>
+        <p>Panel applet now uses the shared Maprisma kit (no visible change). Through the kit, a Radio window that has already ended no longer counts as shown.</p>
+      </description>
+    </release>
     <release version="0.9.16" date="2026-12-09">
       <description>
         <p>Tray: on the shared maprisma-kit-tray (kit 0.4.0). “Open” and “Hide Maprisma Radio” are separate menu entries, so a click just as the window opens or closes never does the opposite; the tray's title follows a language change right away.</p>

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.17 — 2026-12-09
+
+- Panel applet now uses the shared Maprisma kit (no visible change). Through the kit, a Radio window that has already ended no longer counts as shown.
+
 ## 0.9.16 — 2026-12-09
 
 - Tray: on the shared maprisma-kit-tray (kit 0.4.0). “Open” and “Hide Maprisma Radio” are separate menu entries, so a click just as the window opens or closes never does the opposite; the tray's title follows a language change right away.
