@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
+import 'package:maprisma_ui/errors.dart' show installMaprismaErrorHandlers;
 
 import 'app.dart';
 import 'services.dart';
@@ -10,6 +11,7 @@ import 'window.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  installMaprismaErrorHandlers(appId: 'maprisma-radio');
   final services = RadioServices.start();
 
   // Cleanly stop mpv, cancel any running Ask AI helper, and remove playback.json on SIGTERM/SIGINT.
