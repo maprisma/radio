@@ -270,6 +270,8 @@ void main() {
       // "Automatic (Claude Code)" is too wide for a 600 px window, real fonts
       // fit. So the Settings page is checked from 800 px on.
       if (size.width >= 800) expectClean(tester, 'settings');
+      await tester.tap(find.byKey(const ValueKey('settings-nav-map')));
+      await pumpUi(tester);
       await tester.ensureVisible(find.byKey(const ValueKey('guides-check')));
       await pumpUi(tester);
       if (size.width >= 800) {

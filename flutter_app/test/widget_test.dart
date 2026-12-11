@@ -208,6 +208,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.text('Settings'), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings-sidebar-nav')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('settings-nav-map')));
+    await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('Map, Globe & Radio Directory'), findsOneWidget);
     expect(find.text('Map skin'), findsOneWidget);
     expect(find.text('Country borders overlay'), findsOneWidget);
@@ -1083,8 +1086,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('open-settings')));
       await tester.pump(const Duration(milliseconds: 80));
 
-      final settingsScroll = find.byType(Scrollable).first;
-      await tester.drag(settingsScroll, const Offset(0, -600));
+      await tester.tap(find.byKey(const ValueKey('settings-nav-ai')));
       await tester.pump(const Duration(milliseconds: 80));
       expect(find.byKey(const ValueKey('settings-ai-enabled')), findsOneWidget);
       expect(find.byKey(const ValueKey('settings-ai-helper')), findsOneWidget);
@@ -1187,8 +1189,7 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('ask-ai-open-settings')));
       await tester.pumpAndSettle();
-      final settingsScroll = find.byType(Scrollable).first;
-      await tester.drag(settingsScroll, const Offset(0, -600));
+      await tester.tap(find.byKey(const ValueKey('settings-nav-ai')));
       await tester.pumpAndSettle();
       final helperSetting = find.byKey(const ValueKey('settings-ai-helper'));
       await tester.ensureVisible(helperSetting);
@@ -1294,34 +1295,37 @@ void main() {
   });
 
   testWidgets(
-    'Settings shows Podcasts & YouTube and Live & Podcast Translation controls',
+    'Settings shows sidebar in wide/max view, compact nav in small view, and switches categories cleanly',
     (tester) async {
+      // Wide / max view
       await pumpRadioApp(tester, size: const Size(1280, 900));
 
       await tester.tap(find.byKey(const ValueKey('open-settings')));
       await tester.pump(const Duration(milliseconds: 250));
+      expect(find.byKey(const ValueKey('settings-sidebar-nav')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-compact-nav')), findsNothing);
 
-      final scrollable = find.byType(Scrollable).first;
-      await tester.scrollUntilVisible(
-        find.text('Podcasts & YouTube'),
-        300,
-        scrollable: scrollable,
-      );
+      await tester.tap(find.byKey(const ValueKey('settings-nav-podcasts')));
+      await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('Show podcast hubs on the map'), findsOneWidget);
       expect(find.text('Enable YouTube audio channels'), findsOneWidget);
 
-      await tester.scrollUntilVisible(
-        find.text('Live & Podcast Translation'),
-        300,
-        scrollable: scrollable,
-      );
+      await tester.tap(find.byKey(const ValueKey('settings-nav-translation')));
+      await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('Source language'), findsOneWidget);
       expect(find.text('Target language'), findsOneWidget);
       expect(
         find.text('Translation engine (local LLM or agent)'),
         findsOneWidget,
       );
+      expect(find.byKey(const ValueKey('settings-trans-model-search')), findsOneWidget);
       expect(find.text('Speech recognition (Whisper)'), findsOneWidget);
+
+      // Small view: switches to compact top category strip
+      await tester.binding.setSurfaceSize(const Size(540, 760));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.byKey(const ValueKey('settings-compact-nav')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-sidebar-nav')), findsNothing);
     },
   );
 }

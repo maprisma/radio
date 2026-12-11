@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2 — 2026-12-11
+
+- **Settings layout:** redesigned the Settings page with a left navigation and category sidebar in desktop/max view (`>= 860px`) and a compact horizontal category pill bar in small view (`< 860px`).
+
 ## 0.10.1 — 2026-12-11
 
 - **AI helper discovery (`environment.d`):** parse `PATH=` entries from `$XDG_CONFIG_HOME/environment.d/*.conf` (no shell execution) so desktop/tray sessions discover CLI agents such as Antigravity CLI (`agy`) and `pi` installed in custom bin directories.

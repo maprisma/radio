@@ -42,6 +42,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
   double _downloadProgress = 0.0;
   bool _cancelModelDownload = false;
   String? _downloadError;
+  String _selectedCategory = 'window';
 
   final TextEditingController _transModelSearchCtrl = TextEditingController();
   List<TranslationModelSpec> _transModelResults = translationModelCatalog;
@@ -299,26 +300,36 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
       CatalogSource.seed => tr('Built-in starter list'),
     };
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 16, 4),
-          child: Row(
-            children: [
-              TextButton.icon(
-                onPressed: onBack,
-                icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                label: Text(tr('Back to globe')),
-              ),
-            ],
-          ),
+    final categories = <({String id, String label, IconData icon})>[
+      (id: 'window', label: tr('Window'), icon: Icons.tune_rounded),
+      (id: 'map', label: tr('Map & Directory'), icon: Icons.public_rounded),
+      (
+        id: 'podcasts',
+        label: tr('Podcasts & YouTube'),
+        icon: Icons.podcasts_rounded,
+      ),
+      (
+        id: 'translation',
+        label: tr('Live Translation'),
+        icon: Icons.translate_rounded,
+      ),
+      (id: 'ai', label: tr('AI'), icon: Icons.auto_awesome_rounded),
+      if (widget.updater != null)
+        (
+          id: 'updates',
+          label: tr('Updates'),
+          icon: Icons.system_update_rounded,
         ),
-        Expanded(
-          child: SettingsPage(
-            title: tr('Settings'),
-            children: [
-              SettingsSection(
-                title: tr('Window'),
+    ];
+    final activeCategory = categories.any((c) => c.id == _selectedCategory)
+        ? _selectedCategory
+        : categories.first.id;
+    final activeCategoryLabel = categories
+        .firstWhere((c) => c.id == activeCategory)
+        .label;
+
+    final sectionWindow = SettingsSection(
+      title: tr('Window'),
                 children: [
                   SettingsChoice<String>(
                     title: tr('Language'),
@@ -381,9 +392,9 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                     onChanged: (v) => onSetting('hide_map', v),
                   ),
                 ],
-              ),
-              SettingsSection(
-                title: tr('Map, Globe & Radio Directory'),
+              );
+    final sectionMap = SettingsSection(
+      title: tr('Map, Globe & Radio Directory'),
                 children: [
                   SettingsChoice<String>(
                     title: tr('Map skin'),
@@ -452,10 +463,10 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                       ),
                     ),
                 ],
-              ),
-              GuideUpdatesSection(guides: model.guides),
-              SettingsSection(
-                title: tr('Podcasts & YouTube'),
+              );
+    final sectionGuides = GuideUpdatesSection(guides: model.guides);
+    final sectionPodcasts = SettingsSection(
+      title: tr('Podcasts & YouTube'),
                 children: [
                   SettingsToggle(
                     key: const ValueKey('settings-map-podcasts'),
@@ -579,9 +590,9 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                       ),
                     ),
                 ],
-              ),
-              SettingsSection(
-                title: tr('Live & Podcast Translation'),
+              );
+    final sectionTranslation = SettingsSection(
+      title: tr('Live & Podcast Translation'),
                 children: [
                   SettingsChoice<String>(
                     key: const ValueKey('settings-trans-source'),
@@ -872,9 +883,9 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                       ),
                     ),
                 ],
-              ),
-              SettingsSection(
-                title: tr('AI'),
+              );
+    final sectionAi = SettingsSection(
+      title: tr('AI'),
                 children: [
                   SettingsChoice<String>(
                     key: const ValueKey('settings-ai-enabled'),
@@ -983,24 +994,144 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                       ),
                     ),
                 ],
+              );
+    final footerAttribution = Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Text(
+        tr(
+          'Station metadata by radio-browser.info · Map tiles by OpenStreetMap, Esri & OpenTopoMap, no API key needed · Borders by Natural Earth (Public Domain)',
+        ),
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: scheme.onSurfaceVariant,
+        ),
+      ),
+    );
+
+    final activeChildren = switch (activeCategory) {
+      'window' => <Widget>[sectionWindow],
+      'map' => <Widget>[sectionMap, sectionGuides, footerAttribution],
+      'podcasts' => <Widget>[sectionPodcasts],
+      'translation' => <Widget>[sectionTranslation],
+      'ai' => <Widget>[sectionAi],
+      'updates' => <Widget>[
+        if (widget.updater case final updater?)
+          UpdateSettingsSection(
+            updater: updater,
+            language: currentLanguage,
+          ),
+      ],
+      _ => <Widget>[sectionWindow],
+    };
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 16, 6),
+          child: Row(
+            children: [
+              TextButton.icon(
+                onPressed: onBack,
+                icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                label: Text(tr('Back to globe')),
               ),
-              if (widget.updater case final updater?)
-                UpdateSettingsSection(
-                  updater: updater,
-                  language: currentLanguage,
-                ),
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Text(
-                  tr(
-                    'Station metadata by radio-browser.info · Map tiles by OpenStreetMap, Esri & OpenTopoMap, no API key needed · Borders by Natural Earth (Public Domain)',
-                  ),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
+              const SizedBox(width: 8),
+              Text(
+                tr('Settings'),
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ],
+          ),
+        ),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isCompact = constraints.maxWidth < 860;
+              final content = SettingsPage(
+                title: activeCategoryLabel,
+                children: activeChildren,
+              );
+              if (isCompact) {
+                return Column(
+                  children: [
+                    SingleChildScrollView(
+                      key: const ValueKey('settings-compact-nav'),
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                      child: Row(
+                        children: [
+                          for (final cat in categories)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: ChoiceChip(
+                                key: ValueKey('settings-nav-${cat.id}'),
+                                avatar: Icon(cat.icon, size: 16),
+                                label: Text(cat.label),
+                                selected: cat.id == activeCategory,
+                                onSelected: (_) => setState(
+                                  () => _selectedCategory = cat.id,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    Expanded(child: content),
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    key: const ValueKey('settings-sidebar-nav'),
+                    width: 214,
+                    child: ListView(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 8, 16),
+                      children: [
+                        for (final cat in categories)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: ListTile(
+                              key: ValueKey('settings-nav-${cat.id}'),
+                              dense: true,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              selected: cat.id == activeCategory,
+                              selectedTileColor: scheme.primaryContainer
+                                  .withValues(alpha: 0.45),
+                              leading: Icon(
+                                cat.icon,
+                                size: 18,
+                                color: cat.id == activeCategory
+                                    ? scheme.primary
+                                    : scheme.onSurfaceVariant,
+                              ),
+                              title: Text(
+                                cat.label,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontWeight: cat.id == activeCategory
+                                      ? FontWeight.w600
+                                      : FontWeight.w400,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              onTap: () => setState(
+                                () => _selectedCategory = cat.id,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const VerticalDivider(width: 1),
+                  Expanded(child: content),
+                ],
+              );
+            },
           ),
         ),
       ],

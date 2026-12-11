@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.10.2" date="2026-12-11">
+      <description>
+        <p>Redesigned the Settings page with a responsive left category sidebar in desktop/max view and a compact horizontal category bar in small view.</p>
+      </description>
+    </release>
     <release version="0.10.1" date="2026-12-11">
       <description>
         <p>Load user environment.d PATH entries so desktop sessions discover CLI agents such as Antigravity CLI (agy) and pi; decouple the Translation engine dropdown from AI helper fallbacks; and add local translation model search and one-click Ollama / Hugging Face GGUF installation in Settings.</p>
