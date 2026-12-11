@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.1 — 2026-12-11
+
+- **AI helper discovery (`environment.d`):** parse `PATH=` entries from `$XDG_CONFIG_HOME/environment.d/*.conf` (no shell execution) so desktop/tray sessions discover CLI agents such as Antigravity CLI (`agy`) and `pi` installed in custom bin directories.
+- **Translation engine & local model installer:** decouple the Translation engine dropdown from `ai_helper` fallbacks and add **Search & install local translation model (Ollama / Hugging Face GGUF)** in Settings → Live & Podcast Translation with curated translation models, Hugging Face GGUF search, streaming loopback Ollama pulls, cancel support, and automatic helper refresh.
+
 ## 0.9.20 — 2026-12-11
 
 - **Ask AI helpers:** removed the Omarchy-only tool-agent restriction so all Ask-capable CLI agents in the Maprisma helper catalog (including Antigravity CLI `agy`, Codex, Copilot, Cursor, Grok, OpenClaw) can be selected and used alongside Claude Code, pi, Hermes, and model servers.

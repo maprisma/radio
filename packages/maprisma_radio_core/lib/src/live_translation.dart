@@ -486,3 +486,267 @@ Future<String> downloadWhisperModel(
     client.close(force: true);
   }
 }
+
+/// A searchable / installable local translation LLM model (for Ollama or
+/// Hugging Face GGUF pulled via `hf.co/<repo>`).
+class TranslationModelSpec {
+  const TranslationModelSpec({
+    required this.id,
+    required this.label,
+    required this.description,
+    required this.sizeLabel,
+    this.source = 'ollama',
+  });
+
+  /// Pullable Ollama model name (e.g. `translategemma:4b` or `hf.co/org/repo`).
+  final String id;
+  final String label;
+  final String description;
+  final String sizeLabel;
+
+  /// `'ollama'` for curated Ollama library models, `'huggingface'` for HF GGUF search hits.
+  final String source;
+}
+
+/// Curated local translation models ready for one-click install into Ollama.
+const List<TranslationModelSpec> translationModelCatalog = [
+  TranslationModelSpec(
+    id: 'translategemma:4b',
+    label: 'TranslateGemma 4B',
+    description: 'Dedicated 55-language translation model (fast, recommended)',
+    sizeLabel: '3.3 GB',
+  ),
+  TranslationModelSpec(
+    id: 'translategemma:12b',
+    label: 'TranslateGemma 12B',
+    description: 'Dedicated 55-language translation model (higher accuracy)',
+    sizeLabel: '8.1 GB',
+  ),
+  TranslationModelSpec(
+    id: 'gemma3:4b',
+    label: 'Gemma 3 4B',
+    description: 'Compact multilingual model for fast live captions',
+    sizeLabel: '3.3 GB',
+  ),
+  TranslationModelSpec(
+    id: 'qwen2.5:7b',
+    label: 'Qwen 2.5 7B',
+    description: 'Strong European & Asian language translation',
+    sizeLabel: '4.7 GB',
+  ),
+  TranslationModelSpec(
+    id: 'qwen3:8b',
+    label: 'Qwen 3 8B',
+    description: 'High-quality multilingual translation & context',
+    sizeLabel: '5.2 GB',
+  ),
+  TranslationModelSpec(
+    id: 'aya-expanse:8b',
+    label: 'Aya Expanse 8B',
+    description: 'Specialized multilingual model (23+ languages)',
+    sizeLabel: '5.1 GB',
+  ),
+];
+
+final RegExp _validTranslationModelIdRe = RegExp(
+  r'^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$',
+);
+
+/// Validates a pullable local translation model identifier (Ollama tag or
+/// `hf.co/<owner>/<repo>`).
+bool isValidTranslationModelId(String id) {
+  final trimmed = id.trim();
+  if (trimmed.isEmpty || trimmed.contains('..')) return false;
+  return _validTranslationModelIdRe.hasMatch(trimmed);
+}
+
+/// Searches curated Ollama translation models and (optionally) Hugging Face
+/// GGUF models matching [query].
+///
+/// Always returns curated matches first, followed by Hugging Face GGUF models
+/// formatted as `hf.co/<repo>` so Ollama can pull them directly.
+Future<List<TranslationModelSpec>> searchTranslationModels(
+  String query, {
+  bool includeHuggingFace = true,
+  HttpClient? httpClient,
+  Duration timeout = const Duration(seconds: 8),
+}) async {
+  final q = query.trim();
+  final qLower = q.toLowerCase();
+  final out = <TranslationModelSpec>[];
+  final seen = <String>{};
+
+  for (final spec in translationModelCatalog) {
+    if (qLower.isEmpty ||
+        spec.id.toLowerCase().contains(qLower) ||
+        spec.label.toLowerCase().contains(qLower) ||
+        spec.description.toLowerCase().contains(qLower)) {
+      if (seen.add(spec.id.toLowerCase())) out.add(spec);
+    }
+  }
+
+  if (q.isNotEmpty && includeHuggingFace) {
+    final owned = httpClient == null;
+    final client =
+        httpClient ?? (HttpClient()..connectionTimeout = const Duration(seconds: 6));
+    try {
+      final uri = Uri.https('huggingface.co', '/api/models', {
+        'search': q,
+        'filter': 'gguf',
+        'sort': 'downloads',
+        'direction': '-1',
+        'limit': '8',
+      });
+      final req = await client.getUrl(uri).timeout(timeout);
+      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      final res = await req.close().timeout(timeout);
+      if (res.statusCode == 200) {
+        final raw = await res
+            .transform(utf8.decoder)
+            .join()
+            .timeout(timeout);
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final item in decoded.whereType<Map>()) {
+            final repoId = '${item['id'] ?? ''}'.trim();
+            if (repoId.isEmpty || !repoId.contains('/')) continue;
+            final pullId = 'hf.co/$repoId';
+            if (!isValidTranslationModelId(pullId)) continue;
+            if (!seen.add(pullId.toLowerCase())) continue;
+            final downloads = item['downloads'];
+            final dlText = downloads is int && downloads > 0
+                ? '${downloads >= 1000 ? '${(downloads / 1000).toStringAsFixed(1)}k' : downloads} downloads'
+                : 'Hugging Face GGUF';
+            out.add(
+              TranslationModelSpec(
+                id: pullId,
+                label: repoId.split('/').last,
+                description: '$repoId · $dlText',
+                sizeLabel: 'GGUF',
+                source: 'huggingface',
+              ),
+            );
+          }
+        }
+      }
+    } on Object {
+      // Network/API failures degrade gracefully to curated/direct matches.
+    } finally {
+      if (owned) client.close(force: true);
+    }
+  }
+
+  if (q.isNotEmpty &&
+      isValidTranslationModelId(q) &&
+      !seen.contains(q.toLowerCase())) {
+    out.insert(
+      0,
+      TranslationModelSpec(
+        id: q,
+        label: q,
+        description: 'Pull directly from Ollama / Hugging Face',
+        sizeLabel: 'Custom',
+        source: 'ollama',
+      ),
+    );
+  }
+
+  return out;
+}
+
+/// Progress update emitted while pulling a local translation model into Ollama.
+class TranslationModelPullProgress {
+  const TranslationModelPullProgress({
+    required this.status,
+    this.fraction,
+  });
+
+  final String status;
+  final double? fraction;
+}
+
+/// Installs (pulls) [modelId] into the local loopback Ollama server
+/// (`127.0.0.1:[ollamaPort]`) via `POST /api/pull`, streaming progress updates.
+Future<void> pullOllamaTranslationModel(
+  String modelId, {
+  int ollamaPort = radioOllamaPort,
+  HttpClient? httpClient,
+  void Function(TranslationModelPullProgress progress)? onProgress,
+  bool Function()? isCancelled,
+}) async {
+  final cleanId = modelId.trim();
+  if (!isValidTranslationModelId(cleanId)) {
+    throw ArgumentError.value(modelId, 'modelId', 'Invalid model identifier');
+  }
+  if (ollamaPort <= 0 || ollamaPort >= 65536) {
+    throw ArgumentError.value(ollamaPort, 'ollamaPort', 'Invalid loopback port');
+  }
+
+  final owned = httpClient == null;
+  final client =
+      httpClient ?? (HttpClient()..connectionTimeout = const Duration(seconds: 10));
+  try {
+    final uri = Uri(
+      scheme: 'http',
+      host: '127.0.0.1',
+      port: ollamaPort,
+      path: '/api/pull',
+    );
+    final req = await client.postUrl(uri);
+    req.headers.contentType = ContentType.json;
+    req.write(jsonEncode({'name': cleanId, 'stream': true}));
+    final res = await req.close();
+    if (res.statusCode != 200) {
+      final errBody = await res.transform(utf8.decoder).join();
+      throw HttpException(
+        'Ollama pull failed (HTTP ${res.statusCode}): ${errBody.trim()}',
+      );
+    }
+
+    var buf = '';
+    await for (final chunk in res.transform(utf8.decoder)) {
+      if (isCancelled?.call() == true) {
+        throw StateError('Install cancelled.');
+      }
+      buf += chunk;
+      int nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        final line = buf.substring(0, nl).trim();
+        buf = buf.substring(nl + 1);
+        if (line.isEmpty) continue;
+        Object? parsed;
+        try {
+          parsed = jsonDecode(line);
+        } on FormatException {
+          continue;
+        }
+        if (parsed is! Map) continue;
+        final err = parsed['error'];
+        if (err is String && err.trim().isNotEmpty) {
+          throw StateError(err.trim());
+        }
+        final status = '${parsed['status'] ?? ''}'.trim();
+        final completed = parsed['completed'];
+        final total = parsed['total'];
+        double? frac;
+        if (completed is num && total is num && total > 0) {
+          frac = (completed / total).clamp(0.0, 1.0);
+        }
+        if (status.isNotEmpty) {
+          onProgress?.call(
+            TranslationModelPullProgress(status: status, fraction: frac),
+          );
+        }
+      }
+    }
+    onProgress?.call(
+      const TranslationModelPullProgress(status: 'Installed', fraction: 1.0),
+    );
+  } on SocketException {
+    throw StateError(
+      'Ollama is not running on 127.0.0.1:$ollamaPort. Start Ollama first to install local translation models.',
+    );
+  } finally {
+    if (owned) client.close(force: true);
+  }
+}

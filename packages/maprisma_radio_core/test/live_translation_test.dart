@@ -200,5 +200,57 @@ void main() {
       expect(capEn!.engineName, 'Whisper → EN');
       expect(commands.last.$2, contains('--translate'));
     });
+
+    test('searchTranslationModels filters catalog and validates model IDs', () async {
+      expect(isValidTranslationModelId('translategemma:4b'), isTrue);
+      expect(isValidTranslationModelId('hf.co/bartowski/gemma-3-4b-GGUF'), isTrue);
+      expect(isValidTranslationModelId(''), isFalse);
+      expect(isValidTranslationModelId('../evil'), isFalse);
+      expect(isValidTranslationModelId('bad model with spaces'), isFalse);
+
+      final all = await searchTranslationModels('', includeHuggingFace: false);
+      expect(all.length, translationModelCatalog.length);
+
+      final gemma = await searchTranslationModels(
+        'translategemma',
+        includeHuggingFace: false,
+      );
+      expect(gemma.any((m) => m.id == 'translategemma:4b'), isTrue);
+      expect(gemma.any((m) => m.id == 'translategemma:12b'), isTrue);
+
+      final custom = await searchTranslationModels(
+        'my-org/custom-translator:q4',
+        includeHuggingFace: false,
+      );
+      expect(custom.first.id, 'my-org/custom-translator:q4');
+    });
+
+    test('pullOllamaTranslationModel streams NDJSON progress from loopback Ollama', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        expect(req.method, 'POST');
+        expect(req.uri.path, '/api/pull');
+        req.response.statusCode = 200;
+        req.response.write('{"status":"pulling manifest"}\n');
+        req.response.write('{"status":"downloading","completed":50,"total":100}\n');
+        req.response.write('{"status":"success"}\n');
+        await req.response.close();
+      });
+
+      final updates = <TranslationModelPullProgress>[];
+      await pullOllamaTranslationModel(
+        'translategemma:4b',
+        ollamaPort: server.port,
+        onProgress: updates.add,
+      );
+      expect(updates.any((u) => u.status == 'downloading' && u.fraction == 0.5), isTrue);
+      expect(updates.last.fraction, 1.0);
+
+      await expectLater(
+        () => pullOllamaTranslationModel('../bad', ollamaPort: server.port),
+        throwsArgumentError,
+      );
+    });
   });
 }

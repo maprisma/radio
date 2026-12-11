@@ -812,6 +812,89 @@ final class _AskToken {
   bool cancelled = false;
 }
 
+/// Enriches [base] with `PATH` directories declared in systemd's user
+/// `environment.d/*.conf` files (e.g. `~/.config/environment.d/90-shared-ai.conf`),
+/// so desktop/tray-launched sessions still find CLI helpers like `agy` and `pi`
+/// installed in custom bin directories.
+///
+/// Pure filesystem read (never runs a shell), bounded to 32 files × 64 KiB,
+/// accepting only absolute directory entries without NUL/control characters.
+Map<String, String> effectiveHelperEnvironment(
+  Map<String, String> base, {
+  String? homeOverride,
+  String? configHome,
+}) {
+  final home = homeOverride ?? base['HOME'] ?? '';
+  final cfg = (configHome != null && configHome.isNotEmpty)
+      ? configHome
+      : (home.isNotEmpty ? xdgConfigHome({...base, 'HOME': home}) : '');
+  if (cfg.isEmpty) return Map<String, String>.from(base);
+
+  final envDir = Directory(p.join(cfg, 'environment.d'));
+  if (!envDir.existsSync()) return Map<String, String>.from(base);
+
+  List<File> files;
+  try {
+    files = envDir
+        .listSync(followLinks: true)
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.conf'))
+        .toList()
+      ..sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+  } on FileSystemException {
+    return Map<String, String>.from(base);
+  }
+
+  var currentPath = base['PATH'] ?? '';
+  var changed = false;
+  for (final file in files.take(32)) {
+    String text;
+    try {
+      final stat = file.statSync();
+      if (stat.type != FileSystemEntityType.file || stat.size > 64 * 1024) {
+        continue;
+      }
+      text = utf8.decode(file.readAsBytesSync(), allowMalformed: true);
+    } on FileSystemException {
+      continue;
+    }
+    for (final rawLine in text.split('\n')) {
+      final line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('#')) continue;
+      final eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      final key = line.substring(0, eq).trim();
+      if (key != 'PATH') continue;
+      var val = line.substring(eq + 1).trim();
+      if (val.length >= 2 &&
+          ((val.startsWith('"') && val.endsWith('"')) ||
+              (val.startsWith("'") && val.endsWith("'")))) {
+        val = val.substring(1, val.length - 1);
+      }
+      final expanded = val
+          .replaceAll(r'${PATH}', currentPath)
+          .replaceAll(r'$PATH', currentPath)
+          .replaceAll(r'${HOME}', home)
+          .replaceAll(r'$HOME', home);
+      final seen = <String>{};
+      final cleanDirs = <String>[];
+      for (final seg in expanded.split(':')) {
+        final d = seg.trim();
+        if (d.isEmpty || !d.startsWith('/') || _controlCharsRe.hasMatch(d)) {
+          continue;
+        }
+        if (seen.add(d)) cleanDirs.add(d);
+      }
+      if (cleanDirs.isNotEmpty) {
+        currentPath = cleanDirs.join(':');
+        changed = true;
+      }
+    }
+  }
+  if (!changed) return Map<String, String>.from(base);
+  return <String, String>{...base, 'PATH': currentPath};
+}
+
 /// Production Ask AI runner delegating hardened CLI execution and loopback model-server
 /// HTTP chat to `maprisma_core_kit` [AskRunner], with Radio's favorites approval guard
 /// and loopback-peer owner check.
@@ -829,7 +912,13 @@ class SystemRadioAskRunner implements RadioAskRunner {
     this.catalogOverride,
     this.trustPort,
     this.checkPeer,
-  }) : environment = Map.unmodifiable(environment ?? Platform.environment),
+  }) : environment = Map.unmodifiable(
+         effectiveHelperEnvironment(
+           environment ?? Platform.environment,
+           homeOverride: home,
+           configHome: configHome,
+         ),
+       ),
        home = home ?? (environment ?? Platform.environment)['HOME'] ?? '';
 
   final String home;

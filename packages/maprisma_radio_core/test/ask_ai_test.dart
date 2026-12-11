@@ -1148,5 +1148,44 @@ Check out Deutschlandfunk and BBC World Service!
       expect(optInNames, contains('Mom Kitchen Radio'));
       expect(optInNames, contains('Private Office Stream'));
     });
+
+    test('effectiveHelperEnvironment loads environment.d PATH and discovers agy and pi', () async {
+      final tmp = Directory.systemTemp.createTempSync('maprisma-radio-envd-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final aiBin = Directory('${tmp.path}/ai-bin')..createSync(recursive: true);
+      for (final cmd in ['agy', 'pi']) {
+        final f = File('${aiBin.path}/$cmd')..writeAsStringSync('#!/bin/sh\nexit 0\n');
+        Process.runSync('chmod', ['+x', f.path]);
+      }
+
+      final envDir = Directory('${tmp.path}/.config/environment.d')
+        ..createSync(recursive: true);
+      File('${envDir.path}/90-shared-ai.conf').writeAsStringSync(
+        '# Shared AI tools\nPATH=${aiBin.path}:\$PATH\n',
+      );
+
+      final piDir = Directory('${tmp.path}/.pi/agent')..createSync(recursive: true);
+      File('${piDir.path}/auth.json').writeAsStringSync('{}');
+      File('${piDir.path}/settings.json').writeAsStringSync(
+        '{"defaultProvider":"llama-local","defaultModel":"qwen-local"}',
+      );
+
+      final baseEnv = {'HOME': tmp.path, 'PATH': '/usr/bin'};
+      final effective = effectiveHelperEnvironment(baseEnv);
+      expect(effective['PATH'], startsWith('${aiBin.path}:'));
+
+      final runner = SystemRadioAskRunner(
+        home: tmp.path,
+        environment: baseEnv,
+        probeLocalServers: false,
+      );
+      final helpers = await runner.discoverHelpers();
+      final readyIds = {for (final h in helpers) if (h.ready) h.id};
+      expect(readyIds, contains('agy'));
+      expect(readyIds, contains('pi'));
+      final piHelper = helpers.firstWhere((h) => h.id == 'pi');
+      expect(piHelper.name, 'pi · qwen-local');
+    });
   });
 }

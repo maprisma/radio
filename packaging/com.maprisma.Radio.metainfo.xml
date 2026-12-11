@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.10.1" date="2026-12-11">
+      <description>
+        <p>Load user environment.d PATH entries so desktop sessions discover CLI agents such as Antigravity CLI (agy) and pi; decouple the Translation engine dropdown from AI helper fallbacks; and add local translation model search and one-click Ollama / Hugging Face GGUF installation in Settings.</p>
+      </description>
+    </release>
     <release version="0.10.0" date="2026-12-11">
       <description>
         <p>Renamed to Maprisma Audio Atlas (full upgrade compatibility with Maprisma Radio). Added Podcasts search, RSS subscriptions, automatic resume, and violet podcast studio hubs on the 3D/2D maps; Topic Knowledge Pools with starter templates and a 30/60/90-minute timed listening planner with safe Undo; opt-in YouTube audio channels via Atom feeds and hardened yt-dlp; opt-in Live Radio &amp; Podcast Translation using shared local Whisper GGML models and selectable local LLMs or CLI/online agents (Antigravity, Pi, Claude Code, Gemini CLI); and a built-in Help &amp; Guide page (F1) in all 8 languages.</p>

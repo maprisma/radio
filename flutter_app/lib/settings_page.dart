@@ -43,6 +43,90 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
   bool _cancelModelDownload = false;
   String? _downloadError;
 
+  final TextEditingController _transModelSearchCtrl = TextEditingController();
+  List<TranslationModelSpec> _transModelResults = translationModelCatalog;
+  bool _searchingTransModels = false;
+  String? _installingTransModelId;
+  String _installTransStatus = '';
+  double? _installTransProgress;
+  bool _cancelTransInstall = false;
+  String? _installTransError;
+
+  @override
+  void dispose() {
+    _transModelSearchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _searchTransModels() async {
+    final q = _transModelSearchCtrl.text.trim();
+    if (q.isEmpty) {
+      setState(() {
+        _transModelResults = translationModelCatalog;
+        _searchingTransModels = false;
+      });
+      return;
+    }
+    setState(() => _searchingTransModels = true);
+    try {
+      final results = await searchTranslationModels(q);
+      if (!mounted) return;
+      setState(() {
+        _transModelResults = results;
+        _searchingTransModels = false;
+      });
+    } on Object {
+      if (!mounted) return;
+      setState(() => _searchingTransModels = false);
+    }
+  }
+
+  Future<void> _installTransModel(TranslationModelSpec spec) async {
+    if (_installingTransModelId != null) return;
+    setState(() {
+      _installingTransModelId = spec.id;
+      _installTransStatus = tr('Connecting to Ollama…');
+      _installTransProgress = null;
+      _cancelTransInstall = false;
+      _installTransError = null;
+    });
+    try {
+      await pullOllamaTranslationModel(
+        spec.id,
+        onProgress: (p) {
+          if (!mounted) return;
+          setState(() {
+            _installTransStatus = p.status;
+            _installTransProgress = p.fraction;
+          });
+        },
+        isCancelled: () => _cancelTransInstall || !mounted,
+      );
+      if (!mounted) return;
+      await model.refreshAiHelpers();
+      if (!mounted) return;
+      final installedHelperId = 'ollama:${spec.id}';
+      if (model.readyAiHelpers.any((h) => h.id == installedHelperId)) {
+        onSetting('translation_helper_id', installedHelperId);
+      }
+      setState(() {
+        _installingTransModelId = null;
+        _installTransStatus = '';
+        _installTransProgress = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _installingTransModelId = null;
+        _installTransStatus = '';
+        _installTransProgress = null;
+        _installTransError = _cancelTransInstall
+            ? null
+            : e.toString().replaceFirst('Bad state: ', '');
+      });
+    }
+  }
+
   Future<void> _downloadWhisperModel(WhisperModelSpec spec) async {
     if (_downloadingModelId != null) return;
     setState(() {
@@ -167,10 +251,11 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
         : (helpersReady && sharedHelper.isNotEmpty
               ? trf('{0} (not available)', [sharedHelper])
               : tr('Automatic'));
-    final aiHelperChoices = <(String, String)>[
+    final baseHelperChoices = <(String, String)>[
       ('', autoLabel),
       for (final h in readyHelpers) (h.id, h.name),
     ];
+    final aiHelperChoices = <(String, String)>[...baseHelperChoices];
     if (aiHelperValue.isNotEmpty &&
         !aiHelperChoices.any((c) => c.$1 == aiHelperValue)) {
       aiHelperChoices.add((
@@ -180,6 +265,18 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
             : aiHelperValue,
       ));
     }
+    final transHelperChoices = <(String, String)>[...baseHelperChoices];
+    if (transHelper.isNotEmpty &&
+        !transHelperChoices.any((c) => c.$1 == transHelper)) {
+      transHelperChoices.add((
+        transHelper,
+        helpersReady ? trf('{0} (not available)', [transHelper]) : transHelper,
+      ));
+    }
+    final installedOllamaIds = {
+      for (final h in readyHelpers)
+        if (h.id.startsWith('ollama:')) h.id.substring(7).toLowerCase(),
+    };
     final readyNames = [for (final h in readyHelpers) h.name];
     final readyText = model.aiHelpersLoading
         ? tr('Checking AI helpers…')
@@ -534,8 +631,159 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                       'Choose any installed local model server (llama.cpp, Ollama, LM Studio) or online/CLI agent (Antigravity, Pi, Claude Code, Gemini CLI).',
                     ),
                     value: transHelper,
-                    choices: aiHelperChoices,
+                    choices: transHelperChoices,
                     onChanged: (v) => onSetting('translation_helper_id', v),
+                  ),
+                  Padding(
+                    key: const ValueKey('settings-trans-model-installer'),
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          tr('Search & install local translation model (Ollama / Hugging Face GGUF)'),
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                key: const ValueKey('settings-trans-model-search'),
+                                controller: _transModelSearchCtrl,
+                                decoration: InputDecoration(
+                                  isDense: true,
+                                  hintText: tr(
+                                    'Search e.g. translategemma, qwen2.5, gemma3, or Hugging Face GGUF…',
+                                  ),
+                                  prefixIcon: const Icon(
+                                    Icons.search_rounded,
+                                    size: 18,
+                                  ),
+                                  border: const OutlineInputBorder(),
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                ),
+                                onChanged: (val) {
+                                  if (val.trim().isEmpty) {
+                                    setState(
+                                      () => _transModelResults =
+                                          translationModelCatalog,
+                                    );
+                                  }
+                                },
+                                onSubmitted: (_) => unawaited(_searchTransModels()),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              key: const ValueKey('settings-trans-model-search-btn'),
+                              onPressed: _searchingTransModels
+                                  ? null
+                                  : () => unawaited(_searchTransModels()),
+                              icon: _searchingTransModels
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.search_rounded, size: 16),
+                              label: Text(tr('Search')),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            for (final spec in _transModelResults.take(8))
+                              Builder(
+                                builder: (context) {
+                                  final isInstalled = installedOllamaIds.contains(
+                                    spec.id.toLowerCase(),
+                                  );
+                                  final isPulling =
+                                      _installingTransModelId == spec.id;
+                                  return Tooltip(
+                                    message: '${spec.id}\n${spec.description}',
+                                    child: ActionChip(
+                                      avatar: Icon(
+                                        isInstalled
+                                            ? Icons.check_circle_outline_rounded
+                                            : (isPulling
+                                                  ? Icons.downloading_rounded
+                                                  : Icons.download_rounded),
+                                        size: 16,
+                                      ),
+                                      label: Text(
+                                        isInstalled
+                                            ? '${spec.label} (${tr('Installed')})'
+                                            : '${spec.label} (${spec.sizeLabel})',
+                                      ),
+                                      onPressed: _installingTransModelId != null
+                                          ? null
+                                          : isInstalled
+                                          ? () => onSetting(
+                                                'translation_helper_id',
+                                                'ollama:${spec.id}',
+                                              )
+                                          : () => unawaited(
+                                                _installTransModel(spec),
+                                              ),
+                                    ),
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                        if (_installingTransModelId != null) ...[
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '$_installingTransModelId · $_installTransStatus',
+                                      style: theme.textTheme.bodySmall,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    const SizedBox(height: 4),
+                                    LinearProgressIndicator(
+                                      value: _installTransProgress,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              TextButton(
+                                onPressed: () => setState(
+                                  () => _cancelTransInstall = true,
+                                ),
+                                child: Text(tr('Cancel')),
+                              ),
+                            ],
+                          ),
+                        ],
+                        if (_installTransError != null) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            _installTransError!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.error,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
                   SettingsRow(
                     key: const ValueKey('settings-whisper-status'),
