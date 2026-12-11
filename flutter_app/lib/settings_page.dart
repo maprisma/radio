@@ -45,6 +45,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
   String _selectedCategory = 'window';
 
   final TextEditingController _transModelSearchCtrl = TextEditingController();
+  final TextEditingController _transAskCtrl = TextEditingController();
   List<TranslationModelSpec> _transModelResults = translationModelCatalog;
   bool _searchingTransModels = false;
   String? _installingTransModelId;
@@ -53,10 +54,132 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
   bool _cancelTransInstall = false;
   String? _installTransError;
 
+  bool _transAskOpen = false;
+  bool _transAskBusy = false;
+  bool _transAskCancelling = false;
+  int _transAskRequestId = 0;
+  TranslationAdvisorAnswer? _transAskAnswer;
+  String? _transAskError;
+
   @override
   void dispose() {
+    if (_transAskBusy) {
+      model.services.askAi.cancel();
+    }
     _transModelSearchCtrl.dispose();
+    _transAskCtrl.dispose();
     super.dispose();
+  }
+
+  void _cancelTransAsk({bool closePanel = false}) {
+    if (_transAskBusy) {
+      _transAskRequestId++;
+      model.services.askAi.cancel();
+      setState(() {
+        _transAskCancelling = true;
+        if (closePanel) _transAskOpen = false;
+      });
+    } else if (closePanel) {
+      setState(() => _transAskOpen = false);
+    }
+  }
+
+  Future<void> _runTransAsk(RadioAiHelper? helper) async {
+    if (helper == null || _transAskBusy || _transAskCancelling) return;
+    final sourceLang = settings['translation_source_lang'] as String? ?? 'auto';
+    final targetLang = settings['translation_target_lang'] as String? ?? 'en';
+    final currentHelperId = normalizeAiHelperSetting(settings['translation_helper_id']);
+    final userText = _transAskCtrl.text.trim();
+    final prompt = buildTranslationAdvisorPrompt(
+      userPrompt: userText.isNotEmpty
+          ? userText
+          : trf(
+              'Recommend and install the best local translation model and Whisper speech model for {0} to {1}.',
+              [sourceLang, targetLang],
+            ),
+      sourceLang: sourceLang,
+      targetLang: targetLang,
+      currentHelperId: currentHelperId,
+      readyHelpers: model.readyAiHelpers,
+      whisperReady: _whisperStatus.ready,
+      languageCode: currentLanguage,
+    );
+    final requestId = ++_transAskRequestId;
+    setState(() {
+      _transAskOpen = true;
+      _transAskBusy = true;
+      _transAskCancelling = false;
+      _transAskError = null;
+    });
+    try {
+      final raw = await model.services.askAi.askRaw(
+        helperId: helper.id,
+        helperName: helper.name,
+        prompt: prompt,
+      );
+      if (!mounted) return;
+      if (requestId != _transAskRequestId) {
+        setState(() {
+          _transAskBusy = false;
+          _transAskCancelling = false;
+        });
+        return;
+      }
+      final parsed = parseTranslationAdvisorAnswer(
+        raw,
+        helperName: helper.name,
+        readyHelpers: model.readyAiHelpers,
+      );
+      setState(() {
+        _transAskAnswer = parsed;
+        _transAskBusy = false;
+        _transAskCancelling = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      if (requestId != _transAskRequestId) {
+        setState(() {
+          _transAskBusy = false;
+          _transAskCancelling = false;
+        });
+        return;
+      }
+      setState(() {
+        _transAskError = '$e';
+        _transAskBusy = false;
+        _transAskCancelling = false;
+      });
+    }
+  }
+
+  void _applyTransAdvisorAction(TranslationAdvisorAction action) {
+    switch (action.type) {
+      case TranslationAdvisorActionType.selectHelper:
+        if (model.readyAiHelpers.any((h) => h.id == action.value)) {
+          onSetting('translation_helper_id', action.value);
+        }
+      case TranslationAdvisorActionType.installTranslationModel:
+        final spec = translationModelCatalog.cast<TranslationModelSpec?>().firstWhere(
+              (s) => s!.id.toLowerCase() == action.value.toLowerCase(),
+              orElse: () => null,
+            ) ??
+            TranslationModelSpec(
+              id: action.value,
+              label: action.value,
+              description: tr('Pull directly from Ollama / Hugging Face'),
+              sizeLabel: '',
+              source: 'ollama',
+            );
+        unawaited(_installTransModel(spec));
+      case TranslationAdvisorActionType.installWhisperModel:
+        final spec = whisperModelCatalog.cast<WhisperModelSpec?>().firstWhere(
+              (w) => w!.id == action.value,
+              orElse: () => null,
+            );
+        if (spec != null) {
+          unawaited(_downloadWhisperModel(spec));
+        }
+    }
   }
 
   Future<void> _searchTransModels() async {
@@ -707,8 +830,140 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                                   : const Icon(Icons.search_rounded, size: 16),
                               label: Text(tr('Search')),
                             ),
+                            if (readyHelpers.isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              FilledButton.tonalIcon(
+                                key: const ValueKey('settings-trans-ask-ai-btn'),
+                                onPressed: () => setState(() => _transAskOpen = !_transAskOpen),
+                                icon: const Icon(Icons.auto_awesome, size: 16),
+                                label: Text(tr('Ask AI')),
+                              ),
+                            ],
                           ],
                         ),
+                        if (readyHelpers.isNotEmpty && _transAskOpen) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            key: const ValueKey('settings-trans-ask-ai-panel'),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: scheme.outlineVariant),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(Icons.auto_awesome, size: 16, color: scheme.primary),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        activeHelper != null
+                                            ? trf('Ask AI · {0}', [aiDestinationLabel(activeHelper)])
+                                            : tr('Ask AI'),
+                                        style: theme.textTheme.labelLarge,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: tr('Close'),
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.close, size: 16),
+                                      onPressed: () => _cancelTransAsk(closePanel: true),
+                                    ),
+                                  ],
+                                ),
+                                if (activeHelper != null)
+                                  Text(
+                                    aiForwardingWarning(activeHelper),
+                                    style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                                  )
+                                else
+                                  Text(
+                                    tr('Your configured AI helper is not available right now. Choose an available helper in Settings › AI to continue.'),
+                                    key: const ValueKey('settings-trans-ask-ai-unavailable'),
+                                    style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
+                                  ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextField(
+                                        key: const ValueKey('settings-trans-ask-ai-input'),
+                                        controller: _transAskCtrl,
+                                        enabled: activeHelper != null && !_transAskBusy && !_transAskCancelling,
+                                        decoration: InputDecoration(
+                                          isDense: true,
+                                          hintText: tr('Ask for faster, smaller, or more accurate translation models…'),
+                                          border: const OutlineInputBorder(),
+                                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        ),
+                                        onSubmitted: (_) => unawaited(_runTransAsk(activeHelper)),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    if (_transAskBusy || _transAskCancelling)
+                                      OutlinedButton(
+                                        key: const ValueKey('settings-trans-ask-ai-cancel'),
+                                        onPressed: _transAskCancelling ? null : () => _cancelTransAsk(),
+                                        child: Text(_transAskCancelling ? tr('Cancelling…') : tr('Cancel')),
+                                      )
+                                    else
+                                      FilledButton(
+                                        key: const ValueKey('settings-trans-ask-ai-submit'),
+                                        onPressed: activeHelper != null
+                                            ? () => unawaited(_runTransAsk(activeHelper))
+                                            : null,
+                                        child: Text(tr('Ask')),
+                                      ),
+                                  ],
+                                ),
+                                if (_transAskBusy || _transAskCancelling) ...[
+                                  const SizedBox(height: 8),
+                                  const LinearProgressIndicator(),
+                                ],
+                                if (_transAskError case final err?) ...[
+                                  const SizedBox(height: 8),
+                                  Text(err, style: theme.textTheme.bodySmall?.copyWith(color: scheme.error)),
+                                ],
+                                if (_transAskAnswer case final answer?) ...[
+                                  if (answer.text.isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    SelectableText(
+                                      answer.text,
+                                      key: const ValueKey('settings-trans-ask-ai-answer'),
+                                      style: theme.textTheme.bodyMedium,
+                                    ),
+                                  ],
+                                  if (answer.actions.isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 6,
+                                      children: [
+                                        for (final action in answer.actions)
+                                          OutlinedButton.icon(
+                                            onPressed: _installingTransModelId != null || _downloadingModelId != null
+                                                ? null
+                                                : () => _applyTransAdvisorAction(action),
+                                            icon: Icon(
+                                              action.type == TranslationAdvisorActionType.selectHelper
+                                                  ? Icons.check_circle_outline
+                                                  : Icons.download_outlined,
+                                              size: 16,
+                                            ),
+                                            label: Text(action.label),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,

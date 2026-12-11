@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.10.4" date="2026-12-11">
+      <description>
+        <p>Added inline Ask AI model finder and installer inside Live &amp; Podcast Translation settings (shown when an AI helper is ready) with validated 1-click actions for switching translation engines, pulling local Ollama models, and downloading Whisper models.</p>
+      </description>
+    </release>
     <release version="0.10.3" date="2026-12-11">
       <description>
         <p>Read the installed app version dynamically from flutter_assets/version.json in the in-app Updater so update notifications never drift from the installed release.</p>

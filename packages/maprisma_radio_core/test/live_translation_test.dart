@@ -252,5 +252,45 @@ void main() {
         throwsArgumentError,
       );
     });
+
+    test('parseTranslationAdvisorAnswer validates actions and derives deterministic labels', () {
+      const ready = [
+        RadioAiHelper(
+          id: 'ollama:qwen2.5:7b',
+          name: 'Ollama · qwen2.5:7b',
+          installed: true,
+          ready: true,
+        ),
+      ];
+      const raw = '''
+Use TranslateGemma 4B for fast local German captions.
+```json
+{
+  "actions": [
+    {"type": "select_helper", "value": "ollama:qwen2.5:7b", "label": "Spoofed"},
+    {"type": "install_translation_model", "value": "translategemma:4b", "label": "Spoofed 2"},
+    {"type": "install_whisper_model", "value": "base", "label": "Spoofed 3"},
+    {"type": "select_helper", "value": "unknown:helper"},
+    {"type": "install_translation_model", "value": "../evil"},
+    {"type": "install_whisper_model", "value": "nonexistent"},
+    {"type": "run_shell", "value": "rm -rf /"}
+  ]
+}
+```
+''';
+      final parsed = parseTranslationAdvisorAnswer(
+        raw,
+        helperName: 'Pi',
+        readyHelpers: ready,
+      );
+      expect(parsed.text, 'Use TranslateGemma 4B for fast local German captions.');
+      expect(parsed.actions.length, 3);
+      expect(parsed.actions[0].type, TranslationAdvisorActionType.selectHelper);
+      expect(parsed.actions[0].label, 'Use Ollama · qwen2.5:7b');
+      expect(parsed.actions[1].type, TranslationAdvisorActionType.installTranslationModel);
+      expect(parsed.actions[1].label, 'Install translategemma:4b');
+      expect(parsed.actions[2].type, TranslationAdvisorActionType.installWhisperModel);
+      expect(parsed.actions[2].label, 'Download Whisper base');
+    });
   });
 }
