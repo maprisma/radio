@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.3 — 2026-12-11
+
+- **In-app Updater:** read the installed app version dynamically from `data/flutter_assets/version.json` instead of a hardcoded version string so the header update indicator never drifts from the installed release.
+
 ## 0.10.2 — 2026-12-11
 
 - **Settings layout:** redesigned the Settings page with a left navigation and category sidebar in desktop/max view (`>= 860px`) and a compact horizontal category pill bar in small view (`< 860px`).

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -238,7 +240,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
           id: 'radio',
           repo: 'maprisma/radio',
           assetPrefix: 'Maprisma-Radio',
-          version: '0.9.20',
+          version: _readInstalledAppVersion(),
         ),
         language: currentLanguage,
       ),
@@ -246,6 +248,25 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
       startUpdater: widget.startUpdater && coldControl == null,
     )..start();
     _titlebar();
+  }
+
+  static String _readInstalledAppVersion({String fallback = '0.10.3'}) {
+    try {
+      final exeDir = File(Platform.resolvedExecutable).parent.path;
+      final file = File('$exeDir/data/flutter_assets/version.json');
+      if (file.existsSync()) {
+        final decoded = jsonDecode(file.readAsStringSync());
+        if (decoded is Map) {
+          final raw = decoded['version'];
+          if (raw is String && raw.trim().isNotEmpty) {
+            return raw.trim().split('+').first;
+          }
+        }
+      }
+    } on Object {
+      // Fall back to compile-time fallback (e.g. under flutter_tester).
+    }
+    return fallback;
   }
 
   /// Cold start from the schedule timer: fire what is due; quit at once when nothing
