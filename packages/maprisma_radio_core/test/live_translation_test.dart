@@ -292,5 +292,23 @@ Use TranslateGemma 4B for fast local German captions.
       expect(parsed.actions[2].type, TranslationAdvisorActionType.installWhisperModel);
       expect(parsed.actions[2].label, 'Download Whisper base');
     });
+
+    test('buildLiveTranslationPrompt uses TranslateGemma format and cleanLiveTranslationOutput strips echoes', () {
+      final tg = buildLiveTranslationPrompt(
+        transcript: 'こんにちは',
+        sourceLang: 'ja',
+        targetLang: 'de',
+        helperId: 'ollama:translategemma:4b',
+      );
+      expect(tg, contains('Japanese (ja) to German (de)'));
+      expect(tg, endsWith('\n\n\nこんにちは'));
+      expect(tg, isNot(contains('/no_think')));
+
+      expect(
+        cleanLiveTranslationOutput('<think>reasoning</think>\nSome prompt /no_think\n\nHallo Welt.'),
+        'Hallo Welt.',
+      );
+      expect(cleanLiveTranslationOutput('<think>unclosed'), isEmpty);
+    });
   });
 }

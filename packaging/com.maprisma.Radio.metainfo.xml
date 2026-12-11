@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.10.5" date="2026-12-11">
+      <description>
+        <p>Use Google's official TranslateGemma prompt format (via askRaw without Radio's system wrapper) when translating live captions with TranslateGemma models, and strip any leaked reasoning or instruction prefixes from live translation replies.</p>
+      </description>
+    </release>
     <release version="0.10.4" date="2026-12-11">
       <description>
         <p>Added inline Ask AI model finder and installer inside Live &amp; Podcast Translation settings (shown when an AI helper is ready) with validated 1-click actions for switching translation engines, pulling local Ollama models, and downloading Whisper models.</p>

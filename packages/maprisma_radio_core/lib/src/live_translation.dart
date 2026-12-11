@@ -80,20 +80,60 @@ String formatTranscriptMarkdown(
   return buf.toString().trimRight();
 }
 
+final RegExp _thinkBlockRe = RegExp(r'<think>[\s\S]*?</think>', caseSensitive: false);
+final RegExp _echoedNoThinkRe = RegExp(r'^(?:[^\n]*\n)*?[^\n]*/no_think\b[ \t]*\n*', caseSensitive: false);
+final RegExp _echoedLivePromptRe = RegExp(
+  r'^(?:Translate the following live audio transcript[^\n.]*\.\s*)?'
+  r'(?:Output ONLY the natural translation[^\n.]*\.\s*)',
+  caseSensitive: false,
+);
+
+/// Strips leaked reasoning blocks, `/no_think` prefixes, or echoed prompt instructions
+/// from a model's live translation reply.
+String cleanLiveTranslationOutput(String raw) {
+  var text = raw.replaceAll(_thinkBlockRe, '').trim();
+  if (text.contains('<think>')) return '';
+  text = text.replaceFirst(_echoedNoThinkRe, '').trim();
+  text = text.replaceFirst(_echoedLivePromptRe, '').trim();
+  return text;
+}
+
 /// Builds a concise, deterministic translation prompt for any local LLM or
-/// online/CLI AI agent.
+/// online/CLI AI agent. Uses Google's official TranslateGemma prompt format
+/// when [helperId] names a `translategemma` model.
 String buildLiveTranslationPrompt({
   required String transcript,
   required String sourceLang,
   required String targetLang,
+  String helperId = '',
 }) {
   final targetName = translationLanguageLabel(targetLang);
+  final cleanTranscript = transcript.trim();
+  if (helperId.toLowerCase().contains('translategemma')) {
+    final tgtCode = targetLang.trim().toLowerCase();
+    final srcCode = sourceLang.trim().toLowerCase();
+    if (srcCode.isNotEmpty && srcCode != 'auto') {
+      final sourceName = translationLanguageLabel(srcCode);
+      return 'You are a professional $sourceName ($srcCode) to $targetName ($tgtCode) translator. '
+          'Your goal is to accurately convey the meaning and nuances of the original $sourceName text '
+          'while adhering to $targetName grammar, vocabulary, and cultural sensitivities.\n'
+          'Produce only the $targetName translation, without any additional explanations or commentary. '
+          'Please translate the following $sourceName text into $targetName:\n\n\n'
+          '$cleanTranscript';
+    }
+    return 'You are a professional translator into $targetName ($tgtCode). '
+        'Your goal is to accurately convey the meaning and nuances of the original text '
+        'while adhering to $targetName grammar, vocabulary, and cultural sensitivities.\n'
+        'Produce only the $targetName translation, without any additional explanations or commentary. '
+        'Please translate the following text into $targetName:\n\n\n'
+        '$cleanTranscript';
+  }
   final fromClause = sourceLang == 'auto' || sourceLang.isEmpty
       ? ''
       : ' from ${translationLanguageLabel(sourceLang)}';
   return 'Translate the following live audio transcript$fromClause into $targetName. '
       'Output ONLY the natural translation, with no quotes, labels, markdown, or explanations.\n\n'
-      '${transcript.trim()}';
+      '$cleanTranscript';
 }
 
 /// Cleans raw `whisper-cli` stdout (removes `[BLANK_AUDIO]`, bracketed noise
@@ -384,17 +424,28 @@ class LiveTranslator {
             transcript: transcript,
             sourceLang: cleanSource,
             targetLang: cleanTarget,
-          );
-          final ans = await askRunner.ask(
             helperId: helper.id,
-            helperName: helper.name,
-            category: RadioAiCategory.nowPlaying,
-            userPrompt: prompt,
-            languageCode: cleanTarget,
-            typedOnly: true,
           );
+          final String rawReply;
+          if (helper.id.toLowerCase().contains('translategemma')) {
+            rawReply = await askRunner.askRaw(
+              helperId: helper.id,
+              helperName: helper.name,
+              prompt: prompt,
+            );
+          } else {
+            final ans = await askRunner.ask(
+              helperId: helper.id,
+              helperName: helper.name,
+              category: RadioAiCategory.nowPlaying,
+              userPrompt: prompt,
+              languageCode: cleanTarget,
+              typedOnly: true,
+            );
+            rawReply = ans.text;
+          }
           if (isCancelled?.call() == true) return null;
-          final cleaned = ans.text.trim();
+          final cleaned = cleanLiveTranslationOutput(rawReply);
           if (cleaned.isNotEmpty) {
             translated = cleaned;
             engineName = helper.name;
