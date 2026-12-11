@@ -3,16 +3,21 @@
   <id>com.maprisma.Radio</id>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
-  <name>Maprisma Radio</name>
-  <summary>Stream international radio stations on an interactive 3D Earth globe</summary>
+  <name>Maprisma Audio Atlas</name>
+  <summary>World radio, podcasts, topic knowledge pools, optional YouTube audio &amp; live translation on an interactive 3D Earth globe</summary>
   <developer id="com.maprisma">
     <name>Uwe Bruckhaus</name>
   </developer>
   <description>
-    <p>Explore and stream tens of thousands of international radio stations across an interactive 3D Earth globe. Filter by genre, search by station, country, or tag, and keep your favorite stations in a searchable, reorderable list.</p>
+    <p>Maprisma Audio Atlas (formerly Maprisma Radio) brings together live world radio, podcast discovery and RSS subscriptions, violet podcast studio hubs on a 3D Earth globe and 2D continent maps, Topic Knowledge Pools with a timed listening planner, optional audio-only YouTube channels via Atom feeds and yt-dlp, and opt-in Live &amp; Podcast Translation powered by shared local Whisper models and selectable local LLMs or AI agents.</p>
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.10.0" date="2026-12-11">
+      <description>
+        <p>Renamed to Maprisma Audio Atlas (full upgrade compatibility with Maprisma Radio). Added Podcasts search, RSS subscriptions, automatic resume, and violet podcast studio hubs on the 3D/2D maps; Topic Knowledge Pools with starter templates and a 30/60/90-minute timed listening planner with safe Undo; opt-in YouTube audio channels via Atom feeds and hardened yt-dlp; opt-in Live Radio &amp; Podcast Translation using shared local Whisper GGML models and selectable local LLMs or CLI/online agents (Antigravity, Pi, Claude Code, Gemini CLI); and a built-in Help &amp; Guide page (F1) in all 8 languages.</p>
+      </description>
+    </release>
     <release version="0.9.20" date="2026-12-11">
       <description>
         <p>Allow all Ask-capable CLI agents (including Antigravity CLI and Codex) in Ask AI, and show the screenshot note dialog on F12 via the shared Maprisma kit.</p>

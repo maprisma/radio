@@ -92,6 +92,10 @@ abstract class RadioPlayer {
   Stream<PlaybackSnapshot> get states;
   Stream<AudioContribution> get onDemandEnded;
 
+  /// Active loopback StreamRelay URL (`http://127.0.0.1:<port>/...`) when
+  /// playing through [StreamRelay], or `null` when idle or in fake players.
+  String? get activeRelayUrl => null;
+
   void setSelectedStation(RadioStation station);
   void updateStationLabel(String uuid, String? customName);
   Future<void> play(RadioStation station);
@@ -235,6 +239,9 @@ class MpvRadioPlayer implements RadioPlayer {
 
   /// The relay of the current playback (tests).
   StreamRelay? get currentRelay => _relay;
+
+  @override
+  String? get activeRelayUrl => _relay?.playUrl.toString();
 
   final _controller = StreamController<PlaybackSnapshot>.broadcast();
   final _eofController = StreamController<AudioContribution>.broadcast();
@@ -1131,6 +1138,9 @@ class FakeRadioPlayer implements RadioPlayer {
 
   @override
   Stream<AudioContribution> get onDemandEnded => _eofController.stream;
+
+  @override
+  String? get activeRelayUrl => null;
 
   void emitForTest(PlaybackSnapshot next) {
     _snapshot = next;

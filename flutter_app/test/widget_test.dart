@@ -1269,4 +1269,59 @@ void main() {
       expect(state.model.llamaNoModelsText, isNull);
     },
   );
+
+  testWidgets('opens Help & Guide page from toolbar and closes via Back', (
+    tester,
+  ) async {
+    await pumpRadioApp(tester, size: const Size(1280, 800));
+
+    await tester.tap(find.byKey(const ValueKey('open-help')));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('Help & Guide'), findsOneWidget);
+    expect(find.text('World Radio & Podcast Map'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Live & Podcast Translation'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Optional YouTube Audio (yt-dlp)'), findsOneWidget);
+    expect(find.text('Live & Podcast Translation'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('help-back')));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('Help & Guide'), findsNothing);
+  });
+
+  testWidgets(
+    'Settings shows Podcasts & YouTube and Live & Podcast Translation controls',
+    (tester) async {
+      await pumpRadioApp(tester, size: const Size(1280, 900));
+
+      await tester.tap(find.byKey(const ValueKey('open-settings')));
+      await tester.pump(const Duration(milliseconds: 250));
+
+      final scrollable = find.byType(Scrollable).first;
+      await tester.scrollUntilVisible(
+        find.text('Podcasts & YouTube'),
+        300,
+        scrollable: scrollable,
+      );
+      expect(find.text('Show podcast hubs on the map'), findsOneWidget);
+      expect(find.text('Enable YouTube audio channels'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('Live & Podcast Translation'),
+        300,
+        scrollable: scrollable,
+      );
+      expect(find.text('Source language'), findsOneWidget);
+      expect(find.text('Target language'), findsOneWidget);
+      expect(
+        find.text('Translation engine (local LLM or agent)'),
+        findsOneWidget,
+      );
+      expect(find.text('Speech recognition (Whisper)'), findsOneWidget);
+    },
+  );
 }

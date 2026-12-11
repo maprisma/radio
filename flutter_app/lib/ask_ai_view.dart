@@ -20,6 +20,7 @@ class AskAiView extends StatefulWidget {
     required this.onSetting,
     required this.onOpenSettings,
     required this.onRunTopicAction,
+    this.onRunPodcastAction,
     required this.onRunStationAction,
     required this.onCopyToast,
     this.programmeActions,
@@ -36,6 +37,7 @@ class AskAiView extends StatefulWidget {
   final void Function(String key, Object? value) onSetting;
   final VoidCallback onOpenSettings;
   final void Function(RadioAiTopicAction action) onRunTopicAction;
+  final void Function(RadioAiPodcastAction action)? onRunPodcastAction;
   final void Function(RadioAiStationAction action) onRunStationAction;
   final void Function(String message) onCopyToast;
   final RadioAiCategory? initialCategory;
@@ -103,6 +105,7 @@ class _AskAiViewState extends State<AskAiView> {
 
   IconData _categoryIcon(RadioAiCategory cat) => switch (cat) {
     RadioAiCategory.topics => Icons.travel_explore_rounded,
+    RadioAiCategory.podcasts => Icons.podcasts_rounded,
     RadioAiCategory.stations => Icons.public_rounded,
     RadioAiCategory.nowPlaying => Icons.radio_rounded,
     RadioAiCategory.briefing => Icons.newspaper_rounded,
@@ -112,6 +115,9 @@ class _AskAiViewState extends State<AskAiView> {
   String _categoryDescription(RadioAiCategory cat) => switch (cat) {
     RadioAiCategory.topics => tr(
       'Discover radio reports, features, and podcast topics across ARD, Dlf, BBC, NPR, Radio France, ORF, SRF, and CBC.',
+    ),
+    RadioAiCategory.podcasts => tr(
+      'Discover podcast shows and search podcast episodes by topic, then jump straight into the Podcasts tab.',
     ),
     RadioAiCategory.stations => tr(
       'Find live radio stations by mood, genre, region, or HD quality and jump straight to the globe.',
@@ -130,6 +136,9 @@ class _AskAiViewState extends State<AskAiView> {
   String _promptHint(RadioAiCategory cat) => switch (cat) {
     RadioAiCategory.topics => tr(
       'Ask for report themes, documentaries, or deep-dive topics…',
+    ),
+    RadioAiCategory.podcasts => tr(
+      'Ask for podcast recommendations or episodes on a specific topic…',
     ),
     RadioAiCategory.stations => tr(
       'Describe a mood, genre, city, or region to tune into…',
@@ -151,6 +160,12 @@ class _AskAiViewState extends State<AskAiView> {
       tr('In-depth AI and technology reports on Dlf and ARD'),
       tr('Science and space podcasts in English and German'),
       tr('Cultural history and cinema features on Radio France or ORF'),
+    ],
+    RadioAiCategory.podcasts => [
+      tr('Best science and space podcasts in English and German'),
+      tr('Podcast episodes about Linux desktop and open-source AI'),
+      tr('History and investigative storytelling podcasts'),
+      tr('Daily news and tech briefing podcasts'),
     ],
     RadioAiCategory.stations => [
       tr('Calm late-night jazz and lo-fi stations in HD'),
@@ -809,6 +824,7 @@ class _AskAiViewState extends State<AskAiView> {
                     },
                     onClear: model.clearAiAnswer,
                     onRunTopicAction: widget.onRunTopicAction,
+                    onRunPodcastAction: widget.onRunPodcastAction,
                     onRunStationAction: widget.onRunStationAction,
                   ),
                 ],
@@ -1126,6 +1142,7 @@ class _AnswerCard extends StatelessWidget {
     required this.onCopy,
     required this.onClear,
     required this.onRunTopicAction,
+    this.onRunPodcastAction,
     required this.onRunStationAction,
   });
 
@@ -1134,6 +1151,7 @@ class _AnswerCard extends StatelessWidget {
   final VoidCallback onCopy;
   final VoidCallback onClear;
   final void Function(RadioAiTopicAction action) onRunTopicAction;
+  final void Function(RadioAiPodcastAction action)? onRunPodcastAction;
   final void Function(RadioAiStationAction action) onRunStationAction;
 
   @override
@@ -1233,6 +1251,50 @@ class _AnswerCard extends StatelessWidget {
                       label: Text(answer.topicSearches[i].label),
                       onPressed: () =>
                           onRunTopicAction(answer.topicSearches[i]),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (answer.podcastSearches.isNotEmpty &&
+              onRunPodcastAction != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              tr('Search podcasts'),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              key: const ValueKey('ask-ai-podcast-actions'),
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (var i = 0; i < answer.podcastSearches.length; i++)
+                  Tooltip(
+                    message: [
+                      answer.podcastSearches[i].query,
+                      answer.podcastSearches[i].isEpisodes
+                          ? tr('Episodes')
+                          : tr('Shows'),
+                      if (answer.podcastSearches[i].language.isNotEmpty)
+                        answer.podcastSearches[i].language.toUpperCase(),
+                    ].join(' · '),
+                    child: ActionChip(
+                      key: ValueKey('ask-podcast-action-$i'),
+                      visualDensity: VisualDensity.compact,
+                      avatar: Icon(
+                        answer.podcastSearches[i].isEpisodes
+                            ? Icons.graphic_eq_rounded
+                            : Icons.podcasts_rounded,
+                        size: 15,
+                        color: scheme.primary,
+                      ),
+                      label: Text(answer.podcastSearches[i].label),
+                      onPressed: () =>
+                          onRunPodcastAction!(answer.podcastSearches[i]),
                     ),
                   ),
               ],

@@ -20,6 +20,12 @@ class RadioServices {
     MapTileCache? tileCache,
     TopicSearchAggregator? topicSearch,
     TopicQueueStore? topicQueue,
+    PodcastClient? podcasts,
+    PodcastStore? podcastStore,
+    YouTubeClient? youtube,
+    YouTubeChannelStore? youtubeStore,
+    KnowledgePoolStore? knowledgePools,
+    LiveTranslator? liveTranslator,
     RadioAskRunner? askAi,
     ScheduleStore? schedules,
     ProgrammeService? programmes,
@@ -53,6 +59,14 @@ class RadioServices {
            topicSearch ??
            TopicSearchAggregator(cacheFilePath: paths.topicCacheFile),
        topicQueue = topicQueue ?? TopicQueueStore(paths.topicQueueFile),
+       podcasts = podcasts ?? PodcastClient(),
+       podcastStore = podcastStore ?? PodcastStore(paths.podcastsFile),
+       youtube = youtube ?? YouTubeClient(),
+       youtubeStore =
+           youtubeStore ?? YouTubeChannelStore(paths.youtubeChannelsFile),
+       knowledgePools =
+           knowledgePools ?? KnowledgePoolStore(paths.knowledgePoolsFile),
+       liveTranslator = liveTranslator ?? LiveTranslator(),
        askAi =
            askAi ??
            (autoLoadCatalog
@@ -77,6 +91,12 @@ class RadioServices {
   final MapTileCache tileCache;
   final TopicSearchAggregator topicSearch;
   final TopicQueueStore topicQueue;
+  final PodcastClient podcasts;
+  final PodcastStore podcastStore;
+  final YouTubeClient youtube;
+  final YouTubeChannelStore youtubeStore;
+  final KnowledgePoolStore knowledgePools;
+  final LiveTranslator liveTranslator;
   final RadioAskRunner askAi;
 
   /// Scheduled starts (`schedules.json`).

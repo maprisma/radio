@@ -392,6 +392,9 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     }
     setState(() {
       settings = widget.services.settings.read();
+      if (key == 'youtube_enabled' && value != true) {
+        model.onYouTubeEnabledChanged(false);
+      }
       if (key == 'language') {
         configureLanguage(settings['language'] as String?);
       }

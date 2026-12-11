@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:maprisma_ui/settings.dart';
 import 'package:maprisma_ui/update.dart';
@@ -34,6 +35,76 @@ class RadioSettingsPage extends StatefulWidget {
 
 class _RadioSettingsPageState extends State<RadioSettingsPage> {
   String? _pendingFavConfirmKey;
+  late ToolInstallStatus _ytDlpStatus;
+  late WhisperSetupStatus _whisperStatus;
+  bool _probingYtDlp = false;
+  String? _downloadingModelId;
+  double _downloadProgress = 0.0;
+  bool _cancelModelDownload = false;
+  String? _downloadError;
+
+  Future<void> _downloadWhisperModel(WhisperModelSpec spec) async {
+    if (_downloadingModelId != null) return;
+    setState(() {
+      _downloadingModelId = spec.id;
+      _downloadProgress = 0.0;
+      _cancelModelDownload = false;
+      _downloadError = null;
+    });
+    try {
+      await downloadWhisperModel(
+        spec,
+        onProgress: (p) {
+          if (mounted) setState(() => _downloadProgress = p);
+        },
+        isCancelled: () => _cancelModelDownload || !mounted,
+      );
+      if (!mounted) return;
+      setState(() {
+        _downloadingModelId = null;
+        _whisperStatus = detectWhisperSetup();
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _downloadingModelId = null;
+        _downloadError = _cancelModelDownload ? null : e.toString();
+      });
+    }
+  }
+  String? _copiedCmd;
+
+  @override
+  void initState() {
+    super.initState();
+    // Pure filesystem checks only: never execute yt-dlp while YouTube is off.
+    _ytDlpStatus = detectYtDlpOnPath();
+    _whisperStatus = detectWhisperSetup();
+    if (widget.settings['youtube_enabled'] == true && _ytDlpStatus.installed) {
+      unawaited(_checkYtDlpVersion());
+    }
+  }
+
+  Future<void> _checkYtDlpVersion() async {
+    if (_probingYtDlp) return;
+    setState(() => _probingYtDlp = true);
+    final res = await probeYtDlpVersion();
+    if (!mounted) return;
+    setState(() {
+      _ytDlpStatus = res;
+      _probingYtDlp = false;
+    });
+  }
+
+  void _recheckTools({bool probeVersion = false}) {
+    setState(() {
+      _ytDlpStatus = detectYtDlpOnPath();
+      _whisperStatus = detectWhisperSetup();
+    });
+    if (probeVersion && _ytDlpStatus.installed) {
+      unawaited(_checkYtDlpVersion());
+    }
+  }
 
   Map<String, dynamic> get settings => widget.settings;
   RadioModel get model => widget.model;
@@ -52,6 +123,11 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
     final showBorders = settings['show_borders'] != false;
     final autoRotate = settings['auto_rotate'] != false;
     final dayNight = settings['day_night'] != false;
+    final mapShowPodcasts = settings['map_show_podcasts'] != false;
+    final youtubeEnabled = settings['youtube_enabled'] == true;
+    final transSource = settings['translation_source_lang'] as String? ?? 'auto';
+    final transTarget = settings['translation_target_lang'] as String? ?? 'en';
+    final transHelper = normalizeAiHelperSetting(settings['translation_helper_id']);
     final f12 = settings['screenshot_key'] != false;
     final startSmallView = settings['start_small_view'] == true;
     final hideMap = settings['hide_map'] == true;
@@ -281,6 +357,274 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                 ],
               ),
               GuideUpdatesSection(guides: model.guides),
+              SettingsSection(
+                title: tr('Podcasts & YouTube'),
+                children: [
+                  SettingsToggle(
+                    key: const ValueKey('settings-map-podcasts'),
+                    title: tr('Show podcast hubs on the map'),
+                    description: tr(
+                      'Display violet podcast studio hubs and located subscriptions on the 3D globe and continent maps',
+                    ),
+                    value: mapShowPodcasts,
+                    onChanged: (v) => onSetting('map_show_podcasts', v),
+                  ),
+                  SettingsToggle(
+                    key: const ValueKey('settings-youtube-enabled'),
+                    title: tr('Enable YouTube audio channels'),
+                    description: tr(
+                      'Follow public YouTube channels via Atom feeds (no API key) in the Podcasts tab and play audio-only through yt-dlp + mpv',
+                    ),
+                    value: youtubeEnabled,
+                    onChanged: (v) {
+                      onSetting('youtube_enabled', v);
+                      if (v) _recheckTools(probeVersion: true);
+                    },
+                  ),
+                  SettingsRow(
+                    key: const ValueKey('settings-ytdlp-status'),
+                    title: tr('yt-dlp tool (for YouTube audio)'),
+                    description: _ytDlpStatus.installed
+                        ? (_ytDlpStatus.version != null
+                              ? trf('Installed (version {0}) — ready for YouTube audio', [
+                                  _ytDlpStatus.version!,
+                                ])
+                              : tr('Installed on PATH — ready for YouTube audio'))
+                        : tr(
+                            'Not installed yet. Install yt-dlp with your package manager to enable YouTube audio playback.',
+                          ),
+                    trailing: OutlinedButton.icon(
+                      onPressed: _probingYtDlp
+                          ? null
+                          : () => _recheckTools(probeVersion: true),
+                      icon: _probingYtDlp
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              _ytDlpStatus.installed
+                                  ? Icons.check_circle_outline_rounded
+                                  : Icons.refresh_rounded,
+                              size: 16,
+                            ),
+                      label: Text(tr('Check')),
+                    ),
+                  ),
+                  if (!_ytDlpStatus.installed)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: scheme.outlineVariant.withValues(alpha: 0.5),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              tr('How to install yt-dlp'),
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            for (final item in ytDlpInstallCommands)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 2),
+                                child: Row(
+                                  children: [
+                                    SizedBox(
+                                      width: 165,
+                                      child: Text(
+                                        item.distro,
+                                        style: theme.textTheme.bodySmall?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: SelectableText(
+                                        item.command,
+                                        style: theme.textTheme.bodySmall?.copyWith(
+                                          fontFamily: 'monospace',
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: tr('Copy'),
+                                      visualDensity: VisualDensity.compact,
+                                      iconSize: 15,
+                                      icon: Icon(
+                                        _copiedCmd == item.command
+                                            ? Icons.check_rounded
+                                            : Icons.copy_rounded,
+                                      ),
+                                      onPressed: () {
+                                        unawaited(
+                                          Clipboard.setData(
+                                            ClipboardData(text: item.command),
+                                          ),
+                                        );
+                                        setState(() => _copiedCmd = item.command);
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              SettingsSection(
+                title: tr('Live & Podcast Translation'),
+                children: [
+                  SettingsChoice<String>(
+                    key: const ValueKey('settings-trans-source'),
+                    title: tr('Source language'),
+                    description: tr(
+                      'Language spoken on the radio station or podcast (Auto-detect works for 99+ languages)',
+                    ),
+                    value: transSource,
+                    choices: [
+                      ('auto', tr('Auto-detect')),
+                      ('ja', tr('Japanese')),
+                      ('en', tr('English')),
+                      ('de', tr('German')),
+                      ('fr', tr('French')),
+                      ('es', tr('Spanish')),
+                      ('it', tr('Italian')),
+                      ('pt', tr('Portuguese')),
+                      ('nl', tr('Dutch')),
+                      ('pl', tr('Polish')),
+                      ('ko', tr('Korean')),
+                      ('zh', tr('Chinese')),
+                    ],
+                    onChanged: (v) => onSetting('translation_source_lang', v),
+                  ),
+                  SettingsChoice<String>(
+                    key: const ValueKey('settings-trans-target'),
+                    title: tr('Target language'),
+                    description: tr('Language to translate captions and transcripts into'),
+                    value: transTarget,
+                    choices: [
+                      ('en', tr('English')),
+                      ('de', tr('German')),
+                      ('fr', tr('French')),
+                      ('es', tr('Spanish')),
+                      ('it', tr('Italian')),
+                      ('pt', tr('Portuguese')),
+                      ('nl', tr('Dutch')),
+                      ('pl', tr('Polish')),
+                      ('ja', tr('Japanese')),
+                    ],
+                    onChanged: (v) => onSetting('translation_target_lang', v),
+                  ),
+                  SettingsChoice<String>(
+                    key: const ValueKey('settings-trans-helper'),
+                    title: tr('Translation engine (local LLM or agent)'),
+                    description: tr(
+                      'Choose any installed local model server (llama.cpp, Ollama, LM Studio) or online/CLI agent (Antigravity, Pi, Claude Code, Gemini CLI).',
+                    ),
+                    value: transHelper,
+                    choices: aiHelperChoices,
+                    onChanged: (v) => onSetting('translation_helper_id', v),
+                  ),
+                  SettingsRow(
+                    key: const ValueKey('settings-whisper-status'),
+                    title: tr('Speech recognition (Whisper)'),
+                    description: _whisperStatus.ready
+                        ? trf('Ready — {0} local model(s) found (shared with Maprisma Dictation)', [
+                            _whisperStatus.modelPaths.length,
+                          ])
+                        : tr(
+                            'Install Maprisma Dictation or place a multilingual ggml-*.bin Whisper model in ~/.local/share/maprisma/whisper/models to transcribe any language locally.',
+                          ),
+                    trailing: OutlinedButton.icon(
+                      onPressed: () => _recheckTools(),
+                      icon: Icon(
+                        _whisperStatus.ready
+                            ? Icons.check_circle_outline_rounded
+                            : Icons.refresh_rounded,
+                        size: 16,
+                      ),
+                      label: Text(tr('Re-check')),
+                    ),
+                  ),
+                  if (!_whisperStatus.hasModel || _downloadingModelId != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            tr('One-click multilingual Whisper model download'),
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              for (final spec in whisperModelCatalog)
+                                ActionChip(
+                                  avatar: const Icon(
+                                    Icons.download_rounded,
+                                    size: 16,
+                                  ),
+                                  label: Text('${spec.filename} (${spec.sizeLabel})'),
+                                  onPressed: _downloadingModelId != null
+                                      ? null
+                                      : () => unawaited(
+                                            _downloadWhisperModel(spec),
+                                          ),
+                                ),
+                            ],
+                          ),
+                          if (_downloadingModelId != null) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: LinearProgressIndicator(
+                                    value: _downloadProgress > 0
+                                        ? _downloadProgress
+                                        : null,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                TextButton(
+                                  onPressed: () => setState(
+                                    () => _cancelModelDownload = true,
+                                  ),
+                                  child: Text(tr('Cancel')),
+                                ),
+                              ],
+                            ),
+                          ],
+                          if (_downloadError != null) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              _downloadError!,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.error,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                ],
+              ),
               SettingsSection(
                 title: tr('AI'),
                 children: [

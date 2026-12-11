@@ -584,6 +584,22 @@ class NowPlayingBar extends StatelessWidget {
                   ),
                 ),
               ),
+            IconButton(
+              key: const ValueKey('toggle-live-translation'),
+              tooltip: trf('Live translation ({0} → {1})', [
+                model.translationSourceLang.toUpperCase(),
+                model.translationTargetLang.toUpperCase(),
+              ]),
+              visualDensity: VisualDensity.compact,
+              onPressed: model.toggleLiveTranslation,
+              icon: Icon(
+                Icons.translate_rounded,
+                size: 18,
+                color: model.liveTranslationActive
+                    ? scheme.primary
+                    : scheme.onSurfaceVariant,
+              ),
+            ),
             const SizedBox(width: 4),
             Listener(
               onPointerSignal: (signal) {
@@ -643,7 +659,7 @@ class NowPlayingBar extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth;
-        final twoRow = w < 680;
+        final twoRow = w < 820;
 
         final mainContent = twoRow
             ? Column(

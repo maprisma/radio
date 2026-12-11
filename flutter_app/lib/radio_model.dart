@@ -24,6 +24,7 @@ class RadioModel extends ChangeNotifier {
     _history = services.history..load();
     _songLog = services.songLog..load();
     _topicQueue = services.topicQueue..load();
+    _podcasts = services.podcastStore..load();
     _allStations = buildSeedStations();
     _applyFilter();
     guides = GuideUpdates(this)..load();
@@ -55,6 +56,30 @@ class RadioModel extends ChangeNotifier {
             _history.updateTrack(st.uuid, snap.streamTitle);
             _songLog.record(st, snap.streamTitle);
           }
+        }
+      }
+      if (snap.isOnDemand &&
+          snap.contribution != null &&
+          (snap.status == PlaybackStatus.playing ||
+              snap.status == PlaybackStatus.paused) &&
+          snap.positionSec > 0) {
+        final item = snap.contribution!;
+        _lastConfirmedOnDemand = (
+          item: item,
+          pos: snap.positionSec,
+          dur: snap.durationSec,
+        );
+        final key = podcastProgressKey(item);
+        if (_lastSavedProgressKey != key ||
+            (snap.positionSec - _lastSavedProgressSec).abs() >= 5.0 ||
+            snap.status == PlaybackStatus.paused) {
+          _podcasts.recordProgress(
+            item,
+            snap.positionSec,
+            durationSec: snap.durationSec,
+          );
+          _lastSavedProgressKey = key;
+          _lastSavedProgressSec = snap.positionSec;
         }
       }
       final metaChanged =
@@ -89,8 +114,18 @@ class RadioModel extends ChangeNotifier {
 
     _eofSub = services.player.onDemandEnded.listen((ended) {
       if (_disposed) return;
-      final next = _topicQueue.nextAfter(ended.id);
-      if (next != null) {
+      if (_lastConfirmedOnDemand?.item.id == ended.id) {
+        _lastConfirmedOnDemand = null;
+      }
+      _podcasts.markCompleted(ended, durationSec: _playback.durationSec);
+      _lastSavedProgressKey = null;
+      _lastSavedProgressSec = 0;
+      notifyListeners();
+      final next = _topicQueue.nextAfter(
+        ended.id,
+        progressKey: podcastProgressKey(ended),
+      );
+      if (next != null && _youtubeResolvingVideoId == null) {
         unawaited(playContribution(next));
       }
     });
@@ -107,6 +142,10 @@ class RadioModel extends ChangeNotifier {
   late final HistoryStore _history;
   late final SongLogStore _songLog;
   late final TopicQueueStore _topicQueue;
+  late final PodcastStore _podcasts;
+  ({AudioContribution item, double pos, double dur})? _lastConfirmedOnDemand;
+  String? _lastSavedProgressKey;
+  double _lastSavedProgressSec = 0;
   final Set<String> _failedUuids = {};
   StreamSubscription<PlaybackSnapshot>? _playerSub;
   StreamSubscription<AudioContribution>? _eofSub;
@@ -654,6 +693,20 @@ class RadioModel extends ChangeNotifier {
     setTopicQuery(action.query, immediate: true);
   }
 
+  void applyAiPodcastAction(RadioAiPodcastAction action) {
+    _podcastMode = action.isEpisodes ? 'episodes' : 'shows';
+    _podcastLanguage = normalizeRadioAiTopicLanguage(action.language);
+    _activeViewId = 'podcasts';
+    _selectedCluster = null;
+    _syncContinentFilter();
+    _applyFilter();
+    _podcastQuery = action.query;
+    notifyListeners();
+    if (action.query.trim().isNotEmpty) {
+      unawaited(_runPodcastSearch());
+    }
+  }
+
   void applyAiStationAction(RadioAiStationAction action) {
     _remoteSearchDebounce?.cancel();
     _activeViewId = 'atlas';
@@ -1072,34 +1125,914 @@ class RadioModel extends ChangeNotifier {
 
   bool toggleTopicQueue(AudioContribution contribution) {
     final added = _topicQueue.toggle(contribution);
+    if (!added && _lastPlannedBatchIds.contains(contribution.id)) {
+      _lastPlannedBatchIds = [
+        for (final id in _lastPlannedBatchIds)
+          if (id != contribution.id) id,
+      ];
+    }
     notifyListeners();
     return added;
   }
 
   bool removeFromTopicQueue(String id) {
     final removed = _topicQueue.remove(id);
-    if (removed) notifyListeners();
+    if (removed) {
+      if (_lastPlannedBatchIds.contains(id)) {
+        _lastPlannedBatchIds = [
+          for (final itemId in _lastPlannedBatchIds)
+            if (itemId != id) itemId,
+        ];
+      }
+      notifyListeners();
+    }
     return removed;
   }
 
   void clearTopicQueue() {
     if (_topicQueue.isEmpty) return;
     _topicQueue.clear();
+    _lastPlannedBatchIds = const [];
     notifyListeners();
   }
 
-  Future<void> playContribution(AudioContribution contribution) async {
-    stopScanMode();
-    await services.player.playContribution(contribution);
+  // --- Podcasts (subscriptions, directory search, RSS feeds, resume) ---
+  String _podcastQuery = '';
+  String _podcastMode = 'shows'; // 'shows' | 'episodes'
+  String _podcastLanguage = ''; // '', 'de', 'en', 'fr'
+  bool _podcastSearching = false;
+  String? _podcastError;
+  List<PodcastShow> _podcastShowResults = const [];
+  List<AudioContribution> _podcastEpisodeResults = const [];
+  PodcastShow? _selectedPodcastShow;
+  List<AudioContribution> _selectedPodcastEpisodes = const [];
+  bool _podcastFeedLoading = false;
+  String? _podcastFeedError;
+  int _podcastSearchSeq = 0;
+  int _podcastFeedSeq = 0;
+
+  String get podcastQuery => _podcastQuery;
+  String get podcastMode => _podcastMode;
+  String get podcastLanguage => _podcastLanguage;
+  bool get podcastSearching => _podcastSearching;
+  String? get podcastError => _podcastError;
+  List<PodcastShow> get podcastShowResults => _podcastShowResults;
+  List<AudioContribution> get podcastEpisodeResults => _podcastEpisodeResults;
+  PodcastShow? get selectedPodcastShow => _selectedPodcastShow;
+  List<AudioContribution> get selectedPodcastEpisodes => _selectedPodcastEpisodes;
+  bool get podcastFeedLoading => _podcastFeedLoading;
+  String? get podcastFeedError => _podcastFeedError;
+  List<PodcastShow> get podcastSubscriptions => _podcasts.subscriptions;
+
+  bool isPodcastSubscribed(String showId) => _podcasts.isSubscribed(showId);
+
+  PodcastProgress? podcastProgressFor(AudioContribution c) =>
+      _podcasts.progressFor(c);
+
+  void _flushPodcastProgress() {
+    final last = _lastConfirmedOnDemand;
+    if (last == null || last.pos <= 0) return;
+    if (_podcasts.recordProgress(last.item, last.pos, durationSec: last.dur)) {
+      _lastSavedProgressKey = podcastProgressKey(last.item);
+      _lastSavedProgressSec = last.pos;
+    }
   }
 
-  Future<void> seek(double seconds) => services.player.seek(seconds);
+  static bool _isDirectUrlInput(String trimmed) =>
+      RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(trimmed) ||
+      isYouTubeUrl(trimmed) ||
+      extractYouTubeChannelId(trimmed) != null ||
+      extractYouTubeHandleUrl(trimmed) != null;
 
-  Future<void> seekRelative(double deltaSeconds) =>
-      services.player.seekRelative(deltaSeconds);
+  void onYouTubeEnabledChanged(bool enabled) {
+    if (enabled) return;
+    _youtubeFeedSeq++;
+    _youtubeResolveSeq++;
+    _youtubeFeedLoading = false;
+    _youtubeResolvingVideoId = null;
+    _youtubeError = null;
+    if (_podcastMode == 'youtube') {
+      _podcastMode = 'shows';
+      if (_isDirectUrlInput(_podcastQuery.trim())) {
+        _podcastQuery = '';
+      }
+    }
+    if (_playback.isOnDemand &&
+        _playback.contribution?.providerId == 'youtube_audio') {
+      unawaited(stopPlayback());
+    }
+    for (final entry in _poolItemsCache.entries.toList()) {
+      _poolItemsCache[entry.key] = [
+        for (final item in entry.value)
+          if (item.providerId != 'youtube_audio') item,
+      ];
+    }
+    notifyListeners();
+  }
+
+  void setPodcastMode(String mode) {
+    final next = switch (mode) {
+      'episodes' => 'episodes',
+      'youtube' when youtubeEnabled => 'youtube',
+      _ => 'shows',
+    };
+    if (_podcastMode == next) return;
+    _podcastMode = next;
+    _podcastError = null;
+    notifyListeners();
+    final trimmed = _podcastQuery.trim();
+    if (next != 'youtube' &&
+        trimmed.isNotEmpty &&
+        !_isDirectUrlInput(trimmed)) {
+      unawaited(_runPodcastSearch());
+    }
+  }
+
+  void setPodcastLanguage(String lang) {
+    final next = normalizeRadioAiTopicLanguage(lang);
+    if (_podcastLanguage == next) return;
+    _podcastLanguage = next;
+    notifyListeners();
+    final trimmed = _podcastQuery.trim();
+    if (_podcastMode != 'youtube' &&
+        trimmed.isNotEmpty &&
+        !_isDirectUrlInput(trimmed)) {
+      unawaited(_runPodcastSearch());
+    }
+  }
+
+  void setPodcastQuery(String query, {bool immediate = false}) {
+    _podcastQuery = query;
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      _podcastSearchSeq++;
+      _podcastSearching = false;
+      _podcastError = null;
+      _podcastShowResults = const [];
+      _podcastEpisodeResults = const [];
+      notifyListeners();
+      return;
+    }
+    notifyListeners();
+    if (immediate) {
+      if (isYouTubeUrl(trimmed)) {
+        if (!youtubeEnabled) {
+          _podcastSearchSeq++;
+          _podcastSearching = false;
+          _podcastShowResults = const [];
+          _podcastEpisodeResults = const [];
+          _podcastError = tr(
+            'YouTube audio channels are disabled. Enable them under Settings → Podcasts & YouTube.',
+          );
+          notifyListeners();
+          return;
+        }
+        _podcastMode = 'youtube';
+        _podcastError = null;
+        notifyListeners();
+        unawaited(openYouTubeChannelInput(trimmed));
+        return;
+      }
+      if (_podcastMode == 'youtube') {
+        unawaited(openYouTubeChannelInput(trimmed));
+        return;
+      }
+      final lower = trimmed.toLowerCase();
+      if (lower.startsWith('https://')) {
+        unawaited(openPodcastFeedUrl(trimmed));
+      } else if (RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(trimmed)) {
+        _podcastSearchSeq++;
+        _podcastSearching = false;
+        _podcastShowResults = const [];
+        _podcastEpisodeResults = const [];
+        _podcastError = tr(
+          'Only public https:// podcast RSS feed URLs are supported.',
+        );
+        notifyListeners();
+      } else {
+        unawaited(_runPodcastSearch());
+      }
+    }
+  }
+
+  Future<void> _runPodcastSearch() async {
+    final q = _podcastQuery.trim();
+    if (q.isEmpty || _isDirectUrlInput(q)) return;
+    final seq = ++_podcastSearchSeq;
+    _podcastSearching = true;
+    _podcastError = null;
+    if (_podcastMode == 'episodes') {
+      _podcastFeedSeq++;
+      _selectedPodcastShow = null;
+      _selectedPodcastEpisodes = const [];
+      _podcastFeedLoading = false;
+      _podcastFeedError = null;
+    }
+    notifyListeners();
+    try {
+      if (_podcastMode == 'episodes') {
+        final eps = await services.podcasts.searchEpisodes(
+          q,
+          language: _podcastLanguage,
+        );
+        if (_disposed || seq != _podcastSearchSeq) return;
+        _podcastEpisodeResults = eps;
+      } else {
+        final shows = await services.podcasts.searchShows(
+          q,
+          language: _podcastLanguage,
+        );
+        if (_disposed || seq != _podcastSearchSeq) return;
+        _podcastShowResults = shows;
+      }
+      _podcastSearching = false;
+      notifyListeners();
+    } catch (e) {
+      if (_disposed || seq != _podcastSearchSeq) return;
+      _podcastSearching = false;
+      _podcastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> openPodcastShow(
+    PodcastShow show, {
+    bool forceRefresh = false,
+  }) async {
+    final seq = ++_podcastFeedSeq;
+    _selectedPodcastShow = show;
+    _podcastFeedLoading = true;
+    _podcastFeedError = null;
+    notifyListeners();
+    try {
+      final result = await services.podcasts.loadFeed(
+        show.feedUrl,
+        fallbackShow: show,
+        forceRefresh: forceRefresh,
+      );
+      if (_disposed || seq != _podcastFeedSeq) return;
+      _selectedPodcastShow = result.show;
+      _selectedPodcastEpisodes = result.episodes;
+      _podcastFeedLoading = false;
+      if (_podcasts.isSubscribed(result.show.id)) {
+        _podcasts.subscribe(result.show);
+      }
+      notifyListeners();
+    } catch (e) {
+      if (_disposed || seq != _podcastFeedSeq) return;
+      _podcastFeedLoading = false;
+      _podcastFeedError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> openPodcastFeedUrl(String feedUrl) async {
+    final seq = ++_podcastFeedSeq;
+    _podcastFeedLoading = true;
+    _podcastFeedError = null;
+    notifyListeners();
+    try {
+      final result = await services.podcasts.loadFeed(
+        feedUrl,
+        forceRefresh: true,
+      );
+      if (_disposed || seq != _podcastFeedSeq) return;
+      _selectedPodcastShow = result.show;
+      _selectedPodcastEpisodes = result.episodes;
+      _podcastFeedLoading = false;
+      notifyListeners();
+    } catch (e) {
+      if (_disposed || seq != _podcastFeedSeq) return;
+      _podcastFeedLoading = false;
+      _podcastFeedError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  bool subscribePodcast(PodcastShow show) {
+    final ok = _podcasts.subscribe(show);
+    if (ok) notifyListeners();
+    return ok;
+  }
+
+  bool unsubscribePodcast(String showId) {
+    final ok = _podcasts.unsubscribe(showId);
+    if (ok) notifyListeners();
+    return ok;
+  }
+
+  void clearSelectedPodcastShow() {
+    if (_selectedPodcastShow == null &&
+        !_podcastFeedLoading &&
+        _podcastFeedError == null) {
+      return;
+    }
+    _podcastFeedSeq++;
+    _selectedPodcastShow = null;
+    _selectedPodcastEpisodes = const [];
+    _podcastFeedLoading = false;
+    _podcastFeedError = null;
+    notifyListeners();
+  }
+
+  // --- Optional YouTube Audio Channels (Atom feeds + hardened yt-dlp) ---
+  YouTubeChannel? _selectedYouTubeChannel;
+  List<AudioContribution> _selectedYouTubeEntries = const [];
+  bool _youtubeFeedLoading = false;
+  String? _youtubeError;
+  String? _youtubeResolvingVideoId;
+  int _youtubeFeedSeq = 0;
+  int _youtubeResolveSeq = 0;
+
+  bool get youtubeEnabled => services.settings.read()['youtube_enabled'] == true;
+  List<YouTubeChannel> get youtubeChannels => services.youtubeStore.channels;
+  YouTubeChannel? get selectedYouTubeChannel => _selectedYouTubeChannel;
+  List<AudioContribution> get selectedYouTubeEntries => _selectedYouTubeEntries;
+  bool get youtubeFeedLoading => _youtubeFeedLoading;
+  String? get youtubeError => _youtubeError;
+  String? get youtubeResolvingVideoId => _youtubeResolvingVideoId;
+
+  bool isYouTubeChannelSubscribed(String channelId) =>
+      services.youtubeStore.isSubscribed(channelId);
+
+  Future<void> openYouTubeChannelInput(String rawInput) async {
+    if (!youtubeEnabled) {
+      _youtubeError = tr(
+        'YouTube audio channels are disabled. Enable them under Settings → Podcasts & YouTube.',
+      );
+      notifyListeners();
+      return;
+    }
+    final trimmed = rawInput.trim();
+    if (trimmed.isEmpty) return;
+
+    final seq = ++_youtubeFeedSeq;
+    _youtubeFeedLoading = true;
+    _youtubeError = null;
+    notifyListeners();
+    try {
+      String? channelId = extractYouTubeChannelId(trimmed);
+      var handle = '';
+      if (channelId == null) {
+        final handleUrl = extractYouTubeHandleUrl(trimmed);
+        if (handleUrl == null) {
+          throw TopicSearchException(
+            TopicErrorKind.parse,
+            tr(
+              'Paste a YouTube channel URL (/channel/UC… or /@handle) or UC… channel ID.',
+            ),
+          );
+        }
+        handle = Uri.parse(handleUrl).pathSegments.first;
+        channelId = await services.youtube.resolveHandleToChannelId(handleUrl);
+      }
+      if (_disposed || seq != _youtubeFeedSeq || !youtubeEnabled) return;
+      final feed = await services.youtube.loadChannelFeed(
+        channelId,
+        handle: handle,
+      );
+      if (_disposed || seq != _youtubeFeedSeq || !youtubeEnabled) return;
+      _selectedYouTubeChannel = feed.channel;
+      _selectedYouTubeEntries = feed.entries;
+      _youtubeFeedLoading = false;
+      services.youtubeStore.subscribe(feed.channel);
+      notifyListeners();
+    } catch (e) {
+      if (_disposed || seq != _youtubeFeedSeq) return;
+      _youtubeFeedLoading = false;
+      _youtubeError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> openYouTubeChannel(YouTubeChannel channel) async {
+    if (!youtubeEnabled) {
+      _youtubeError = tr(
+        'YouTube audio channels are disabled. Enable them under Settings → Podcasts & YouTube.',
+      );
+      notifyListeners();
+      return;
+    }
+    final seq = ++_youtubeFeedSeq;
+    _selectedYouTubeChannel = channel;
+    _selectedYouTubeEntries = const [];
+    _youtubeFeedLoading = true;
+    _youtubeError = null;
+    notifyListeners();
+    try {
+      final feed = await services.youtube.loadChannelFeed(
+        channel.id,
+        handle: channel.handle,
+      );
+      if (_disposed || seq != _youtubeFeedSeq || !youtubeEnabled) return;
+      _selectedYouTubeChannel = feed.channel;
+      _selectedYouTubeEntries = feed.entries;
+      _youtubeFeedLoading = false;
+      if (services.youtubeStore.isSubscribed(channel.id)) {
+        services.youtubeStore.subscribe(feed.channel);
+      }
+      notifyListeners();
+    } catch (e) {
+      if (_disposed || seq != _youtubeFeedSeq) return;
+      _youtubeFeedLoading = false;
+      _youtubeError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  bool subscribeYouTubeChannel(YouTubeChannel channel) {
+    final ok = services.youtubeStore.subscribe(channel);
+    if (ok) notifyListeners();
+    return ok;
+  }
+
+  bool unsubscribeYouTubeChannel(String channelId) {
+    final ok = services.youtubeStore.unsubscribe(channelId);
+    if (ok) notifyListeners();
+    return ok;
+  }
+
+  void clearSelectedYouTubeChannel() {
+    if (_selectedYouTubeChannel == null &&
+        !_youtubeFeedLoading &&
+        _youtubeError == null) {
+      return;
+    }
+    _youtubeFeedSeq++;
+    _selectedYouTubeChannel = null;
+    _selectedYouTubeEntries = const [];
+    _youtubeFeedLoading = false;
+    _youtubeError = null;
+    notifyListeners();
+  }
+
+  // --- Topic Knowledge Pools & Timed Listening Planner ---
+  String? _selectedPoolId;
+  final Map<String, List<AudioContribution>> _poolItemsCache = {};
+  bool _poolLoading = false;
+  String? _poolError;
+  PoolDurationFilter _poolDurationFilter = PoolDurationFilter.all;
+  bool _poolHideCompleted = true;
+  int _poolRefreshSeq = 0;
+  List<String> _lastPlannedBatchIds = const [];
+
+  List<KnowledgePool> get knowledgePools => services.knowledgePools.pools;
+
+  KnowledgePool? get selectedKnowledgePool {
+    final pools = knowledgePools;
+    if (pools.isEmpty) return null;
+    if (_selectedPoolId != null) {
+      final found = services.knowledgePools.byId(_selectedPoolId!);
+      if (found != null) return found;
+    }
+    return pools.first;
+  }
+
+  bool get poolLoading => _poolLoading;
+  String? get poolError => _poolError;
+  PoolDurationFilter get poolDurationFilter => _poolDurationFilter;
+  bool get poolHideCompleted => _poolHideCompleted;
+  bool get canUndoLastPlannedSession => _lastPlannedBatchIds.isNotEmpty;
+
+  List<AudioContribution> get selectedPoolAllItems {
+    final pool = selectedKnowledgePool;
+    if (pool == null) return const [];
+    final raw = _poolItemsCache[pool.id] ?? const [];
+    if (youtubeEnabled) return raw;
+    return [
+      for (final item in raw)
+        if (item.providerId != 'youtube_audio') item,
+    ];
+  }
+
+  List<AudioContribution> get selectedPoolFilteredItems {
+    final raw = selectedPoolAllItems;
+    final out = <AudioContribution>[];
+    for (final item in raw) {
+      if (_poolHideCompleted) {
+        final prog = _podcasts.progressFor(item);
+        if (prog != null && prog.completed) continue;
+      }
+      if (!matchesPoolDurationFilter(item, _poolDurationFilter)) continue;
+      out.add(item);
+    }
+    return out;
+  }
+
+  void setPoolDurationFilter(PoolDurationFilter filter) {
+    if (_poolDurationFilter == filter) return;
+    _poolDurationFilter = filter;
+    notifyListeners();
+  }
+
+  void setPoolHideCompleted(bool hide) {
+    if (_poolHideCompleted == hide) return;
+    _poolHideCompleted = hide;
+    notifyListeners();
+  }
+
+  void selectKnowledgePool(String id) {
+    if (_selectedPoolId == id) return;
+    _selectedPoolId = id;
+    _poolError = null;
+    notifyListeners();
+    if (!_poolItemsCache.containsKey(id)) {
+      unawaited(refreshSelectedKnowledgePool());
+    }
+  }
+
+  bool upsertKnowledgePool(KnowledgePool pool) {
+    final ok = services.knowledgePools.upsert(pool);
+    if (ok) {
+      _selectedPoolId = pool.id;
+      _poolItemsCache.remove(pool.id);
+      notifyListeners();
+      unawaited(refreshSelectedKnowledgePool());
+    }
+    return ok;
+  }
+
+  bool deleteKnowledgePool(String id) {
+    final ok = services.knowledgePools.delete(id);
+    if (ok) {
+      _poolItemsCache.remove(id);
+      if (_selectedPoolId == id) {
+        _selectedPoolId = knowledgePools.isNotEmpty ? knowledgePools.first.id : null;
+      }
+      notifyListeners();
+    }
+    return ok;
+  }
+
+  Future<void> refreshSelectedKnowledgePool({bool forceRefresh = false}) async {
+    final pool = selectedKnowledgePool;
+    if (pool == null) return;
+    final seq = ++_poolRefreshSeq;
+    _poolLoading = true;
+    _poolError = null;
+    notifyListeners();
+
+    final collected = <AudioContribution>[];
+    final errors = <String>[];
+
+    // 1. Subscribed podcasts assigned to this pool.
+    final subsById = {for (final s in _podcasts.subscriptions) s.id: s};
+    for (final feedId in pool.podcastFeedIds) {
+      final show = subsById[feedId];
+      if (show == null) continue;
+      try {
+        final feed = await services.podcasts.loadFeed(
+          show.feedUrl,
+          fallbackShow: show,
+          forceRefresh: forceRefresh,
+        );
+        if (_disposed || seq != _poolRefreshSeq) return;
+        collected.addAll(feed.episodes.take(15));
+      } catch (e) {
+        errors.add('${show.title}: $e');
+      }
+    }
+
+    // 2. Optional YouTube channels assigned to this pool (only when enabled).
+    if (youtubeEnabled) {
+      final ytById = {for (final c in youtubeChannels) c.id: c};
+      for (final channelId in pool.youtubeChannelIds) {
+        if (!youtubeEnabled) break;
+        final ch = ytById[channelId];
+        try {
+          final feed = await services.youtube.loadChannelFeed(
+            channelId,
+            handle: ch?.handle ?? '',
+          );
+          if (_disposed || seq != _poolRefreshSeq) return;
+          if (!youtubeEnabled) break;
+          collected.addAll(feed.entries.take(10));
+        } catch (e) {
+          errors.add('${ch?.title ?? channelId}: $e');
+        }
+      }
+    }
+
+    // 3. Up to 2 topic keywords via podcast episode directory search.
+    for (final kw in pool.keywords.take(2)) {
+      try {
+        final eps = await services.podcasts.searchEpisodes(
+          kw,
+          language: pool.language,
+        );
+        if (_disposed || seq != _poolRefreshSeq) return;
+        collected.addAll(eps.take(12));
+      } catch (e) {
+        errors.add('$kw: $e');
+      }
+    }
+
+    if (_disposed || seq != _poolRefreshSeq) return;
+    _poolItemsCache[pool.id] = deduplicateAndSortPoolItems(collected);
+    _poolLoading = false;
+    _poolError = collected.isEmpty && errors.isNotEmpty ? errors.first : null;
+    notifyListeners();
+  }
+
+  /// Plans a timed listening session from the selected pool inbox and adds
+  /// picked episodes to the Listening Queue without evicting existing items.
+  ({PlannedListeningSession plan, int addedCount, int addedDurationSec})
+  planAndEnqueuePoolSession(int targetMinutes) {
+    final candidates = selectedPoolAllItems;
+    final completedKeys = <String>{};
+    final resumeByKey = <String, double>{};
+    for (final item in candidates) {
+      final key = podcastProgressKey(item);
+      final prog = _podcasts.progressFor(item);
+      if (prog != null) {
+        if (prog.completed) {
+          completedKeys.add(key);
+        } else if (prog.canResume) {
+          resumeByKey[key] = prog.positionSec;
+        }
+      }
+    }
+    final alreadyQueuedKeys = {
+      for (final q in _topicQueue.items) podcastProgressKey(q),
+    };
+    final plan = planListeningSession(
+      candidates,
+      targetMinutes: targetMinutes,
+      completedKeys: completedKeys,
+      alreadyQueuedKeys: alreadyQueuedKeys,
+      resumePositionSecByKey: resumeByKey,
+    );
+    final addedIds = _topicQueue.addBatchNonEvicting(plan.items);
+    final addedSet = addedIds.toSet();
+    var addedDurSec = 0;
+    for (final item in plan.items) {
+      if (!addedSet.contains(item.id)) continue;
+      final key = podcastProgressKey(item);
+      final resumePos = (resumeByKey[key] ?? 0.0).clamp(
+        0.0,
+        item.durationSec.toDouble(),
+      );
+      addedDurSec += (item.durationSec - resumePos.round()).clamp(
+        1,
+        item.durationSec,
+      );
+    }
+    if (addedIds.isNotEmpty) {
+      _lastPlannedBatchIds = addedIds;
+      notifyListeners();
+    }
+    return (
+      plan: plan,
+      addedCount: addedIds.length,
+      addedDurationSec: addedDurSec,
+    );
+  }
+
+  int undoLastPlannedSession() {
+    if (_lastPlannedBatchIds.isEmpty) return 0;
+    final removed = _topicQueue.removeIds(_lastPlannedBatchIds);
+    _lastPlannedBatchIds = const [];
+    notifyListeners();
+    return removed;
+  }
+
+  // --- Opt-in Live Radio & Podcast Translation ---
+  bool _liveTranslationActive = false;
+  bool _liveTranslationBusy = false;
+  String? _liveTranslationError;
+  final List<TranslationCaption> _liveCaptions = [];
+  int _liveTranslationSeq = 0;
+
+  bool get liveTranslationActive => _liveTranslationActive;
+  bool get liveTranslationBusy => _liveTranslationBusy;
+  String? get liveTranslationError => _liveTranslationError;
+  List<TranslationCaption> get liveCaptions => List.unmodifiable(_liveCaptions);
+  TranslationCaption? get latestLiveCaption =>
+      _liveCaptions.isEmpty ? null : _liveCaptions.last;
+
+  String get translationSourceLang =>
+      (services.settings.read()['translation_source_lang']?.toString() ?? 'auto')
+          .trim();
+
+  String get translationTargetLang =>
+      (services.settings.read()['translation_target_lang']?.toString() ?? 'en')
+          .trim();
+
+  ({RadioAiHelper? helper, bool explicitlySelectedUnavailable})
+  resolveTranslationHelper() {
+    final cfg = services.settings.read();
+    final chosen = (cfg['translation_helper_id']?.toString() ?? '').trim();
+    if (chosen.isNotEmpty && chosen != 'auto') {
+      for (final h in readyAiHelpers) {
+        if (h.id == chosen) {
+          return (helper: h, explicitlySelectedUnavailable: false);
+        }
+      }
+      // Never silently fall back to a different (e.g. online) provider when
+      // the user explicitly selected a specific translation engine.
+      return (helper: null, explicitlySelectedUnavailable: true);
+    }
+    return (
+      helper: activeAiHelper(cfg),
+      explicitlySelectedUnavailable: false,
+    );
+  }
+
+  void toggleLiveTranslation() {
+    if (_liveTranslationActive) {
+      stopLiveTranslation();
+    } else {
+      startLiveTranslation();
+    }
+  }
+
+  void startLiveTranslation() {
+    if (_liveTranslationActive) return;
+    final relayUrl = services.player.activeRelayUrl;
+    if (relayUrl == null || !_playback.isActive) {
+      _liveTranslationError = tr(
+        'Start playing a radio station or podcast first to enable live translation.',
+      );
+      notifyListeners();
+      return;
+    }
+    _liveTranslationActive = true;
+    _liveTranslationError = null;
+    final seq = ++_liveTranslationSeq;
+    notifyListeners();
+    unawaited(_runLiveTranslationLoop(seq));
+  }
+
+  void stopLiveTranslation() {
+    if (!_liveTranslationActive && !_liveTranslationBusy) return;
+    _liveTranslationSeq++;
+    _liveTranslationActive = false;
+    _liveTranslationBusy = false;
+    notifyListeners();
+  }
+
+  void clearLiveTranscript() {
+    if (_liveCaptions.isEmpty && _liveTranslationError == null) return;
+    _liveCaptions.clear();
+    _liveTranslationError = null;
+    notifyListeners();
+  }
+
+  Future<void> _runLiveTranslationLoop(int seq) async {
+    while (!_disposed && _liveTranslationActive && seq == _liveTranslationSeq) {
+      final relayUrl = services.player.activeRelayUrl;
+      if (relayUrl == null || !_playback.isActive) {
+        _liveTranslationActive = false;
+        _liveTranslationBusy = false;
+        notifyListeners();
+        return;
+      }
+      final resolvedHelper = resolveTranslationHelper();
+      if (resolvedHelper.explicitlySelectedUnavailable) {
+        _liveTranslationBusy = false;
+        _liveTranslationActive = false;
+        _liveTranslationError = tr(
+          'Selected translation engine is not available. Choose another engine in Settings → Live & Podcast Translation.',
+        );
+        notifyListeners();
+        return;
+      }
+      _liveTranslationBusy = true;
+      notifyListeners();
+      try {
+        final caption = await services.liveTranslator.captureAndTranslateChunk(
+          relayUrl: relayUrl,
+          sourceLang: translationSourceLang,
+          targetLang: translationTargetLang,
+          askRunner: services.askAi,
+          helper: resolvedHelper.helper,
+          startAtSec: _playback.isOnDemand ? _playback.positionSec : null,
+          isCancelled: () =>
+              _disposed || !_liveTranslationActive || seq != _liveTranslationSeq,
+        );
+        if (_disposed || !_liveTranslationActive || seq != _liveTranslationSeq) {
+          return;
+        }
+        _liveTranslationBusy = false;
+        if (caption != null) {
+          _liveCaptions.add(caption);
+          if (_liveCaptions.length > maxTranscriptCaptions) {
+            _liveCaptions.removeRange(
+              0,
+              _liveCaptions.length - maxTranscriptCaptions,
+            );
+          }
+          _liveTranslationError = null;
+        }
+        notifyListeners();
+      } catch (e) {
+        if (_disposed || seq != _liveTranslationSeq) return;
+        _liveTranslationBusy = false;
+        _liveTranslationActive = false;
+        _liveTranslationError = e.toString();
+        notifyListeners();
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
+  }
+
+  Future<void> playContribution(
+    AudioContribution contribution, {
+    bool fromBeginning = false,
+  }) async {
+    _flushPodcastProgress();
+    _lastConfirmedOnDemand = null;
+    stopScanMode();
+    final resolveSeq = ++_youtubeResolveSeq;
+    AudioContribution playable = contribution;
+    if (contribution.providerId == 'youtube_audio') {
+      if (!youtubeEnabled) {
+        _youtubeError = tr(
+          'YouTube audio channels are disabled. Enable them under Settings → Podcasts & YouTube.',
+        );
+        notifyListeners();
+        return;
+      }
+      final videoId =
+          extractYouTubeVideoId(contribution.id) ??
+          extractYouTubeVideoId(contribution.audioUrl);
+      if (videoId == null) {
+        _youtubeError = tr('Invalid YouTube video ID.');
+        notifyListeners();
+        return;
+      }
+      _youtubeResolvingVideoId = videoId;
+      _youtubeError = null;
+      notifyListeners();
+      try {
+        final streamUrl = await services.youtube.resolveAudioStreamUrl(videoId);
+        if (_disposed || resolveSeq != _youtubeResolveSeq || !youtubeEnabled) {
+          return;
+        }
+        _youtubeResolvingVideoId = null;
+        playable = AudioContribution(
+          id: 'yt_$videoId',
+          title: contribution.title,
+          broadcaster: contribution.broadcaster,
+          showTitle: contribution.showTitle,
+          summary: contribution.summary,
+          audioUrl: streamUrl,
+          webUrl: youtubeWatchUrl(videoId),
+          coverUrl: contribution.coverUrl,
+          publishedAt: contribution.publishedAt,
+          durationSec: contribution.durationSec,
+          providerId: 'youtube_audio',
+        );
+        notifyListeners();
+      } catch (e) {
+        if (_disposed || resolveSeq != _youtubeResolveSeq) return;
+        _youtubeResolvingVideoId = null;
+        _youtubeError = e.toString();
+        notifyListeners();
+        return;
+      }
+    } else if (_youtubeResolvingVideoId != null) {
+      _youtubeResolvingVideoId = null;
+      notifyListeners();
+    }
+    final saved = fromBeginning ? null : _podcasts.progressFor(playable);
+    final startAt = saved != null && saved.canResume ? saved.positionSec : 0.0;
+    await services.player.playContribution(playable, startAtSec: startAt);
+  }
+
+  Future<void> seek(double seconds) {
+    if (_playback.isOnDemand && _playback.contribution != null && seconds <= 1.0) {
+      final item = _playback.contribution!;
+      _lastConfirmedOnDemand = null;
+      _lastSavedProgressKey = null;
+      _lastSavedProgressSec = 0;
+      _podcasts.clearProgress(item);
+      notifyListeners();
+    }
+    return services.player.seek(seconds);
+  }
+
+  Future<void> seekRelative(double deltaSeconds) {
+    if (_playback.isOnDemand &&
+        _playback.contribution != null &&
+        _playback.positionSec + deltaSeconds <= 1.0) {
+      final item = _playback.contribution!;
+      _lastConfirmedOnDemand = null;
+      _lastSavedProgressKey = null;
+      _lastSavedProgressSec = 0;
+      _podcasts.clearProgress(item);
+      notifyListeners();
+    }
+    return services.player.seekRelative(deltaSeconds);
+  }
 
   // --- Playback controls ---
   Future<void> playStation(RadioStation station) async {
+    _flushPodcastProgress();
+    _lastConfirmedOnDemand = null;
+    _youtubeResolveSeq++;
+    _youtubeResolvingVideoId = null;
     services.lastStation.save(station);
     _history.record(station);
     notifyListeners();
@@ -1254,13 +2187,26 @@ class RadioModel extends ChangeNotifier {
   }
 
   Future<void> pausePlayback() {
+    _flushPodcastProgress();
     stopScanMode();
     return services.player.pause();
   }
 
   Future<void> resumePlayback() async {
     if (_playback.isOnDemand && _playback.contribution != null) {
-      await services.player.resume();
+      if (_playback.contribution!.providerId == 'youtube_audio' &&
+          !youtubeEnabled) {
+        _youtubeError = tr(
+          'YouTube audio channels are disabled. Enable them under Settings → Podcasts & YouTube.',
+        );
+        notifyListeners();
+        return;
+      }
+      if (_playback.status == PlaybackStatus.paused) {
+        await services.player.resume();
+      } else {
+        await playContribution(_playback.contribution!);
+      }
       return;
     }
     final st = _playback.station ?? services.lastStation.load();
@@ -1269,6 +2215,14 @@ class RadioModel extends ChangeNotifier {
   }
 
   Future<void> stopPlayback() {
+    _flushPodcastProgress();
+    _lastConfirmedOnDemand = null;
+    _youtubeResolveSeq++;
+    stopLiveTranslation();
+    if (_youtubeResolvingVideoId != null) {
+      _youtubeResolvingVideoId = null;
+      notifyListeners();
+    }
     stopScanMode();
     return services.player.stop();
   }
@@ -1769,6 +2723,7 @@ class RadioModel extends ChangeNotifier {
 
   @override
   void dispose() {
+    _flushPodcastProgress();
     _disposed = true;
     guides.dispose();
     _remoteSearchDebounce?.cancel();

@@ -83,6 +83,8 @@ class EarthGlobe extends StatefulWidget {
     required this.controller,
     required this.stations,
     required this.onClusterTap,
+    this.podcastHubs = const [],
+    this.onPodcastHubTap,
     this.activeStation,
     this.selectedClusterId,
     this.skin,
@@ -102,6 +104,9 @@ class EarthGlobe extends StatefulWidget {
   final bool isPlaying;
   final bool active;
   final void Function(GlobeCluster cluster) onClusterTap;
+  final List<PodcastMapHub> podcastHubs;
+  final void Function(PodcastMapHub hub, GlobeCluster? overlappingCluster)?
+      onPodcastHubTap;
 
   @override
   State<EarthGlobe> createState() => _EarthGlobeState();
@@ -468,8 +473,33 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
     }
   }
 
+  PodcastMapHub? _hitTestPodcastHub(Offset localPos, Size size) {
+    if (size.isEmpty || widget.podcastHubs.isEmpty) return null;
+    final cam = widget.controller.camera;
+    final cx = size.width / 2;
+    final cy = size.height / 2;
+    final radius = cam.sphereRadius(size.width, size.height);
+    PodcastMapHub? best;
+    var bestDist = 18.0;
+    for (final hub in widget.podcastHubs) {
+      final pt = cam.project(hub.lat, hub.lon, cx: cx, cy: cy, radius: radius);
+      if (!pt.visible) continue;
+      final dist = (Offset(pt.dx, pt.dy) - localPos).distance;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = hub;
+      }
+    }
+    return best;
+  }
+
   void _onTapUp(TapUpDetails details) {
     final hit = _hitTestCluster(details.localPosition, _viewportSize);
+    final hubHit = _hitTestPodcastHub(details.localPosition, _viewportSize);
+    if (hubHit != null && widget.onPodcastHubTap != null) {
+      widget.onPodcastHubTap!(hubHit, hit);
+      return;
+    }
     if (hit != null) {
       widget.onClusterTap(hit);
     }
@@ -546,6 +576,7 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
                         shader: _shader,
                         texture: _earthTexture,
                         clusters: _clusters,
+                        podcastHubs: widget.podcastHubs,
                         activeStation: widget.activeStation,
                         selectedClusterId: widget.selectedClusterId,
                         hoveredClusterId: _hoveredCluster?.id,
@@ -582,6 +613,7 @@ class _GlobePainter extends CustomPainter {
     required this.shader,
     required this.texture,
     required this.clusters,
+    required this.podcastHubs,
     required this.activeStation,
     required this.selectedClusterId,
     required this.hoveredClusterId,
@@ -597,6 +629,7 @@ class _GlobePainter extends CustomPainter {
   final ui.FragmentShader? shader;
   final ui.Image? texture;
   final List<GlobeCluster> clusters;
+  final List<PodcastMapHub> podcastHubs;
   final RadioStation? activeStation;
   final String? selectedClusterId;
   final String? hoveredClusterId;
@@ -711,6 +744,21 @@ class _GlobePainter extends CustomPainter {
       }
     }
 
+    // 2b. Podcast studio hubs & located subscriptions (violet ring + dot).
+    const hubColor = Color(0xFFA78BFA);
+    for (final hub in podcastHubs) {
+      final pt = camera.project(hub.lat, hub.lon, cx: cx, cy: cy, radius: radius);
+      if (!pt.visible) continue;
+      final limbFade = (pt.z / 0.25).clamp(0.25, 1.0);
+      final pos = Offset(pt.dx, pt.dy);
+      ringPaint
+        ..color = hubColor.withValues(alpha: 0.95 * limbFade)
+        ..strokeWidth = 2.0;
+      canvas.drawCircle(pos, 7.2, ringPaint);
+      corePaint.color = hubColor.withValues(alpha: 0.92 * limbFade);
+      canvas.drawCircle(pos, 3.8, corePaint);
+    }
+
     // 3. Active playing broadcast beacon with animated radar pulse rings.
     final active = activeStation;
     if (active != null && active.hasValidGeo) {
@@ -772,6 +820,8 @@ class _GlobePainter extends CustomPainter {
       oldDelegate.texture != texture ||
       oldDelegate.shader != shader ||
       !identical(oldDelegate.clusters, clusters) ||
+      !identical(oldDelegate.podcastHubs, podcastHubs) ||
+      oldDelegate.podcastHubs.length != podcastHubs.length ||
       oldDelegate.activeStation?.uuid != activeStation?.uuid ||
       oldDelegate.selectedClusterId != selectedClusterId ||
       oldDelegate.hoveredClusterId != hoveredClusterId ||

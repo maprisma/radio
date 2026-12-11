@@ -11,6 +11,8 @@ import 'package:maprisma_ui/update.dart';
 import 'ask_ai_view.dart';
 import 'earth_globe.dart';
 import 'favorites_panel.dart';
+import 'knowledge_pools_view.dart';
+import 'live_caption_strip.dart';
 import 'now_playing_bar.dart';
 import 'osm_map.dart';
 import 'programme_answer_card.dart';
@@ -23,6 +25,8 @@ import 'settings_page.dart';
 import 'station_drawer.dart';
 import 'station_menu.dart';
 import 'theme.dart';
+import 'help_page.dart';
+import 'podcasts_view.dart';
 import 'topic_search_view.dart';
 
 /// Main Maprisma Radio workspace: responsive top search & category filter bar,
@@ -61,6 +65,7 @@ class RadioHomeState extends State<RadioHome> {
 
   bool _showSettings = false;
   bool _showSchedule = false;
+  bool _showHelp = false;
   bool _smallView = false;
   bool _smallShowStations = false;
   bool _favoritesOpen = true;
@@ -132,12 +137,17 @@ class RadioHomeState extends State<RadioHome> {
 
   /// Used by Maprisma's EscFallback (rule 5a): close topmost layer before hiding window.
   bool get hasSidePage =>
+      _showHelp ||
       _showSettings ||
       _showSchedule ||
       (!_smallView && _drawerOpen && (!_hideMap || _favoritesOpen)) ||
       widget.model.filter.query.isNotEmpty;
 
   void back() {
+    if (_showHelp) {
+      setState(() => _showHelp = false);
+      return;
+    }
     if (_showSettings) {
       setState(() => _showSettings = false);
       return;
@@ -172,8 +182,9 @@ class RadioHomeState extends State<RadioHome> {
   }
 
   void resetForClose() {
-    if (_showSettings || _showSchedule) {
+    if (_showHelp || _showSettings || _showSchedule) {
       setState(() {
+        _showHelp = false;
         _showSettings = false;
         _showSchedule = false;
       });
@@ -264,6 +275,11 @@ class RadioHomeState extends State<RadioHome> {
     widget.onSetting('last_view', 'topics');
   }
 
+  void _runAiPodcastAction(RadioAiPodcastAction action) {
+    widget.model.applyAiPodcastAction(action);
+    widget.onSetting('last_view', 'podcasts');
+  }
+
   void _runAiStationAction(RadioAiStationAction action) {
     _searchController.value = TextEditingValue(
       text: action.query,
@@ -279,7 +295,7 @@ class RadioHomeState extends State<RadioHome> {
 
   bool _onKey(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
-    if (_showSettings || _showSchedule) return false;
+    if (_showSettings || _showSchedule || _showHelp) return false;
     if (ModalRoute.of(context)?.isCurrent != true) return false;
     final keys = HardwareKeyboard.instance;
     final logical = event.logicalKey;
@@ -339,6 +355,10 @@ class RadioHomeState extends State<RadioHome> {
     final skin = _activeSkin(Theme.of(context).brightness);
     final maxOsmZ = skin.maxZoom.toDouble();
 
+    if (logical == LogicalKeyboardKey.f1) {
+      setState(() => _showHelp = true);
+      return true;
+    }
     if (event.character == '?') {
       unawaited(_showShortcutsDialog());
       return true;
@@ -1033,6 +1053,107 @@ class RadioHomeState extends State<RadioHome> {
     }
   }
 
+  void _onPodcastHubTap(PodcastMapHub hub, GlobeCluster? overlappingCluster) {
+    if (overlappingCluster != null) {
+      unawaited(
+        showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(tr('Choose location')),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.podcasts_rounded, color: Color(0xFFA78BFA)),
+                  title: Text(hub.name),
+                  subtitle: Text(hub.locationLabel),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _showPodcastHubSheet(hub);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.radio_rounded),
+                  title: Text(overlappingCluster.primary.displayName),
+                  subtitle: Text(
+                    overlappingCluster.count > 1
+                        ? trf('{0} stations', [overlappingCluster.count])
+                        : overlappingCluster.primary.locationLabel,
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _onClusterTap(overlappingCluster);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+    _showPodcastHubSheet(hub);
+  }
+
+  void _showPodcastHubSheet(PodcastMapHub hub) {
+    unawaited(
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.podcasts_rounded, color: Color(0xFFA78BFA), size: 22),
+              const SizedBox(width: 8),
+              Expanded(child: Text(hub.name)),
+            ],
+          ),
+          content: SizedBox(
+            width: 380,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    hub.locationLabel,
+                    style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  for (final show in hub.shows)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.rss_feed_rounded, size: 18),
+                      title: Text(show.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: show.author.isNotEmpty
+                          ? Text(show.author, maxLines: 1, overflow: TextOverflow.ellipsis)
+                          : null,
+                      trailing: const Icon(Icons.chevron_right_rounded, size: 18),
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        widget.model.setPodcastMode('shows');
+                        widget.model.setActiveView('podcasts');
+                        widget.onSetting('last_view', 'podcasts');
+                        unawaited(widget.model.openPodcastShow(show));
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(tr('Close')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _onClusterTap(GlobeCluster cluster) {
     final view = widget.model.activeView;
     if (view.isGlobe) {
@@ -1110,7 +1231,12 @@ class RadioHomeState extends State<RadioHome> {
     required ColorScheme scheme,
     required bool narrowStage,
   }) {
-    final compact = maxWidth < 840;
+    final compact = maxWidth < 960;
+    final tight = maxWidth < 520;
+    final iconConstraints = tight
+        ? const BoxConstraints(minWidth: 30, minHeight: 30)
+        : null;
+    final iconPadding = tight ? const EdgeInsets.all(4) : null;
     final favCount = widget.model.favorites.length;
 
     void toggleFavorites() {
@@ -1201,7 +1327,7 @@ class RadioHomeState extends State<RadioHome> {
               ),
             ),
           ),
-        const SizedBox(width: 8),
+        SizedBox(width: tight ? 4 : 8),
         Expanded(
           child: TextField(
             key: const ValueKey('global-search'),
@@ -1246,7 +1372,7 @@ class RadioHomeState extends State<RadioHome> {
             ),
           ),
         ),
-        const SizedBox(width: 8),
+        SizedBox(width: tight ? 4 : 8),
         if (compact)
           Tooltip(
             message: tr('Tune to a random station'),
@@ -1278,7 +1404,7 @@ class RadioHomeState extends State<RadioHome> {
               label: Text(tr('Surprise me')),
             ),
           ),
-        const SizedBox(width: 6),
+        SizedBox(width: tight ? 2 : 6),
         if (compact)
           Tooltip(
             message: _drawerOpen
@@ -1287,6 +1413,8 @@ class RadioHomeState extends State<RadioHome> {
             child: IconButton.outlined(
               key: const ValueKey('toggle-drawer'),
               onPressed: toggleDrawer,
+              constraints: iconConstraints,
+              padding: iconPadding,
               style: IconButton.styleFrom(
                 backgroundColor: _drawerOpen
                     ? scheme.primary.withValues(alpha: 0.14)
@@ -1322,7 +1450,7 @@ class RadioHomeState extends State<RadioHome> {
               label: Text(tr('Stations')),
             ),
           ),
-        const SizedBox(width: 6),
+        SizedBox(width: tight ? 2 : 6),
         Tooltip(
           message: _hideMap
               ? tr('Show map column · Also available in Settings › Window')
@@ -1330,6 +1458,8 @@ class RadioHomeState extends State<RadioHome> {
           child: IconButton.outlined(
             key: const ValueKey('toggle-map'),
             onPressed: _toggleHideMap,
+            constraints: iconConstraints,
+            padding: iconPadding,
             style: IconButton.styleFrom(
               backgroundColor: !_hideMap
                   ? scheme.primary.withValues(alpha: 0.14)
@@ -1344,12 +1474,14 @@ class RadioHomeState extends State<RadioHome> {
             ),
           ),
         ),
-        const SizedBox(width: 4),
+        SizedBox(width: tight ? 2 : 4),
         IconButton(
           key: const ValueKey('toggle-small-view'),
           tooltip: tr(
             'Small view · Set as startup default in Settings › Window',
           ),
+          constraints: iconConstraints,
+          padding: iconPadding,
           visualDensity: compact
               ? VisualDensity.compact
               : VisualDensity.standard,
@@ -1368,6 +1500,8 @@ class RadioHomeState extends State<RadioHome> {
                       next.station.displayName,
                       formatLocalHm(next.nextFireEpoch, widget.model.scheduleZone),
                     ]),
+              constraints: iconConstraints,
+              padding: iconPadding,
               visualDensity: compact
                   ? VisualDensity.compact
                   : VisualDensity.standard,
@@ -1386,8 +1520,21 @@ class RadioHomeState extends State<RadioHome> {
           },
         ),
         IconButton(
+          key: const ValueKey('open-help'),
+          tooltip: tr('Help & Guide (F1)'),
+          constraints: iconConstraints,
+          padding: iconPadding,
+          visualDensity: compact
+              ? VisualDensity.compact
+              : VisualDensity.standard,
+          onPressed: () => setState(() => _showHelp = true),
+          icon: const Icon(Icons.menu_book_rounded, size: 20),
+        ),
+        IconButton(
           key: const ValueKey('open-shortcuts'),
           tooltip: tr('Keyboard shortcuts (?)'),
+          constraints: iconConstraints,
+          padding: iconPadding,
           visualDensity: compact
               ? VisualDensity.compact
               : VisualDensity.standard,
@@ -1404,6 +1551,8 @@ class RadioHomeState extends State<RadioHome> {
         IconButton(
           key: const ValueKey('open-settings'),
           tooltip: tr('Settings'),
+          constraints: iconConstraints,
+          padding: iconPadding,
           visualDensity: compact
               ? VisualDensity.compact
               : VisualDensity.standard,
@@ -1437,7 +1586,12 @@ class RadioHomeState extends State<RadioHome> {
   @override
   Widget build(BuildContext context) {
     // the side pages replace the tab row; it comes back scrolled to the start
-    if (_showSettings || _showSchedule) _tabShown = null;
+    if (_showSettings || _showSchedule || _showHelp) _tabShown = null;
+    if (_showHelp) {
+      return Scaffold(
+        body: RadioHelpPage(onBack: () => setState(() => _showHelp = false)),
+      );
+    }
     if (_showSettings) {
       return Scaffold(
         body: RadioSettingsPage(
@@ -1471,6 +1625,9 @@ class RadioHomeState extends State<RadioHome> {
     final autoRotate = widget.settings['auto_rotate'] != false;
     final dayNight = widget.settings['day_night'] != false;
     final showBorders = widget.settings['show_borders'] != false;
+    final podcastHubs = widget.settings['map_show_podcasts'] != false
+        ? buildPodcastMapHubs(widget.model.podcastSubscriptions)
+        : const <PodcastMapHub>[];
     final skin = _activeSkin(theme.brightness);
     final aiOn = widget.model.effectiveAiEnabled(widget.settings);
     final rawView = widget.model.activeView;
@@ -1479,6 +1636,8 @@ class RadioHomeState extends State<RadioHome> {
         : rawView;
     final isGlobe = activeView.isGlobe;
     final isTopics = activeView.isTopics;
+    final isPodcasts = activeView.isPodcasts;
+    final isPools = activeView.isPools;
     final isAskAi = activeView.isAskAi;
     final visibleTabs = [
       for (final v in radioViewTabs)
@@ -1549,15 +1708,21 @@ class RadioHomeState extends State<RadioHome> {
                               final icon = view.isGlobe
                                   ? Icons.public_rounded
                                   : (view.isTopics
-                                        ? Icons.podcasts_rounded
-                                        : (view.isAskAi
-                                              ? Icons.auto_awesome_rounded
-                                              : (view.id == 'world'
-                                                    ? Icons.map_rounded
-                                                    : Icons.place_outlined)));
+                                        ? Icons.travel_explore_rounded
+                                        : (view.isPodcasts
+                                              ? Icons.podcasts_rounded
+                                              : (view.isPools
+                                                    ? Icons.hub_rounded
+                                                    : (view.isAskAi
+                                                          ? Icons.auto_awesome_rounded
+                                                          : (view.id == 'world'
+                                                                ? Icons.map_rounded
+                                                                : Icons.place_outlined)))));
+                              final shortcutHint = view.shortcutIndex <= 9
+                                  ? ' (Ctrl+${view.shortcutIndex})'
+                                  : '';
                               return Tooltip(
-                                message:
-                                    '${tr(view.labelKey)} (Ctrl+${view.shortcutIndex})',
+                                message: '${tr(view.labelKey)}$shortcutHint',
                                 child: ChoiceChip(
                                   key: ValueKey('view-${view.id}'),
                                   selected: selected,
@@ -1691,6 +1856,8 @@ class RadioHomeState extends State<RadioHome> {
                                 dayNight: dayNight,
                                 isPlaying: widget.model.playback.isActive,
                                 active: widget.windowVisible && isGlobe,
+                                podcastHubs: podcastHubs,
+                                onPodcastHubTap: _onPodcastHubTap,
                                 onClusterTap: _onClusterTap,
                               )
                             else
@@ -1706,6 +1873,8 @@ class RadioHomeState extends State<RadioHome> {
                                     widget.model.selectedCluster?.id,
                                 isPlaying: widget.model.playback.isActive,
                                 active: widget.windowVisible && !isGlobe,
+                                podcastHubs: podcastHubs,
+                                onPodcastHubTap: _onPodcastHubTap,
                                 onClusterTap: _onClusterTap,
                               ),
                             // Top-left HUD: station counter + continent scope toggle
@@ -1977,20 +2146,45 @@ class RadioHomeState extends State<RadioHome> {
                                     )
                                   : null,
                             )
-                          : (isAskAi
-                                ? AskAiView(
+                          : (isPodcasts
+                                ? PodcastsView(
                                     model: widget.model,
-                                    settings: widget.settings,
-                                    onSetting: widget.onSetting,
-                                    onOpenSettings: () =>
-                                        setState(() => _showSettings = true),
-                                    onRunTopicAction: _runAiTopicAction,
-                                    onRunStationAction: _runAiStationAction,
-                                    onCopyToast: _showToast,
-                                    programmeActions: _programmeActions,
-                                    promptTrigger: _askAiPromptTrigger,
+                                    onPlayContribution: (c) => unawaited(
+                                      widget.model.playContribution(c),
+                                    ),
+                                    onToggleQueue: (c) =>
+                                        widget.model.toggleTopicQueue(c),
                                   )
-                                : globeStage);
+                                : (isPools
+                                      ? KnowledgePoolsView(
+                                          model: widget.model,
+                                          onPlayContribution: (c) => unawaited(
+                                            widget.model.playContribution(c),
+                                          ),
+                                          onToggleQueue: (c) =>
+                                              widget.model.toggleTopicQueue(c),
+                                        )
+                                      : (isAskAi
+                                            ? AskAiView(
+                                                model: widget.model,
+                                                settings: widget.settings,
+                                                onSetting: widget.onSetting,
+                                                onOpenSettings: () => setState(
+                                                  () => _showSettings = true,
+                                                ),
+                                                onRunTopicAction:
+                                                    _runAiTopicAction,
+                                                onRunPodcastAction:
+                                                    _runAiPodcastAction,
+                                                onRunStationAction:
+                                                    _runAiStationAction,
+                                                onCopyToast: _showToast,
+                                                programmeActions:
+                                                    _programmeActions,
+                                                promptTrigger:
+                                                    _askAiPromptTrigger,
+                                              )
+                                            : globeStage)));
 
                       final hideMapStage = _hideMap && !activeView.isNonMap;
                       var showFav = _favoritesOpen;
@@ -2155,6 +2349,10 @@ class RadioHomeState extends State<RadioHome> {
                   ),
                 ),
                 SizedBox(height: shortWindow ? 6 : 10),
+                LiveCaptionStrip(
+                  model: widget.model,
+                  onOpenSettings: () => setState(() => _showSettings = true),
+                ),
                 NowPlayingBar(
                   model: widget.model,
                   onLocateStation: _flyOnly,

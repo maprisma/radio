@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:maprisma_core_kit/files.dart';
 
+import 'podcasts.dart' show podcastProgressKey;
 import 'topic_search.dart';
 
 /// Persistent watchlist / playback queue for on-demand topic audio contributions.
@@ -23,9 +24,13 @@ class TopicQueueStore {
 
   int indexOf(String id) => _items.indexWhere((c) => c.id == id);
 
-  /// Returns the contribution immediately following [id] in the queue, or null.
-  AudioContribution? nextAfter(String id) {
-    final idx = indexOf(id);
+  /// Returns the contribution immediately following [id] (or [progressKey])
+  /// in the queue, or null.
+  AudioContribution? nextAfter(String id, {String? progressKey}) {
+    var idx = indexOf(id);
+    if (idx < 0 && progressKey != null && progressKey.isNotEmpty) {
+      idx = _items.indexWhere((c) => podcastProgressKey(c) == progressKey);
+    }
     if (idx < 0 || idx + 1 >= _items.length) return null;
     return _items[idx + 1];
   }
@@ -107,6 +112,33 @@ class TopicQueueStore {
       return false;
     }
     return add(contribution);
+  }
+
+  /// Appends [contributions] without evicting any existing queued items.
+  /// Stops once [maxItems] is reached and returns the exact IDs newly added
+  /// (used for safe Undo of a planned listening session).
+  List<String> addBatchNonEvicting(Iterable<AudioContribution> contributions) {
+    final addedIds = <String>[];
+    for (final c in contributions) {
+      if (_items.length >= maxItems) break;
+      if (contains(c.id)) continue;
+      if (_items.any((e) => e.audioUrl == c.audioUrl)) continue;
+      _items.add(c);
+      addedIds.add(c.id);
+    }
+    if (addedIds.isNotEmpty) save();
+    return addedIds;
+  }
+
+  /// Removes only the items whose IDs are in [ids] (for safe batch Undo).
+  int removeIds(Iterable<String> ids) {
+    final set = ids.toSet();
+    if (set.isEmpty) return 0;
+    final before = _items.length;
+    _items.removeWhere((c) => set.contains(c.id));
+    final removed = before - _items.length;
+    if (removed > 0) save();
+    return removed;
   }
 
   /// Clears all items from the queue.

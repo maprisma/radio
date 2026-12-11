@@ -1,0 +1,892 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:maprisma_core_kit/files.dart';
+
+import 'safe_xml.dart';
+import 'station.dart';
+import 'topic_search.dart';
+
+const int maxPodcastSubscriptions = 200;
+const int maxPodcastProgressEntries = 500;
+const int maxPodcastStoreBytes = 512 * 1024;
+const int maxPodcastFeedBytes = 2 * 1024 * 1024;
+const int maxPodcastFeedEpisodes = 100;
+const int maxPodcastFeedCacheEntries = 30;
+const Duration podcastFeedCacheTtl = Duration(minutes: 10);
+
+String _shortHash(String input) =>
+    sha256.convert(utf8.encode(input)).toString().substring(0, 16);
+
+String _capText(String? value, int maxLen) {
+  if (value == null) return '';
+  final collapsed = value
+      .replaceAll(RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (collapsed.length <= maxLen) return collapsed;
+  return collapsed.substring(0, maxLen).trimRight();
+}
+
+String _stripHtml(String raw) {
+  final bounded = raw.length > 16384 ? raw.substring(0, 16384) : raw;
+  final buf = StringBuffer();
+  var inTag = false;
+  for (var i = 0; i < bounded.length; i++) {
+    final code = bounded.codeUnitAt(i);
+    if (code == 0x3C /* < */) {
+      inTag = true;
+      buf.write(' ');
+    } else if (code == 0x3E /* > */) {
+      if (inTag) {
+        inTag = false;
+      } else {
+        buf.writeCharCode(code);
+      }
+    } else if (!inTag) {
+      buf.writeCharCode(code);
+    }
+  }
+  final s = buf
+      .toString()
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll('&amp;', '&')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&apos;', "'");
+  return _capText(s, 600);
+}
+
+String? _validHttpsUrl(String? raw) {
+  if (raw == null) return null;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.length > 1024) return null;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null || uri.scheme.toLowerCase() != 'https') return null;
+  if (!isSafeStreamUrl(trimmed)) return null;
+  return trimmed;
+}
+
+String? _validMediaUrl(String? raw) {
+  if (raw == null) return null;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.length > 1024) return null;
+  if (!isSafeStreamUrl(trimmed)) return null;
+  return trimmed;
+}
+
+/// Shared progress key across iTunes episode search and RSS feed playback.
+/// Prefers the normalized audio enclosure URL so both sources share one bookmark.
+String podcastProgressKey(AudioContribution contribution) {
+  if (contribution.providerId == 'youtube_audio') {
+    final id = contribution.id.trim();
+    if (id.startsWith('yt_') && id.length == 14) {
+      return 'yt:${id.substring(3)}';
+    }
+    final webUri = Uri.tryParse(contribution.webUrl.trim());
+    final v = webUri?.queryParameters['v']?.trim() ?? '';
+    if (v.length == 11) return 'yt:$v';
+  }
+  final audio = contribution.audioUrl.trim();
+  if (audio.isNotEmpty) {
+    return 'url-${_shortHash(audio)}';
+  }
+  return contribution.id;
+}
+
+/// A podcast show (from directory search or subscribed RSS feed).
+class PodcastShow {
+  const PodcastShow({
+    required this.id,
+    required this.title,
+    required this.feedUrl,
+    this.author = '',
+    this.description = '',
+    this.coverUrl,
+    this.websiteUrl,
+    this.language = '',
+    this.genres = const [],
+    this.episodeCount = 0,
+    this.countryCode = '',
+    this.locationLabel = '',
+    this.lat,
+    this.lon,
+  });
+
+  final String id;
+  final String title;
+  final String feedUrl;
+  final String author;
+  final String description;
+  final String? coverUrl;
+  final String? websiteUrl;
+  final String language;
+  final List<String> genres;
+  final int episodeCount;
+  final String countryCode;
+  final String locationLabel;
+  final double? lat;
+  final double? lon;
+
+  static String idForFeed(String feedUrl) => 'show-${_shortHash(feedUrl.trim())}';
+
+  static double? _validLat(double? v) =>
+      (v != null && v.isFinite && v >= -90 && v <= 90) ? v : null;
+  static double? _validLon(double? v) =>
+      (v != null && v.isFinite && v >= -180 && v <= 180) ? v : null;
+
+  static String _validCountry(String? raw) {
+    final s = (raw ?? '').trim().toUpperCase();
+    return RegExp(r'^[A-Z]{2}$').hasMatch(s) ? s : '';
+  }
+
+  PodcastShow bounded() {
+    final vLat = _validLat(lat);
+    final vLon = _validLon(lon);
+    return PodcastShow(
+      id: idForFeed(feedUrl),
+      title: _capText(title, 200),
+      feedUrl: feedUrl.trim(),
+      author: _capText(author, 150),
+      description: _capText(description, 400),
+      coverUrl: _validMediaUrl(coverUrl),
+      websiteUrl: _validMediaUrl(websiteUrl),
+      language: _capText(language, 16).toLowerCase(),
+      genres: [
+        for (final g in genres.take(6))
+          if (_capText(g, 40).isNotEmpty) _capText(g, 40),
+      ],
+      episodeCount: episodeCount < 0 ? 0 : episodeCount,
+      countryCode: _validCountry(countryCode),
+      locationLabel: _capText(locationLabel, 80),
+      lat: (vLat != null && vLon != null) ? vLat : null,
+      lon: (vLat != null && vLon != null) ? vLon : null,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'title': title,
+    'feedUrl': feedUrl,
+    if (author.isNotEmpty) 'author': author,
+    if (description.isNotEmpty) 'description': description,
+    if (coverUrl != null) 'coverUrl': coverUrl,
+    if (websiteUrl != null) 'websiteUrl': websiteUrl,
+    if (language.isNotEmpty) 'language': language,
+    if (genres.isNotEmpty) 'genres': genres,
+    if (episodeCount > 0) 'episodeCount': episodeCount,
+    if (countryCode.isNotEmpty) 'countryCode': countryCode,
+    if (locationLabel.isNotEmpty) 'locationLabel': locationLabel,
+    if (lat != null && lon != null) 'lat': lat,
+    if (lat != null && lon != null) 'lon': lon,
+  };
+
+  static PodcastShow? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final feedUrl = _validHttpsUrl(raw['feedUrl']?.toString());
+    final title = _capText(raw['title']?.toString(), 200);
+    if (feedUrl == null || title.isEmpty) return null;
+    final genresRaw = raw['genres'];
+    final genres = <String>[
+      if (genresRaw is List)
+        for (final g in genresRaw.take(6))
+          if (_capText(g?.toString(), 40).isNotEmpty)
+            _capText(g?.toString(), 40),
+    ];
+    final lat = _validLat((raw['lat'] as num?)?.toDouble());
+    final lon = _validLon((raw['lon'] as num?)?.toDouble());
+    return PodcastShow(
+      id: idForFeed(feedUrl),
+      title: title,
+      feedUrl: feedUrl,
+      author: _capText(raw['author']?.toString(), 150),
+      description: _capText(raw['description']?.toString(), 400),
+      coverUrl: _validMediaUrl(raw['coverUrl']?.toString()),
+      websiteUrl: _validMediaUrl(raw['websiteUrl']?.toString()),
+      language: _capText(raw['language']?.toString(), 16).toLowerCase(),
+      genres: genres,
+      episodeCount: (raw['episodeCount'] as num?)?.toInt() ?? 0,
+      countryCode: _validCountry(raw['countryCode']?.toString()),
+      locationLabel: _capText(raw['locationLabel']?.toString(), 80),
+      lat: (lat != null && lon != null) ? lat : null,
+      lon: (lat != null && lon != null) ? lon : null,
+    );
+  }
+}
+
+/// Saved playback position and completion flag for one podcast episode.
+class PodcastProgress {
+  const PodcastProgress({
+    required this.key,
+    required this.positionSec,
+    this.durationSec = 0,
+    this.completed = false,
+    required this.updatedAtIso,
+  });
+
+  final String key;
+  final double positionSec;
+  final double durationSec;
+  final bool completed;
+  final String updatedAtIso;
+
+  double get fraction {
+    if (completed) return 1.0;
+    if (durationSec <= 0) return 0.0;
+    return (positionSec / durationSec).clamp(0.0, 1.0);
+  }
+
+  bool get canResume =>
+      !completed &&
+      positionSec >= 5.0 &&
+      (durationSec <= 0 || positionSec < durationSec);
+
+  Map<String, Object?> toJson() => {
+    'key': key,
+    'positionSec': double.parse(positionSec.toStringAsFixed(1)),
+    if (durationSec > 0)
+      'durationSec': double.parse(durationSec.toStringAsFixed(1)),
+    if (completed) 'completed': true,
+    'updatedAtIso': updatedAtIso,
+  };
+
+  static PodcastProgress? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final key = _capText(raw['key']?.toString(), 120);
+    if (key.isEmpty) return null;
+    final pos = (raw['positionSec'] as num?)?.toDouble() ?? 0.0;
+    final dur = (raw['durationSec'] as num?)?.toDouble() ?? 0.0;
+    final updated = _capText(raw['updatedAtIso']?.toString(), 40);
+    return PodcastProgress(
+      key: key,
+      positionSec: pos < 0 ? 0.0 : pos,
+      durationSec: dur < 0 ? 0.0 : dur,
+      completed: raw['completed'] == true,
+      updatedAtIso: updated,
+    );
+  }
+}
+
+/// Loaded podcast feed (metadata + parsed episodes).
+class PodcastFeedResult {
+  const PodcastFeedResult({
+    required this.show,
+    required this.episodes,
+    this.fromCache = false,
+  });
+
+  final PodcastShow show;
+  final List<AudioContribution> episodes;
+  final bool fromCache;
+}
+
+class _CachedFeed {
+  const _CachedFeed(this.result, this.storedAt);
+  final PodcastFeedResult result;
+  final DateTime storedAt;
+}
+
+/// Podcast directory search (iTunes Search API, free, no API key) and safe RSS
+/// feed loader backed by [TopicHttpClient] and [parseSafeXml].
+class PodcastClient {
+  PodcastClient({TopicHttpClient? http, DateTime Function()? clock})
+    : _http = http ?? const DefaultTopicHttpClient(),
+      _episodesProvider = ItunesPodcastProvider(
+        http: http ?? const DefaultTopicHttpClient(),
+      ),
+      _clock = clock ?? DateTime.now;
+
+  final TopicHttpClient _http;
+  final ItunesPodcastProvider _episodesProvider;
+  final DateTime Function() _clock;
+  final Map<String, _CachedFeed> _feedCache = <String, _CachedFeed>{};
+
+  /// Search podcast shows via the free iTunes Search API (same storefront
+  /// mapping as [ItunesPodcastProvider]).
+  Future<List<PodcastShow>> searchShows(
+    String query, {
+    String language = '',
+    int limit = 20,
+  }) async {
+    final q = query.trim();
+    if (q.isEmpty) return const [];
+
+    final country = ItunesPodcastProvider.countryForLanguage(language);
+    final uri = Uri.https('itunes.apple.com', '/search', {
+      'media': 'podcast',
+      'entity': 'podcast',
+      'term': q,
+      'country': country,
+      'limit': '${limit.clamp(1, 30)}',
+    });
+
+    final res = await _http.get(
+      uri,
+      headers: const {HttpHeaders.acceptHeader: 'application/json'},
+      timeout: const Duration(seconds: 10),
+      maxBytes: maxTopicResponseBytes,
+    );
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw TopicSearchException(
+        TopicErrorKind.network,
+        'Podcast directory HTTP ${res.statusCode}',
+        statusCode: res.statusCode,
+      );
+    }
+
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(res.body);
+    } on FormatException catch (e) {
+      throw TopicSearchException(
+        TopicErrorKind.parse,
+        'Invalid podcast directory JSON: ${e.message}',
+      );
+    }
+    if (decoded is! Map) return const [];
+    final results = decoded['results'];
+    if (results is! List) return const [];
+
+    final seen = <String>{};
+    final shows = <PodcastShow>[];
+    for (final raw in results) {
+      if (raw is! Map) continue;
+      final feedUrl = _validHttpsUrl(raw['feedUrl']?.toString());
+      if (feedUrl == null || !seen.add(feedUrl)) continue;
+      final title = _capText(
+        (raw['collectionName'] ?? raw['trackName'])?.toString(),
+        200,
+      );
+      if (title.isEmpty) continue;
+      final genresRaw = raw['genres'];
+      final genres = <String>[
+        if (genresRaw is List)
+          for (final g in genresRaw.take(6))
+            if (_capText(g?.toString(), 40).isNotEmpty &&
+                g?.toString().toLowerCase() != 'podcasts')
+              _capText(g?.toString(), 40),
+      ];
+      shows.add(
+        PodcastShow(
+          id: PodcastShow.idForFeed(feedUrl),
+          title: title,
+          feedUrl: feedUrl,
+          author: _capText(raw['artistName']?.toString(), 150),
+          coverUrl: _validMediaUrl(
+            (raw['artworkUrl600'] ?? raw['artworkUrl100'])?.toString(),
+          ),
+          websiteUrl: _validMediaUrl(raw['collectionViewUrl']?.toString()),
+          language: language.trim().toLowerCase(),
+          genres: genres,
+          episodeCount: (raw['trackCount'] as num?)?.toInt() ?? 0,
+        ).bounded(),
+      );
+    }
+    return shows;
+  }
+
+  /// Search podcast episodes by topic/keyword via [ItunesPodcastProvider].
+  Future<List<AudioContribution>> searchEpisodes(
+    String query, {
+    String language = '',
+    int limit = 25,
+  }) {
+    final q = query.trim();
+    if (q.isEmpty) return Future.value(const []);
+    return _episodesProvider.search(
+      TopicSearchQuery(
+        query: q,
+        language: language.trim().toLowerCase(),
+        broadcaster: 'Podcasts',
+        limit: limit.clamp(1, 30),
+      ),
+    );
+  }
+
+  /// Load and safely parse an HTTPS podcast RSS feed.
+  Future<PodcastFeedResult> loadFeed(
+    String feedUrl, {
+    PodcastShow? fallbackShow,
+    bool forceRefresh = false,
+  }) async {
+    final safeUrl = _validHttpsUrl(feedUrl);
+    if (safeUrl == null) {
+      throw const TopicSearchException(
+        TopicErrorKind.parse,
+        'Only public HTTPS podcast feed URLs are supported.',
+      );
+    }
+
+    final now = _clock();
+    if (!forceRefresh) {
+      final cached = _feedCache[safeUrl];
+      if (cached != null && now.difference(cached.storedAt) < podcastFeedCacheTtl) {
+        return PodcastFeedResult(
+          show: cached.result.show,
+          episodes: cached.result.episodes,
+          fromCache: true,
+        );
+      }
+    }
+
+    final uri = Uri.parse(safeUrl);
+    final res = await _http.get(
+      uri,
+      headers: const {
+        HttpHeaders.acceptHeader: 'application/rss+xml, application/xml, text/xml',
+      },
+      timeout: const Duration(seconds: 12),
+      maxBytes: maxPodcastFeedBytes,
+    );
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw TopicSearchException(
+        TopicErrorKind.network,
+        'Podcast feed HTTP ${res.statusCode}',
+        statusCode: res.statusCode,
+      );
+    }
+
+    final parsed = parsePodcastRssXml(
+      res.body,
+      feedUrl: safeUrl,
+      fallbackShow: fallbackShow,
+    );
+
+    if (_feedCache.length >= maxPodcastFeedCacheEntries &&
+        !_feedCache.containsKey(safeUrl)) {
+      _feedCache.remove(_feedCache.keys.first);
+    }
+    _feedCache[safeUrl] = _CachedFeed(parsed, now);
+    return parsed;
+  }
+
+  void clearCache() => _feedCache.clear();
+}
+
+/// Pure, safe RSS XML parser for podcast feeds using [parseSafeXml]
+/// (refuses `<!DOCTYPE>` / `<!ENTITY>` and bounds depth/nodes).
+PodcastFeedResult parsePodcastRssXml(
+  String xml, {
+  required String feedUrl,
+  PodcastShow? fallbackShow,
+}) {
+  final XmlElement root;
+  try {
+    root = parseSafeXml(xml);
+  } on XmlRefusedException catch (e) {
+    throw TopicSearchException(
+      TopicErrorKind.parse,
+      'Unsafe podcast RSS XML refused: ${e.message}',
+    );
+  } on FormatException catch (e) {
+    throw TopicSearchException(
+      TopicErrorKind.parse,
+      'Invalid podcast RSS XML: ${e.message}',
+    );
+  }
+
+  final XmlElement channel;
+  if (root.localName == 'rss') {
+    final ch = root.childrenNamed('channel').firstOrNull;
+    if (ch == null) {
+      throw const TopicSearchException(
+        TopicErrorKind.parse,
+        'RSS document does not contain a <channel> element.',
+      );
+    }
+    channel = ch;
+  } else {
+    throw const TopicSearchException(
+      TopicErrorKind.parse,
+      'URL did not return a valid RSS podcast feed.',
+    );
+  }
+
+  String? textOf(XmlElement el, String name) {
+    final c = el.childrenNamed(name).firstOrNull;
+    if (c == null) return null;
+    final t = c.text.trim();
+    return t.isEmpty ? null : t;
+  }
+
+  String? imageOf(XmlElement el) {
+    for (final child in el.children) {
+      if (child.localName == 'image') {
+        final href = child.attributes['href'];
+        if (href != null && href.trim().isNotEmpty) return href.trim();
+        final url = textOf(child, 'url');
+        if (url != null) return url;
+      }
+    }
+    return null;
+  }
+
+  final chTitle = _capText(
+    textOf(channel, 'title') ?? fallbackShow?.title,
+    200,
+  );
+  final chAuthor = _capText(
+    textOf(channel, 'author') ??
+        textOf(channel, 'managingEditor') ??
+        fallbackShow?.author,
+    150,
+  );
+  final chDesc = _stripHtml(
+    textOf(channel, 'description') ??
+        textOf(channel, 'summary') ??
+        fallbackShow?.description ??
+        '',
+  );
+  final chCover = _validMediaUrl(imageOf(channel)) ?? fallbackShow?.coverUrl;
+  final chLink = _validMediaUrl(textOf(channel, 'link')) ?? fallbackShow?.websiteUrl;
+  final chLang = _capText(
+    textOf(channel, 'language') ?? fallbackShow?.language,
+    16,
+  ).toLowerCase();
+
+  // Optional Podcasting 2.0 <podcast:location geo="geo:lat,lon" country="DE">City</podcast:location>
+  double? chLat = fallbackShow?.lat;
+  double? chLon = fallbackShow?.lon;
+  String chCountry = fallbackShow?.countryCode ?? '';
+  String chLocLabel = fallbackShow?.locationLabel ?? '';
+  final locEl = channel.childrenNamed('location').firstOrNull;
+  if (locEl != null) {
+    final locText = _capText(locEl.text, 80);
+    if (locText.isNotEmpty) chLocLabel = locText;
+    final cc = (locEl.attributes['country'] ?? '').trim().toUpperCase();
+    if (RegExp(r'^[A-Z]{2}$').hasMatch(cc)) chCountry = cc;
+    final geo = (locEl.attributes['geo'] ?? '').trim();
+    final geoMatch = RegExp(
+      r'^geo:(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)',
+      caseSensitive: false,
+    ).firstMatch(geo);
+    if (geoMatch != null) {
+      final parsedLat = double.tryParse(geoMatch.group(1)!);
+      final parsedLon = double.tryParse(geoMatch.group(2)!);
+      if (parsedLat != null &&
+          parsedLon != null &&
+          parsedLat >= -90 &&
+          parsedLat <= 90 &&
+          parsedLon >= -180 &&
+          parsedLon <= 180) {
+        chLat = parsedLat;
+        chLon = parsedLon;
+      }
+    }
+  }
+
+  final showTitle = chTitle.isNotEmpty ? chTitle : (fallbackShow?.title ?? 'Podcast');
+  final episodes = <AudioContribution>[];
+  final seenIds = <String>{};
+
+  for (final item in channel.childrenNamed('item')) {
+    if (episodes.length >= maxPodcastFeedEpisodes) break;
+
+    String? audioUrl;
+    for (final enc in item.childrenNamed('enclosure')) {
+      final url = _validMediaUrl(enc.attributes['url']);
+      final type = (enc.attributes['type'] ?? '').toLowerCase();
+      if (url != null &&
+          (type.isEmpty ||
+              type.startsWith('audio/') ||
+              type.contains('mpeg') ||
+              type.contains('mp4') ||
+              type.contains('ogg'))) {
+        audioUrl = url;
+        break;
+      }
+    }
+    if (audioUrl == null) continue;
+
+    final title = _capText(textOf(item, 'title'), 240);
+    if (title.isEmpty) continue;
+
+    final guid = textOf(item, 'guid') ?? audioUrl;
+    final id = 'pod-${_shortHash('$feedUrl\n$guid')}';
+    if (!seenIds.add(id)) continue;
+
+    final summary = _stripHtml(
+      textOf(item, 'description') ?? textOf(item, 'summary') ?? '',
+    );
+    final pubDate = _parseRssDate(textOf(item, 'pubDate'));
+    final durSec = _parseItunesDuration(textOf(item, 'duration'));
+    final epCover = _validMediaUrl(imageOf(item)) ?? chCover;
+    final epLink = _validMediaUrl(textOf(item, 'link')) ?? chLink;
+    final lang2 = chLang.length >= 2 ? chLang.substring(0, 2) : '';
+
+    episodes.add(
+      AudioContribution(
+        id: id,
+        title: title,
+        broadcaster: showTitle,
+        showTitle: showTitle,
+        summary: summary,
+        publishedAt: pubDate?.toIso8601String() ?? '',
+        durationSec: durSec ?? 0,
+        language: lang2,
+        audioUrl: audioUrl,
+        coverUrl: epCover ?? '',
+        webUrl: epLink ?? '',
+        providerId: 'podcast_rss',
+      ),
+    );
+  }
+
+  final show = PodcastShow(
+    id: PodcastShow.idForFeed(feedUrl),
+    title: showTitle,
+    feedUrl: feedUrl,
+    author: chAuthor,
+    description: chDesc,
+    coverUrl: chCover,
+    websiteUrl: chLink,
+    language: chLang,
+    genres: fallbackShow?.genres ?? const [],
+    episodeCount: episodes.isNotEmpty
+        ? episodes.length
+        : (fallbackShow?.episodeCount ?? 0),
+    countryCode: chCountry,
+    locationLabel: chLocLabel,
+    lat: chLat,
+    lon: chLon,
+  ).bounded();
+
+  return PodcastFeedResult(show: show, episodes: episodes);
+}
+
+int? _parseItunesDuration(String? raw) {
+  if (raw == null || raw.isEmpty) return null;
+  final trimmed = raw.trim();
+  final asInt = int.tryParse(trimmed);
+  if (asInt != null && asInt > 0 && asInt < 7 * 86400) return asInt;
+  final parts = trimmed.split(':');
+  if (parts.length == 2 || parts.length == 3) {
+    final nums = parts.map(int.tryParse).toList();
+    if (nums.every((n) => n != null && n >= 0)) {
+      final total = parts.length == 3
+          ? nums[0]! * 3600 + nums[1]! * 60 + nums[2]!
+          : nums[0]! * 60 + nums[1]!;
+      if (total > 0 && total < 7 * 86400) return total;
+    }
+  }
+  return null;
+}
+
+DateTime? _parseRssDate(String? raw) {
+  if (raw == null || raw.isEmpty) return null;
+  final s = raw.trim();
+  final iso = DateTime.tryParse(s);
+  if (iso != null) return iso.toUtc();
+  try {
+    return HttpDate.parse(s).toUtc();
+  } on Object {
+    // Handle RFC 2822 numeric timezone offsets such as "+0100" / "-0500".
+    final m = RegExp(
+      r'^(?:[A-Za-z]{3},\s*)?(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?\s*([+-]\d{4}|GMT|UTC|Z)?$',
+    ).firstMatch(s);
+    if (m == null) return null;
+    const months = {
+      'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+      'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
+    };
+    final mon = months[m.group(2)!.toLowerCase()];
+    if (mon == null) return null;
+    final day = int.tryParse(m.group(1)!);
+    final year = int.tryParse(m.group(3)!);
+    final hour = int.tryParse(m.group(4)!);
+    final min = int.tryParse(m.group(5)!);
+    final sec = int.tryParse(m.group(6) ?? '0');
+    if (day == null || year == null || hour == null || min == null || sec == null) {
+      return null;
+    }
+    var dt = DateTime.utc(year, mon, day, hour, min, sec);
+    final tz = m.group(7);
+    if (tz != null && (tz.startsWith('+') || tz.startsWith('-')) && tz.length == 5) {
+      final sign = tz.startsWith('+') ? 1 : -1;
+      final oh = int.tryParse(tz.substring(1, 3)) ?? 0;
+      final om = int.tryParse(tz.substring(3, 5)) ?? 0;
+      dt = dt.subtract(Duration(minutes: sign * (oh * 60 + om)));
+    }
+    return dt;
+  }
+}
+
+/// Persistent store for podcast subscriptions and per-episode resume progress
+/// (`~/.config/maprisma-radio/podcasts.json`), enforcing [maxPodcastStoreBytes].
+class PodcastStore {
+  PodcastStore(this.filePath, {DateTime Function()? clock})
+    : _clock = clock ?? DateTime.now;
+
+  final String filePath;
+  final DateTime Function() _clock;
+  final List<PodcastShow> _subscriptions = <PodcastShow>[];
+  final Map<String, PodcastProgress> _progress = <String, PodcastProgress>{};
+
+  List<PodcastShow> get subscriptions => List.unmodifiable(_subscriptions);
+
+  bool isSubscribed(String showId) =>
+      _subscriptions.any((s) => s.id == showId);
+
+  PodcastProgress? progressFor(AudioContribution contribution) =>
+      _progress[podcastProgressKey(contribution)];
+
+  void load() {
+    _subscriptions.clear();
+    _progress.clear();
+    final f = File(filePath);
+    if (!f.existsSync()) return;
+    try {
+      final stat = f.statSync();
+      if (stat.size > maxPodcastStoreBytes) return;
+      final decoded = jsonDecode(f.readAsStringSync());
+      if (decoded is! Map) return;
+      final subs = decoded['subscriptions'];
+      if (subs is List) {
+        final seen = <String>{};
+        for (final raw in subs) {
+          if (_subscriptions.length >= maxPodcastSubscriptions) break;
+          final show = PodcastShow.fromJson(raw);
+          if (show != null && seen.add(show.id)) {
+            _subscriptions.add(show);
+          }
+        }
+      }
+      final prog = decoded['progress'];
+      if (prog is List) {
+        for (final raw in prog) {
+          if (_progress.length >= maxPodcastProgressEntries) break;
+          final item = PodcastProgress.fromJson(raw);
+          if (item != null) _progress[item.key] = item;
+        }
+      }
+    } catch (_) {
+      // Corrupt or unreadable file: start clean without crashing.
+    }
+  }
+
+  /// Subscribe to [show] (or update its metadata if already subscribed).
+  /// Returns `false` without altering the file if persistence would exceed caps.
+  bool subscribe(PodcastShow show) {
+    final clean = show.bounded();
+    if (clean.title.isEmpty || _validHttpsUrl(clean.feedUrl) == null) {
+      return false;
+    }
+    final existingIdx = _subscriptions.indexWhere((s) => s.id == clean.id);
+    if (existingIdx < 0 && _subscriptions.length >= maxPodcastSubscriptions) {
+      return false;
+    }
+    final prev = List<PodcastShow>.from(_subscriptions);
+    if (existingIdx >= 0) {
+      _subscriptions[existingIdx] = clean;
+    } else {
+      _subscriptions.insert(0, clean);
+    }
+    if (!_save()) {
+      _subscriptions
+        ..clear()
+        ..addAll(prev);
+      return false;
+    }
+    return true;
+  }
+
+  bool unsubscribe(String showId) {
+    final before = _subscriptions.length;
+    _subscriptions.removeWhere((s) => s.id == showId);
+    if (_subscriptions.length == before) return false;
+    return _save();
+  }
+
+  /// Record playback position for [contribution]. Never overwrites a completed
+  /// episode with a near-zero position unless explicitly restarted past 5s.
+  bool recordProgress(
+    AudioContribution contribution,
+    double positionSec, {
+    double durationSec = 0,
+  }) {
+    if (positionSec <= 0) return false;
+    final key = podcastProgressKey(contribution);
+    final dur = durationSec > 0
+        ? durationSec
+        : contribution.durationSec.toDouble();
+    final clampedPos = dur > 0 ? positionSec.clamp(0.0, dur) : positionSec;
+    final entry = PodcastProgress(
+      key: key,
+      positionSec: clampedPos,
+      durationSec: dur,
+      completed: false,
+      updatedAtIso: _clock().toUtc().toIso8601String(),
+    );
+    _progress[key] = entry;
+    _pruneProgress();
+    return _save();
+  }
+
+  bool clearProgress(AudioContribution contribution) {
+    final key = podcastProgressKey(contribution);
+    if (_progress.remove(key) == null) return false;
+    return _save();
+  }
+
+  bool markCompleted(AudioContribution contribution, {double durationSec = 0}) {
+    final key = podcastProgressKey(contribution);
+    final dur = durationSec > 0
+        ? durationSec
+        : contribution.durationSec.toDouble();
+    _progress[key] = PodcastProgress(
+      key: key,
+      positionSec: dur,
+      durationSec: dur,
+      completed: true,
+      updatedAtIso: _clock().toUtc().toIso8601String(),
+    );
+    _pruneProgress();
+    return _save();
+  }
+
+  void _pruneProgress() {
+    if (_progress.length <= maxPodcastProgressEntries) return;
+    final sorted = _progress.values.toList()
+      ..sort((a, b) => b.updatedAtIso.compareTo(a.updatedAtIso));
+    _progress
+      ..clear()
+      ..addEntries(
+        sorted.take(maxPodcastProgressEntries).map((e) => MapEntry(e.key, e)),
+      );
+  }
+
+  bool _save() {
+    String encodePayload() => jsonEncode({
+      'version': 1,
+      'subscriptions': [for (final s in _subscriptions) s.toJson()],
+      'progress': [for (final p in _progress.values) p.toJson()],
+    });
+    var payload = encodePayload();
+    // If subscriptions grew near the store cap, prune oldest progress entries
+    // first so newer bookmarks can still persist cleanly.
+    while (utf8.encode(payload).length > maxPodcastStoreBytes &&
+        _progress.length > 1) {
+      final oldestKey = _progress.entries
+          .reduce(
+            (a, b) => a.value.updatedAtIso.compareTo(b.value.updatedAtIso) <= 0
+                ? a
+                : b,
+          )
+          .key;
+      _progress.remove(oldestKey);
+      payload = encodePayload();
+    }
+    if (utf8.encode(payload).length > maxPodcastStoreBytes) {
+      return false;
+    }
+    try {
+      atomicPrivateWrite(filePath, payload);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+}

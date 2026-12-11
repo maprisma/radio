@@ -11,11 +11,16 @@ const Set<String> _stringSettings = {
   'map_skin',
   'last_view',
   'ai_share_favorites_helper',
+  'translation_source_lang',
+  'translation_target_lang',
+  'translation_helper_id',
 };
 const Set<String> _boolSettings = {
   'show_borders',
   'auto_rotate',
   'day_night',
+  'map_show_podcasts',
+  'youtube_enabled',
   'screenshot_key',
   'favorites_open',
   'drawer_open',
