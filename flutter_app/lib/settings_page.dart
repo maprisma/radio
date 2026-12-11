@@ -105,11 +105,6 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
       ));
     }
     final readyNames = [for (final h in readyHelpers) h.name];
-    // installed agents that keep tools: listed, never used (every prompt carries web data)
-    final toolNames = [
-      for (final h in model.aiHelpers)
-        if (h.hasTools && h.installed) h.name,
-    ];
     final readyText = model.aiHelpersLoading
         ? tr('Checking AI helpers…')
         : (readyNames.isEmpty
@@ -122,8 +117,6 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
       // llama-server runs, but its models.ini lists no model file: not ready, never Automatic
       if (!model.aiHelpersLoading && model.llamaNoModelsText != null)
         model.llamaNoModelsText!,
-      if (!model.aiHelpersLoading && toolNames.isNotEmpty)
-        trf('Not usable here (they keep tools): {0}', [toolNames.join(', ')]),
     ];
     final aiStatusDescription = aiStatusLines.join('\n');
 

@@ -1,13 +1,11 @@
 import 'dart:async';
-import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:maprisma_core_kit/process.dart' as kit show ProcessRunner;
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
+import 'package:maprisma_ui/screenshot.dart';
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
 import 'package:maprisma_ui/window_style.dart' show withWindowAlpha;
@@ -205,7 +203,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     );
     _events.open.listen(_secondStart);
     unawaited(window.guard(true));
-    HardwareKeyboard.instance.addHandler(_f12);
+    _shots.attach();
     _windowPlace.start();
     _windowSize.start();
     _looks.start();
@@ -240,7 +238,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
           id: 'radio',
           repo: 'maprisma/radio',
           assetPrefix: 'Maprisma-Radio',
-          version: '0.9.19',
+          version: '0.9.20',
         ),
         language: currentLanguage,
       ),
@@ -327,7 +325,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     esc.detach();
-    HardwareKeyboard.instance.removeHandler(_f12);
+    _shots.detach();
     _mpris?.dispose();
     model.removeListener(_syncBusy);
     model.dispose();
@@ -412,70 +410,23 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     if (key == 'appearance') _titlebar();
   }
 
-  bool _shooting = false;
+  // --- F12 ------------------------------------------------------------------
+  late final _shots = F12Screenshots(
+    windowShot: windowShot,
+    navigator: _navigator,
+    messenger: _messenger,
+    appName: 'Maprisma Radio',
+    filePrefix: 'maprisma-radio',
+    folder: () => widget.screenshots,
+    enabled: () => settings['screenshot_key'] != false,
+    language: () => currentLanguage,
+  );
 
-  bool _f12(KeyEvent event) {
-    if (event is! KeyDownEvent ||
-        event.logicalKey != LogicalKeyboardKey.f12) {
-      return false;
-    }
-    final keys = HardwareKeyboard.instance;
-    if (keys.isControlPressed ||
-        keys.isShiftPressed ||
-        keys.isAltPressed ||
-        keys.isMetaPressed) {
-      return false;
-    }
-    if (settings['screenshot_key'] == false) return false;
-    unawaited(takeScreenshot());
-    return true;
-  }
+  /// F12's picture of the whole window with the note dialog (the kit's [F12Screenshots]).
+  Future<void> takeScreenshot() => _shots.take();
 
   void _toast(String text) =>
       _messenger.currentState?.showSnackBar(SnackBar(content: Text(text)));
-
-  static String _why(Object error) => switch (error) {
-        FileSystemException(:final osError?) => osError.message,
-        FileSystemException(:final message) => message,
-        _ => '$error',
-      };
-
-  Future<void> takeScreenshot() async {
-    if (_shooting) return;
-    _shooting = true;
-    try {
-      final boundary = windowShot.currentContext?.findRenderObject();
-      if (boundary is! RenderRepaintBoundary ||
-          !boundary.hasSize ||
-          boundary.size.isEmpty) {
-        throw StateError(tr('The window drew nothing.'));
-      }
-      final image = await boundary.toImage(
-        pixelRatio: View.of(context).devicePixelRatio,
-      );
-      final ByteData? png;
-      try {
-        png = await image.toByteData(format: ui.ImageByteFormat.png);
-      } finally {
-        image.dispose();
-      }
-      if (png == null) throw StateError(tr('The window drew nothing.'));
-      final path = saveScreenshot(
-        widget.screenshots ?? screenshotFolder(appName: 'Maprisma Radio'),
-        png.buffer.asUint8List(),
-        filePrefix: 'maprisma-radio',
-      );
-      if (mounted) {
-        _toast(trf('Screenshot saved as {0}', [homeShort(path)]));
-      }
-    } on Object catch (e) {
-      if (mounted) {
-        _toast(trf('The screenshot could not be saved: {0}', [_why(e)]));
-      }
-    } finally {
-      _shooting = false;
-    }
-  }
 
   @override
   Widget build(BuildContext context) {

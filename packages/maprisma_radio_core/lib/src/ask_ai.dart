@@ -604,42 +604,7 @@ List<Helper> _allCliHelpers([HelpersCatalog? catalogOverride]) => [
       h,
 ];
 
-const Map<String, List<String>> _sealedCatalogArgv = {
-  'omp': ['omp', '-p', '--no-tools', '--no-extensions'],
-};
-
-bool _hasFlagValue(List<String> argv, String flag, String expected) {
-  final i = argv.indexOf(flag);
-  return i >= 0 && i + 1 < argv.length && argv[i + 1] == expected;
-}
-
-bool _specSealed(Helper spec) {
-  final catalog = spec.catalog;
-  if (catalog == null) {
-    return switch (spec.id) {
-      'claude' =>
-        spec.argv.contains('--strict-mcp-config') &&
-            _hasFlagValue(spec.argv, '--tools', ''),
-      'pi' =>
-        spec.argv.contains('--no-tools') &&
-            spec.argv.contains('--no-mcp') &&
-            spec.argv.contains('--no-extensions'),
-      'hermes' => _hasFlagValue(spec.argv, '-t', 'todo'),
-      _ => false,
-    };
-  }
-  final pinned = _sealedCatalogArgv[spec.id];
-  if (pinned == null || !catalog.stdin || catalogAskFormat(catalog) != 'text') {
-    return false;
-  }
-  if (spec.argv.length != pinned.length) return false;
-  for (var i = 0; i < pinned.length; i++) {
-    if (spec.argv[i] != pinned[i]) return false;
-  }
-  return true;
-}
-
-/// Returns the hardened tool-disabled argv template for [helperId] (for testing/auditing).
+/// Returns the hardened argv template for [helperId] (for testing/auditing).
 List<String>? radioHelperArgvTemplate(
   String helperId, {
   HelpersCatalog? catalog,
@@ -647,24 +612,6 @@ List<String>? radioHelperArgvTemplate(
   final spec = _allCliHelpers(catalog).where((h) => h.id == helperId).firstOrNull;
   return spec == null ? null : List.unmodifiable(spec.argv);
 }
-
-/// Whether [helperId] runs without any tool: a model server's model (one chat request, no
-/// tools), or an agent whose argv switches off every tool and MCP server. Every Maprisma
-/// Radio prompt carries text from the web (station names, stream titles, programme guide
-/// descriptions), so only these helpers are ever asked. Copilot (the MCP servers of the
-/// user's own Copilot settings cannot all be switched off), Codex (its read-only sandbox
-/// reads files), Antigravity, Cursor, Grok, OpenClaw and any other catalog agent are not.
-bool radioHelperSealed(String helperId, {HelpersCatalog? catalog}) {
-  if (radioHelperServerName(helperId) != null) return true;
-  final spec = _allCliHelpers(catalog).where((h) => h.id == helperId).firstOrNull;
-  return spec != null && _specSealed(spec);
-}
-
-/// Error of a request to an agent that keeps tools ([radioHelperSealed] is false):
-/// refused before anything runs.
-const String radioAiToolsError =
-    'This AI helper keeps tools that cannot be switched off (file reads, MCP servers): '
-    'station and programme data from the web is not sent to it.';
 
 /// Error of a request with saved favorites or private station names to a helper the user
 /// did not approve for them ([aiHelperConsentKey]): refused before anything runs.
@@ -763,8 +710,8 @@ final class _AskToken {
 }
 
 /// Production Ask AI runner delegating hardened CLI execution and loopback model-server
-/// HTTP chat to `maprisma_core_kit` [AskRunner], with Radio's sealed-agent policy,
-/// favorites approval guard, and loopback-peer owner check.
+/// HTTP chat to `maprisma_core_kit` [AskRunner], with Radio's favorites approval guard
+/// and loopback-peer owner check.
 class SystemRadioAskRunner implements RadioAskRunner {
   SystemRadioAskRunner({
     String? home,
@@ -938,21 +885,16 @@ class SystemRadioAskRunner implements RadioAskRunner {
           );
       // an agent is an agent, whatever model it uses (the label only)
       final name = s.id == 'pi' && piModel != null ? 'pi · $piModel' : s.name;
-      // an agent that keeps tools is never ready here: every prompt carries web data
-      final hasTools = !_specSealed(s);
       out.add(
         RadioAiHelper(
           id: s.id,
           name: name,
           installed: installed,
-          ready: installed && signedIn && !hasTools,
-          note: hasTools
-              ? radioAiToolsError
-              : (bin != null && !jailSatisfied)
+          ready: installed && signedIn,
+          note: (bin != null && !jailSatisfied)
               ? 'Needs bubblewrap (bwrap) to run jailed.'
               : s.note,
           verified: s.verified,
-          hasTools: hasTools,
         ),
       );
     }
@@ -1090,7 +1032,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
         !radioPrivateDataApproved(helperId, favoritesApprovedFor)) {
       throw RadioAiError(radioAiNotApprovedError);
     }
-    _refuseToolAgents(helperId);
+    _checkKnownHelper(helperId);
     if (_busy) throw RadioAiError('Another Ask AI request is already running.');
     final trimmedPrompt = userPrompt.trim();
     if (trimmedPrompt.isEmpty) throw RadioAiError('Please enter a question.');
@@ -1131,7 +1073,7 @@ class SystemRadioAskRunner implements RadioAskRunner {
     if (withFavorites && !radioPrivateDataApproved(helperId, favoritesApprovedFor)) {
       throw RadioAiError(radioAiNotApprovedError);
     }
-    _refuseToolAgents(helperId);
+    _checkKnownHelper(helperId);
     if (_busy && _activeToken?.cancelled == true && _activeCleanup != null) {
       try {
         await _activeCleanup!.timeout(const Duration(seconds: 3));
@@ -1210,15 +1152,12 @@ class SystemRadioAskRunner implements RadioAskRunner {
     return null;
   }
 
-  /// Refuses, before anything runs, every helper that is not [radioHelperSealed]: every
-  /// Maprisma Radio prompt carries third-party text (station metadata, programme guides).
-  void _refuseToolAgents(String helperId) {
+  /// Verifies that [helperId] is either a model server or a known CLI helper.
+  void _checkKnownHelper(String helperId) {
     if (radioHelperServerName(helperId) != null) return;
     final specs = _allCliHelpers(catalogOverride);
-    final spec = specs.where((h) => h.id == helperId).firstOrNull;
-    if (spec == null) throw RadioAiError('Unknown AI helper.');
-    if (!_specSealed(spec)) {
-      throw RadioAiError(radioAiToolsError);
+    if (specs.every((h) => h.id != helperId)) {
+      throw RadioAiError('Unknown AI helper.');
     }
   }
 }

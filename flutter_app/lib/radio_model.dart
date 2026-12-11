@@ -287,22 +287,11 @@ class RadioModel extends ChangeNotifier {
     return chosen;
   }
 
-  /// Why the chosen helper [missing] ([missingAiHelper]) is not used: an agent that keeps
-  /// tools never is (every prompt carries station and programme data from the web), any
-  /// other one is not running or not signed in.
-  String missingAiHelperText(String missing) {
-    final tools = _aiHelpers.where((h) => h.id == missing && h.hasTools).firstOrNull;
-    if (tools != null) {
-      return trf(
-        '{0} keeps tools (file reads, MCP servers) that Maprisma Radio cannot switch off, and every question carries station and programme data from the web: it is not used. Choose another AI helper in Settings › AI.',
-        [tools.name],
-      );
-    }
-    return trf(
-      '{0} is not available. Start it or choose another AI helper in Settings › AI, then refresh.',
-      [missing],
-    );
-  }
+  /// Why the chosen helper [missing] ([missingAiHelper]) is not ready.
+  String missingAiHelperText(String missing) => trf(
+    '{0} is not available. Start it or choose another AI helper in Settings › AI, then refresh.',
+    [missing],
+  );
 
   bool effectiveShareFavorites(Map<String, dynamic> settings) =>
       effectiveAiShareFavorites(settings, activeAiHelper(settings));

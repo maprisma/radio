@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.9.20" date="2026-12-11">
+      <description>
+        <p>Allow all Ask-capable CLI agents (including Antigravity CLI and Codex) in Ask AI, and show the screenshot note dialog on F12 via the shared Maprisma kit.</p>
+      </description>
+    </release>
     <release version="0.9.19" date="2026-12-09">
       <description>
         <p>Window handling now comes from the shared Maprisma kit (no visible change).</p>

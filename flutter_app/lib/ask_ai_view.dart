@@ -332,7 +332,6 @@ class _AskAiViewState extends State<AskAiView> {
                       ),
                     ),
                     child: Text(
-                      // an agent that keeps tools is never used here (web data in every prompt)
                       model.missingAiHelperText(missingHelper),
                       style: theme.textTheme.bodySmall,
                     ),

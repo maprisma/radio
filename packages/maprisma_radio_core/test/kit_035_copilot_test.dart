@@ -1,7 +1,6 @@
 // maprisma-kit v0.3.5 (0.9.12): GitHub Copilot from the kit catalog also gets --deny-tool=read and
 // --disable-builtin-mcps, and an installed helpers.json of Maprisma 2.2.5 or older (catalog
-// version 6, without those flags) is not used in its place. Maprisma Radio still never asks
-// Copilot (the MCP servers of the user's own Copilot settings cannot all be switched off).
+// version 6, without those flags) is not used in its place.
 import 'dart:convert';
 import 'dart:io';
 
@@ -28,12 +27,11 @@ void main() {
     t.deleteSync(recursive: true);
   });
 
-  test('Copilot denies file reads and its built-in MCP servers, and is still not asked', () {
+  test('Copilot denies file reads and its built-in MCP servers', () {
     expect(radioHelperArgvTemplate('copilot'), [
       'copilot', '-s', '--no-ask-user', '--deny-tool=shell', '--deny-tool=write', '--deny-tool=read',
       '--deny-tool=url', '--deny-tool=memory', '--disable-builtin-mcps',
     ]);
-    expect(radioHelperSealed('copilot'), isFalse);
   });
 
   test("Maprisma 2.2.5's installed catalog (version 6, old Copilot argv) is not picked", () {

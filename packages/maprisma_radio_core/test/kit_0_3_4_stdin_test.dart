@@ -1,6 +1,6 @@
 // maprisma-kit v0.3.4: a catalog helper gets the question only on stdin (never in
-// argv). 0.9.11: only a catalog agent without tools (Oh My Pi with its tool-less argv) is
-// asked at all; agy (stream-json) and any other catalog agent are refused before they run.
+// argv), and stream-json helpers (like agy) receive one NDJSON user message on stdin
+// and answer with their final result event.
 import 'dart:convert';
 import 'dart:io';
 
@@ -106,10 +106,31 @@ void main() {
     );
   });
 
-  test('an agy-format helper keeps tools: refused before it runs (0.9.11)', () async {
-    fake('fakeagy', '{"event":"start"}\n');
-    await expectLater(ask('fakeagy'), aiError(radioAiToolsError));
-    expect(File(p.join(tmp.path, 'fakeagy.argv')).existsSync(), isFalse);
-    expect(File(p.join(tmp.path, 'fakeagy.stdin')).existsSync(), isFalse);
+  test('an agy-format helper gets one NDJSON message on stdin and answers with its result event', () async {
+    final result = jsonEncode({
+      'event': 'result',
+      'result': {'status': 'SUCCESS', 'response': 'Try Swiss Jazz.'},
+    });
+    fake('fakeagy', '{"event":"start"}\n$result\n');
+    expect(await ask('fakeagy'), 'Try Swiss Jazz.');
+    expect(
+      File(p.join(tmp.path, 'fakeagy.argv')).readAsStringSync(),
+      isNot(contains('SECRET-QUESTION-42')),
+    );
+    final stdinText = File(p.join(tmp.path, 'fakeagy.stdin')).readAsStringSync();
+    final msg = jsonDecode(stdinText.trim()) as Map<String, dynamic>;
+    expect(msg['event'], 'user');
+    final content = ((msg['message'] as Map)['content'] as List).single as Map;
+    expect(content['text'], _question);
+
+    final failed = jsonEncode({
+      'event': 'result',
+      'result': {'status': 'ERROR', 'error': 'not signed in'},
+    });
+    fake('fakeagy', '$failed\n');
+    await expectLater(ask('fakeagy'), aiError('not signed in'));
+
+    fake('fakeagy', 'plain text, no events');
+    await expectLater(ask('fakeagy'), aiError('The AI helper gave no answer.'));
   });
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.20 — 2026-12-11
+
+- **Ask AI helpers:** removed the Omarchy-only tool-agent restriction so all Ask-capable CLI agents in the Maprisma helper catalog (including Antigravity CLI `agy`, Codex, Copilot, Cursor, Grok, OpenClaw) can be selected and used alongside Claude Code, pi, Hermes, and model servers.
+- **F12 screenshots:** migrated to the shared `F12Screenshots` component from `maprisma_ui`, so pressing F12 now opens the screenshot note dialog and saves an optional `.txt` note alongside the PNG.
+
 ## 0.9.19 — 2026-12-09
 
 - Window handling now comes from the shared Maprisma kit (no visible change).

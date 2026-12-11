@@ -109,6 +109,7 @@ void main() {
     WidgetTester tester,
     FakeWindowChannel window, {
     List<String> words = const [],
+    String? screenshots,
     Map<String, String>? environment,
     FakeProcessRunner? runner,
   }) async {
@@ -121,6 +122,7 @@ void main() {
       RadioApp(
         services: services,
         relook: null,
+        screenshots: screenshots,
         words: words,
         window: window,
         windowEnvironment: environment ?? privateDesktop(tmp, 'COSMIC'),
@@ -317,6 +319,36 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('F12 saves a screenshot and shows the note dialog to save a .txt note', (tester) async {
+    final shotsDir = p.join(tmp.path, 'shots');
+    services.settings.set('auto_rotate', false);
+    final window = FakeWindowChannel();
+    await open(tester, window, screenshots: shotsDir);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f12);
+    await tester.runAsync(() async {
+      for (var i = 0; i < 100 && find.text('Screenshot saved').evaluate().isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        tester.binding.scheduleFrame();
+        await tester.pump();
+      }
+    });
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Screenshot saved'), findsOneWidget);
+    expect(find.byKey(const ValueKey('screenshot-note')), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('screenshot-note')), 'globe label clipped');
+    await tester.tap(find.text('Done'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Screenshot saved'), findsNothing);
+    final files = Directory(shotsDir).listSync().map((e) => e.path).toList();
+    final pngs = files.where((f) => f.endsWith('.png')).toList();
+    final txts = files.where((f) => f.endsWith('.txt')).toList();
+    expect(pngs, hasLength(1));
+    expect(p.basename(pngs.single), startsWith('maprisma-radio-'));
+    expect(txts, hasLength(1));
+    expect(File(txts.single).readAsStringSync(), contains('globe label clipped'));
   });
 
   testWidgets('the app gone: the handler is removed', (tester) async {

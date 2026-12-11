@@ -4,12 +4,12 @@
 //    (agy r1: a consent could only follow the address); they go only to tool-less agents.
 // 2. A failed timer activation is "failed" (shown, retried), never "armed"; matching unit
 //    files do not suppress the retry: only an activation this object completed counts.
-// 3. Every prompt carries web data (stations, guides): agents that keep tools (Copilot,
-//    Codex, agy …) are never ready and are refused before anything is sent.
+// 3. Catalog AI helpers (including agy, Copilot, Cursor, Grok, OpenClaw) are discovered
+//    as ready and can be chosen and run.
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:maprisma_core_kit/ai.dart' show parseHelpersCatalog, shippedHelpersCatalog;
+import 'package:maprisma_core_kit/ai.dart' show shippedHelpersCatalog;
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
@@ -204,91 +204,66 @@ void main() {
     });
   });
 
-  group('agents that keep tools', () {
+  group('catalog AI helpers (including agy, copilot, cursor-agent, grok, openclaw)', () {
     late Directory tmp;
     late Directory bin;
 
     setUp(() {
-      tmp = Directory.systemTemp.createTempSync('radio-tools-');
+      tmp = Directory.systemTemp.createTempSync('radio-helpers-');
       bin = Directory(p.join(tmp.path, 'bin'))..createSync();
-      for (final name in ['copilot', 'codex', 'agy', 'cursor-agent', 'grok', 'openclaw', 'claude', 'omp']) {
+      for (final name in ['copilot', 'codex', 'cursor-agent', 'grok', 'openclaw', 'claude', 'omp']) {
         final f = File(p.join(bin.path, name))
           ..writeAsStringSync('#!/bin/sh\ntouch "${tmp.path}/$name.ran"\nprintf ok\n');
         chmodPath(f.path, 0x1ed);
       }
+      final agyResult = jsonEncode({
+        'event': 'result',
+        'result': {'status': 'SUCCESS', 'response': 'agy ok'},
+      });
+      final agyFile = File(p.join(bin.path, 'agy'))
+        ..writeAsStringSync(
+          '#!/bin/sh\ntouch "${tmp.path}/agy.ran"\nprintf \'%s\\n\' \'$agyResult\'\n',
+        );
+      chmodPath(agyFile.path, 0x1ed);
     });
     tearDown(() => tmp.deleteSync(recursive: true));
 
     SystemRadioAskRunner runner() => SystemRadioAskRunner(
       home: tmp.path,
-      environment: {'HOME': tmp.path, 'PATH': '${bin.path}:/usr/bin:/bin', 'ANTHROPIC_API_KEY': 'x'},
+      environment: {
+        'HOME': tmp.path,
+        'PATH': '${bin.path}:/usr/bin:/bin',
+        'ANTHROPIC_API_KEY': 'x',
+        'OPENAI_API_KEY': 'x',
+      },
       probeLocalServers: false,
       catalogOverride: shippedHelpersCatalog,
     );
 
-    test('are refused before anything runs, in both send paths', () async {
+    test('are discovered as ready and can be chosen and run', () async {
       final r = runner();
-      for (final id in ['copilot', 'codex', 'agy', 'cursor-agent', 'grok', 'openclaw']) {
-        await expectLater(
-          r.askRaw(helperId: id, helperName: id, prompt: 'guide: <programme description>'),
-          _aiError(radioAiToolsError),
-          reason: id,
-        );
-        await expectLater(
-          r.ask(
-            helperId: id,
-            helperName: id,
-            category: RadioAiCategory.values.first,
-            userPrompt: 'jazz?',
-            languageCode: 'en',
-          ),
-          _aiError(radioAiToolsError),
-          reason: id,
-        );
-        expect(File(p.join(tmp.path, '$id.ran')).existsSync(), isFalse, reason: id);
-      }
-      expect(r.busy, isFalse);
-    });
-
-    test('are listed as not usable, never ready or chosen', () async {
-      final found = await runner().discoverHelpers();
+      final found = await r.discoverHelpers();
       final byId = {for (final h in found) h.id: h};
-      for (final id in ['copilot', 'codex', 'agy', 'cursor-agent', 'grok', 'openclaw']) {
+      for (final id in ['agy', 'copilot', 'cursor-agent', 'grok', 'openclaw', 'claude', 'omp']) {
         expect(byId[id]!.installed, isTrue, reason: id);
-        expect(byId[id]!.hasTools, isTrue, reason: id);
-        expect(byId[id]!.ready, isFalse, reason: id);
-        expect(byId[id]!.note, radioAiToolsError);
+        expect(byId[id]!.ready, isTrue, reason: id);
       }
-      expect(byId['claude']!.ready, isTrue);
-      expect(byId['claude']!.hasTools, isFalse);
-      expect(byId['omp']!.ready, isTrue);
-      expect(readyHelperIds(found), isNot(contains('copilot')));
-      expect(resolveRadioAiHelper(appHelper: 'copilot', helpers: found), isNull);
-      expect(resolveRadioAiHelper(helpers: found)?.id, 'claude');
-    });
+      expect(readyHelperIds(found), containsAll(['agy', 'copilot', 'claude', 'omp']));
+      expect(resolveRadioAiHelper(appHelper: 'agy', helpers: found)?.id, 'agy');
+      expect(resolveRadioAiHelper(appHelper: 'copilot', helpers: found)?.id, 'copilot');
 
-    test('sealed: model servers and the agents whose argv switches every tool off', () {
-      for (final id in ['claude', 'pi', 'hermes', 'omp', 'llama:m', 'lmstudio:m', 'ollama:m']) {
-        expect(radioHelperSealed(id), isTrue, reason: id);
-      }
-      for (final id in ['copilot', 'codex', 'agy', 'cursor-agent', 'grok', 'openclaw', 'gemini', 'nope']) {
-        expect(radioHelperSealed(id), isFalse, reason: id);
-      }
-      // omp only with exactly its tool-less argv
-      final changed = parseHelpersCatalog(jsonEncode({
-        'version': 999,
-        'helpers': [
-          {
-            'id': 'omp',
-            'command': 'omp',
-            'ask': {
-              'argv': ['omp', '-p', '--no-extensions'],
-              'stdin': true,
-            },
-          },
-        ],
-      }))!;
-      expect(radioHelperSealed('omp', catalog: changed), isFalse);
+      expect(await r.askRaw(helperId: 'agy', helperName: 'Antigravity CLI', prompt: 'jazz?'), 'agy ok');
+      expect(File(p.join(tmp.path, 'agy.ran')).existsSync(), isTrue);
+
+      final ans = await r.ask(
+        helperId: 'agy',
+        helperName: 'Antigravity CLI',
+        category: RadioAiCategory.values.first,
+        userPrompt: 'jazz?',
+        languageCode: 'en',
+      );
+      expect(ans.text, 'agy ok');
+      expect(r.busy, isFalse);
     });
   });
 

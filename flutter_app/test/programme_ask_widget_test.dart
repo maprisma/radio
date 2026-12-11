@@ -130,27 +130,20 @@ void main() {
     await settle(tester);
   }
 
-  testWidgets('0.9.11: a chosen agent that keeps tools is never used, and says why', (tester) async {
+  testWidgets('Antigravity CLI (agy) can be chosen and used in Ask AI', (tester) async {
     ai.helpers = const [
       RadioAiHelper(id: 'claude', name: 'Claude Code', installed: true, ready: true),
-      RadioAiHelper(id: 'copilot', name: 'GitHub Copilot', installed: true, hasTools: true, note: radioAiToolsError),
+      RadioAiHelper(id: 'agy', name: 'Antigravity CLI', installed: true, ready: true),
     ];
-    ai.sharedHelper = 'copilot';
+    ai.sharedHelper = 'agy';
     final model = await pumpAskAi(tester);
     final cfg = services.settings.read();
-    expect(model.activeAiHelper(cfg), isNull);
+    expect(model.activeAiHelper(cfg)?.id, 'agy');
     await tester.runAsync(() => model.askAi(RadioAiCategory.topics, 'Jazz', settings: cfg));
     await pumpUi(tester);
-    const why =
-        'GitHub Copilot keeps tools (file reads, MCP servers) that Maprisma Radio cannot switch off, and every question carries station and programme data from the web: it is not used. Choose another AI helper in Settings › AI.';
-    expect(model.aiError, why);
-    expect(find.text(why), findsWidgets);
-    expect(ai.calls, isEmpty);
-    expect(ai.rawCalls, isEmpty);
-    // Automatic never picks it
-    ai.sharedHelper = '';
-    await tester.runAsync(model.refreshAiHelpers);
-    expect(model.activeAiHelper(services.settings.read())?.id, 'claude');
+    expect(model.aiError, isNull);
+    expect(ai.calls, hasLength(1));
+    expect(ai.calls.single.helperId, 'agy');
   });
 
   testWidgets('a helper chosen in Maprisma Settings that is not ready is an error, never replaced', (tester) async {
