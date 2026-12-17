@@ -361,6 +361,13 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   // The window's size, place and look follow metrics, lifecycle and brightness themselves
   // (WindowSizeController, WindowPlaceController, LookRefresher).
   @override
+  void didChangePlatformBrightness() {
+    if (!mounted) return;
+    setState(() {});
+    if (Platform.isWindows && ((look['colors'] as Map?)?.isEmpty ?? true)) _titlebar();
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final visible = state == AppLifecycleState.resumed ||
         state == AppLifecycleState.inactive;

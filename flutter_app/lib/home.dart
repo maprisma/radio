@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:maprisma_core_kit/process.dart' show readBoundedText;
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:maprisma_ui/update.dart';
+import 'package:path/path.dart' as p;
 
 import 'ask_ai_view.dart';
 import 'earth_globe.dart';
@@ -843,28 +844,28 @@ class RadioHomeState extends State<RadioHome> {
     _flyToStation(station, globeMinZoom: 2.2);
   }
 
+  Future<void> _openExternalUrl(String url) async {
+    try {
+      if (Platform.isWindows) {
+        await Process.start('rundll32.exe', ['url.dll,FileProtocolHandler', url], mode: ProcessStartMode.detached);
+      } else {
+        await Process.start('xdg-open', [url], mode: ProcessStartMode.detached);
+      }
+    } on Object {
+      // Ignore if browser opener is unavailable in headless/minimal environments.
+    }
+  }
+
   Future<void> _openWebsite(RadioStation station) async {
     final url = station.homepage.trim();
     if (!isSafeStreamUrl(url)) return;
-    try {
-      await Process.start('xdg-open', [url], mode: ProcessStartMode.detached);
-    } on Object {
-      // Ignore if xdg-open is unavailable in headless/minimal environments.
-    }
+    await _openExternalUrl(url);
   }
 
   Future<void> _openHttpsUrl(String url) async {
     final trimmed = url.trim();
     if (!isSafeHttpsUrl(trimmed)) return;
-    try {
-      await Process.start(
-        'xdg-open',
-        [trimmed],
-        mode: ProcessStartMode.detached,
-      );
-    } on Object {
-      // Ignore if xdg-open is unavailable in headless/minimal environments.
-    }
+    await _openExternalUrl(trimmed);
   }
 
   /// Actions of the Ask AI "Programme & schedule" card.
@@ -960,22 +961,18 @@ class RadioHomeState extends State<RadioHome> {
   Future<void> _lookupSong(String provider, String title) async {
     final url = lookupSongUrl(provider, title);
     if (!isSafeStreamUrl(url)) return;
-    try {
-      await Process.start('xdg-open', [url], mode: ProcessStartMode.detached);
-    } on Object {
-      // Ignore if xdg-open is unavailable in headless/minimal environments.
-    }
+    await _openExternalUrl(url);
   }
 
   String _musicExportPath(String fileName) {
-    final home = Platform.environment['HOME'] ?? '';
+    final home = userHome();
     // never a shared /tmp: without a home folder the export fails (callers catch it)
-    if (!home.startsWith('/') || home == '/') {
+    if (home.isEmpty || home == '/' || home == r'C:\') {
       throw const FileSystemException('No home folder for the export');
     }
-    final musicDir = Directory('$home/Music');
+    final musicDir = Directory(p.join(home, 'Music'));
     final base = musicDir.existsSync() ? musicDir.path : home;
-    return '$base/$fileName';
+    return p.join(base, fileName);
   }
 
   void _exportSongsCsv() {

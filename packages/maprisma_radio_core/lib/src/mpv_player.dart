@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' as ffi;
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:maprisma_core_kit/files.dart';
@@ -10,6 +12,190 @@ import 'safe_net.dart';
 import 'station.dart';
 import 'stream_relay.dart';
 import 'topic_search.dart';
+
+/// IPC transport abstraction for mpv JSON IPC (UNIX domain socket on Linux/macOS,
+/// Windows named pipe via `kernel32.dll` on Windows).
+abstract class _MpvIpc {
+  Stream<String> get lines;
+  void writeLine(String line);
+  Future<void> flush();
+  void destroy();
+}
+
+final class _UnixSocketIpc implements _MpvIpc {
+  _UnixSocketIpc(this._socket) {
+    _socket.done.ignore();
+    lines = _socket.cast<List<int>>().transform(const BoundedLineSplitter(maxMpvIpcLineBytes));
+  }
+
+  static Future<_UnixSocketIpc> connect(String path) async {
+    final sock = await Socket.connect(
+      InternetAddress(path, type: InternetAddressType.unix),
+      0,
+      timeout: const Duration(milliseconds: 500),
+    );
+    return _UnixSocketIpc(sock);
+  }
+
+  final Socket _socket;
+  @override
+  late final Stream<String> lines;
+
+  @override
+  void writeLine(String line) => _socket.write(line);
+
+  @override
+  Future<void> flush() => _socket.flush();
+
+  @override
+  void destroy() => _socket.destroy();
+}
+
+typedef _CreateFileWNative =
+    ffi.IntPtr Function(
+      ffi.Pointer<ffi.Uint16> lpFileName,
+      ffi.Uint32 dwDesiredAccess,
+      ffi.Uint32 dwShareMode,
+      ffi.Pointer<ffi.Void> lpSecurityAttributes,
+      ffi.Uint32 dwCreationDisposition,
+      ffi.Uint32 dwFlagsAndAttributes,
+      ffi.IntPtr hTemplateFile,
+    );
+typedef _CreateFileWDart =
+    int Function(
+      ffi.Pointer<ffi.Uint16> lpFileName,
+      int dwDesiredAccess,
+      int dwShareMode,
+      ffi.Pointer<ffi.Void> lpSecurityAttributes,
+      int dwCreationDisposition,
+      int dwFlagsAndAttributes,
+      int hTemplateFile,
+    );
+typedef _ReadWriteFileNative =
+    ffi.Int32 Function(
+      ffi.IntPtr hFile,
+      ffi.Pointer<ffi.Uint8> lpBuffer,
+      ffi.Uint32 nNumberOfBytesToReadOrWrite,
+      ffi.Pointer<ffi.Uint32> lpNumberOfBytesReadOrWritten,
+      ffi.Pointer<ffi.Void> lpOverlapped,
+    );
+typedef _ReadWriteFileDart =
+    int Function(
+      int hFile,
+      ffi.Pointer<ffi.Uint8> lpBuffer,
+      int nNumberOfBytesToReadOrWrite,
+      ffi.Pointer<ffi.Uint32> lpNumberOfBytesReadOrWritten,
+      ffi.Pointer<ffi.Void> lpOverlapped,
+    );
+typedef _CloseHandleNative = ffi.Int32 Function(ffi.IntPtr hObject);
+typedef _CloseHandleDart = int Function(int hObject);
+
+final class _WindowsPipeIpc implements _MpvIpc {
+  _WindowsPipeIpc._(this._handle, this._receivePort, this._readerIsolate) {
+    lines = _bytesController.stream.transform(const BoundedLineSplitter(maxMpvIpcLineBytes));
+    _receivePort.listen((msg) {
+      if (msg is Uint8List) {
+        if (!_bytesController.isClosed) _bytesController.add(msg);
+      } else if (msg == null) {
+        unawaited(_bytesController.close());
+      }
+    });
+  }
+
+  static const _invalidHandle = -1;
+  static const _genericRead = 0x80000000;
+  static const _genericWrite = 0x40000000;
+  static const _openExisting = 3;
+
+  static final ffi.DynamicLibrary _k32 = ffi.DynamicLibrary.open('kernel32.dll');
+  static final _createFileW = _k32.lookupFunction<_CreateFileWNative, _CreateFileWDart>('CreateFileW');
+  static final _readFile = _k32.lookupFunction<_ReadWriteFileNative, _ReadWriteFileDart>('ReadFile');
+  static final _writeFile = _k32.lookupFunction<_ReadWriteFileNative, _ReadWriteFileDart>('WriteFile');
+  static final _closeHandle = _k32.lookupFunction<_CloseHandleNative, _CloseHandleDart>('CloseHandle');
+  static final _malloc = _k32.lookupFunction<
+      ffi.Pointer<ffi.Void> Function(ffi.IntPtr, ffi.Uint32, ffi.IntPtr),
+      ffi.Pointer<ffi.Void> Function(int, int, int)>('HeapAlloc');
+  static final _getProcessHeap = _k32.lookupFunction<ffi.IntPtr Function(), int Function()>('GetProcessHeap');
+  static final _free = _k32.lookupFunction<ffi.Int32 Function(ffi.IntPtr, ffi.Uint32, ffi.Pointer<ffi.Void>), int Function(int, int, ffi.Pointer<ffi.Void>)>('HeapFree');
+
+  static ffi.Pointer<ffi.Uint8> _alloc(int bytes) => _malloc(_getProcessHeap(), 0, bytes).cast<ffi.Uint8>();
+  static void _dealloc(ffi.Pointer<ffi.Void> ptr) => _free(_getProcessHeap(), 0, ptr);
+
+  static Future<_WindowsPipeIpc?> connect(String pipePath) async {
+    final units = pipePath.codeUnits;
+    final ptr = _alloc((units.length + 1) * 2).cast<ffi.Uint16>();
+    int handle;
+    try {
+      final slice = ptr.asTypedList(units.length + 1);
+      slice.setAll(0, units);
+      slice[units.length] = 0;
+      handle = _createFileW(ptr, _genericRead | _genericWrite, 0, ffi.nullptr, _openExisting, 0, 0);
+    } finally {
+      _dealloc(ptr.cast());
+    }
+    if (handle == _invalidHandle || handle == 0) return null;
+
+    final port = ReceivePort();
+    final iso = await Isolate.spawn(_readLoop, (handle, port.sendPort));
+    return _WindowsPipeIpc._(handle, port, iso);
+  }
+
+  static void _readLoop((int, SendPort) args) {
+    final (handle, send) = args;
+    final buf = _alloc(4096);
+    final bytesReadPtr = _alloc(4).cast<ffi.Uint32>();
+    try {
+      while (true) {
+        final ok = _readFile(handle, buf, 4096, bytesReadPtr, ffi.nullptr);
+        final count = bytesReadPtr.value;
+        if (ok == 0 || count == 0) break;
+        send.send(Uint8List.fromList(buf.asTypedList(count)));
+      }
+    } finally {
+      _dealloc(buf.cast());
+      _dealloc(bytesReadPtr.cast());
+      send.send(null);
+    }
+  }
+
+  final int _handle;
+  final ReceivePort _receivePort;
+  final Isolate _readerIsolate;
+  final _bytesController = StreamController<List<int>>();
+  bool _closed = false;
+
+  @override
+  late final Stream<String> lines;
+
+  @override
+  void writeLine(String line) {
+    if (_closed) return;
+    final encoded = utf8.encode(line);
+    if (encoded.isEmpty) return;
+    final buf = _alloc(encoded.length);
+    final writtenPtr = _alloc(4).cast<ffi.Uint32>();
+    try {
+      buf.asTypedList(encoded.length).setAll(0, encoded);
+      _writeFile(_handle, buf, encoded.length, writtenPtr, ffi.nullptr);
+    } finally {
+      _dealloc(buf.cast());
+      _dealloc(writtenPtr.cast());
+    }
+  }
+
+  @override
+  Future<void> flush() async {}
+
+  @override
+  void destroy() {
+    if (_closed) return;
+    _closed = true;
+    _closeHandle(_handle);
+    _readerIsolate.kill(priority: Isolate.immediate);
+    _receivePort.close();
+    unawaited(_bytesController.close());
+  }
+}
 
 /// Playback lifecycle status of the live internet radio stream.
 enum PlaybackStatus { stopped, connecting, buffering, playing, paused, error }
@@ -248,7 +434,7 @@ class MpvRadioPlayer implements RadioPlayer {
   PlaybackSnapshot _snapshot;
 
   Process? _process;
-  Socket? _socket;
+  _MpvIpc? _socket;
   StreamSubscription<String>? _socketSub;
   Future<bool>? _starting;
   Timer? _reconnectTimer;
@@ -282,6 +468,7 @@ class MpvRadioPlayer implements RadioPlayer {
   /// Only inside this account's own 0700 folder (never a link): a shared or foreign
   /// folder may hold another user's sockets, which are neither contacted nor deleted.
   static Future<void> cleanupOrphanSockets(String dirPath) async {
+    if (!Platform.isLinux) return;
     try {
       if (FileSystemEntity.typeSync(dirPath, followLinks: false) ==
           FileSystemEntityType.notFound) {
@@ -373,26 +560,33 @@ class MpvRadioPlayer implements RadioPlayer {
     await _teardownProcess();
     if (_disposed) return false;
 
-    final sockFile = File(socketPath);
-    try {
-      makePrivateFolder(sockFile.parent.path);
-      // the IPC socket controls mpv: its folder must be this account's own 0700 folder
-      requirePrivateFolder(sockFile.parent.path);
-    } on Object {
-      _emit(
-        _snapshot.copyWith(
-          status: PlaybackStatus.error,
-          errorMessage: /*i18n*/ 'The runtime folder for mpv is not private',
-        ),
-      );
-      return false;
-    }
-    if (FileSystemEntity.typeSync(socketPath, followLinks: false) !=
-        FileSystemEntityType.notFound) {
+    final isWinPipe = Platform.isWindows;
+    final ipcPath = isWinPipe && !socketPath.startsWith(r'\\.\pipe\')
+        ? r'\\.\pipe\maprisma-radio-' + p.basename(socketPath)
+        : socketPath;
+
+    if (!isWinPipe) {
+      final sockFile = File(ipcPath);
       try {
-        sockFile.deleteSync();
+        makePrivateFolder(sockFile.parent.path);
+        // the IPC socket controls mpv: its folder must be this account's own 0700 folder
+        requirePrivateFolder(sockFile.parent.path);
       } on Object {
-        // Ignore stale socket cleanup errors.
+        _emit(
+          _snapshot.copyWith(
+            status: PlaybackStatus.error,
+            errorMessage: /*i18n*/ 'The runtime folder for mpv is not private',
+          ),
+        );
+        return false;
+      }
+      if (FileSystemEntity.typeSync(ipcPath, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        try {
+          sockFile.deleteSync();
+        } on Object {
+          // Ignore stale socket cleanup errors.
+        }
       }
     }
 
@@ -400,7 +594,7 @@ class MpvRadioPlayer implements RadioPlayer {
     try {
       proc = await Process.start(
         exe,
-        mpvArguments(socketPath: socketPath, volume: _snapshot.volume, muted: _snapshot.muted),
+        mpvArguments(socketPath: ipcPath, volume: _snapshot.volume, muted: _snapshot.muted),
         environment: mpvEnvironment(Platform.environment),
         includeParentEnvironment: false,
       );
@@ -436,20 +630,18 @@ class MpvRadioPlayer implements RadioPlayer {
       }),
     );
 
-    Socket? connected;
+    _MpvIpc? connected;
     final deadline = DateTime.now().add(const Duration(seconds: 4));
     while (DateTime.now().isBefore(deadline) &&
         !_disposed &&
         identical(_process, proc)) {
       try {
-        connected = await Socket.connect(
-          InternetAddress(socketPath, type: InternetAddressType.unix),
-          0,
-          timeout: const Duration(milliseconds: 500),
-        );
-        break;
+        connected = isWinPipe
+            ? await _WindowsPipeIpc.connect(ipcPath)
+            : await _UnixSocketIpc.connect(ipcPath);
+        if (connected != null) break;
       } on Object {
-        // Socket not created or listening yet.
+        // Socket/pipe not created or listening yet.
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
@@ -469,12 +661,8 @@ class MpvRadioPlayer implements RadioPlayer {
     }
 
     final sock = connected;
-    sock.done.ignore(); // a write to an exited mpv surfaces on the read side, never unhandled
     _socket = sock;
-    _socketSub = sock
-        .cast<List<int>>()
-        .transform(const BoundedLineSplitter(maxMpvIpcLineBytes))
-        .listen(
+    _socketSub = sock.lines.listen(
           _onIpcLine,
           onError: (_) {
             if (!identical(_socket, sock)) return;
@@ -508,7 +696,7 @@ class MpvRadioPlayer implements RadioPlayer {
       'request_id': _requestId++,
     });
     try {
-      sock.write('$payload\n');
+      sock.writeLine('$payload\n');
     } on Object {
       // Handled by socket onDone/onError.
     }
@@ -1065,7 +1253,7 @@ class MpvRadioPlayer implements RadioPlayer {
     _socket = null;
     if (sock != null) {
       try {
-        sock.write(
+        sock.writeLine(
           '${jsonEncode({
             'command': ['quit'],
           })}\n',
@@ -1088,8 +1276,9 @@ class MpvRadioPlayer implements RadioPlayer {
       }
     }
 
-    if (FileSystemEntity.typeSync(socketPath, followLinks: false) !=
-        FileSystemEntityType.notFound) {
+    if (!Platform.isWindows &&
+        FileSystemEntity.typeSync(socketPath, followLinks: false) !=
+            FileSystemEntityType.notFound) {
       try {
         File(socketPath).deleteSync();
       } on Object {
