@@ -97,6 +97,7 @@ final class _WindowsPipeIpc implements _MpvIpc {
       if (msg is Uint8List) {
         if (!_bytesController.isClosed) _bytesController.add(msg);
       } else if (msg == null) {
+        _receivePort.close();
         unawaited(_bytesController.close());
       }
     });
@@ -106,20 +107,49 @@ final class _WindowsPipeIpc implements _MpvIpc {
   static const _genericRead = 0x80000000;
   static const _genericWrite = 0x40000000;
   static const _openExisting = 3;
+  static const _fileFlagOverlapped = 0x40000000;
+  static const _securitySqosPresent = 0x00100000;
+  static const _errorIoPending = 997;
+  static const _heapZeroMemory = 0x00000008;
 
   static final ffi.DynamicLibrary _k32 = ffi.DynamicLibrary.open('kernel32.dll');
   static final _createFileW = _k32.lookupFunction<_CreateFileWNative, _CreateFileWDart>('CreateFileW');
   static final _readFile = _k32.lookupFunction<_ReadWriteFileNative, _ReadWriteFileDart>('ReadFile');
   static final _writeFile = _k32.lookupFunction<_ReadWriteFileNative, _ReadWriteFileDart>('WriteFile');
   static final _closeHandle = _k32.lookupFunction<_CloseHandleNative, _CloseHandleDart>('CloseHandle');
+  static final _getLastError = _k32.lookupFunction<ffi.Uint32 Function(), int Function()>('GetLastError');
+  static final _createEventW = _k32.lookupFunction<
+      ffi.IntPtr Function(ffi.Pointer<ffi.Void>, ffi.Int32, ffi.Int32, ffi.Pointer<ffi.Void>),
+      int Function(ffi.Pointer<ffi.Void>, int, int, ffi.Pointer<ffi.Void>)>('CreateEventW');
+  static final _getOverlappedResult = _k32.lookupFunction<
+      ffi.Int32 Function(ffi.IntPtr, ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Uint32>, ffi.Int32),
+      int Function(int, ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Uint32>, int)>('GetOverlappedResult');
+  static final _cancelIoEx = _k32.lookupFunction<
+      ffi.Int32 Function(ffi.IntPtr, ffi.Pointer<ffi.Void>),
+      int Function(int, ffi.Pointer<ffi.Void>)>('CancelIoEx');
   static final _malloc = _k32.lookupFunction<
-      ffi.Pointer<ffi.Void> Function(ffi.IntPtr, ffi.Uint32, ffi.IntPtr),
+      ffi.Pointer<ffi.Void> Function(ffi.IntPtr, ffi.Uint32, ffi.Size),
       ffi.Pointer<ffi.Void> Function(int, int, int)>('HeapAlloc');
   static final _getProcessHeap = _k32.lookupFunction<ffi.IntPtr Function(), int Function()>('GetProcessHeap');
-  static final _free = _k32.lookupFunction<ffi.Int32 Function(ffi.IntPtr, ffi.Uint32, ffi.Pointer<ffi.Void>), int Function(int, int, ffi.Pointer<ffi.Void>)>('HeapFree');
+  static final _free = _k32.lookupFunction<
+      ffi.Int32 Function(ffi.IntPtr, ffi.Uint32, ffi.Pointer<ffi.Void>),
+      int Function(int, int, ffi.Pointer<ffi.Void>)>('HeapFree');
 
-  static ffi.Pointer<ffi.Uint8> _alloc(int bytes) => _malloc(_getProcessHeap(), 0, bytes).cast<ffi.Uint8>();
-  static void _dealloc(ffi.Pointer<ffi.Void> ptr) => _free(_getProcessHeap(), 0, ptr);
+  static ffi.Pointer<ffi.Uint8> _alloc(int bytes) {
+    final ptr = _malloc(_getProcessHeap(), _heapZeroMemory, bytes).cast<ffi.Uint8>();
+    if (ptr == ffi.nullptr) throw StateError('HeapAlloc failed ($bytes bytes)');
+    return ptr;
+  }
+
+  static void _dealloc(ffi.Pointer<ffi.Void> ptr) {
+    if (ptr != ffi.nullptr) _free(_getProcessHeap(), 0, ptr);
+  }
+
+  static ffi.Pointer<ffi.Void> _makeOverlapped(int eventHandle) {
+    final ov = _alloc(32); // 64-bit OVERLAPPED is 32 bytes; hEvent is at offset 24.
+    ov.asTypedList(32).buffer.asByteData().setInt64(24, eventHandle, Endian.host);
+    return ov.cast();
+  }
 
   static Future<_WindowsPipeIpc?> connect(String pipePath) async {
     final units = pipePath.codeUnits;
@@ -129,29 +159,52 @@ final class _WindowsPipeIpc implements _MpvIpc {
       final slice = ptr.asTypedList(units.length + 1);
       slice.setAll(0, units);
       slice[units.length] = 0;
-      handle = _createFileW(ptr, _genericRead | _genericWrite, 0, ffi.nullptr, _openExisting, 0, 0);
+      handle = _createFileW(
+        ptr,
+        _genericRead | _genericWrite,
+        0,
+        ffi.nullptr,
+        _openExisting,
+        _fileFlagOverlapped | _securitySqosPresent,
+        0,
+      );
     } finally {
       _dealloc(ptr.cast());
     }
     if (handle == _invalidHandle || handle == 0) return null;
 
     final port = ReceivePort();
-    final iso = await Isolate.spawn(_readLoop, (handle, port.sendPort));
-    return _WindowsPipeIpc._(handle, port, iso);
+    try {
+      final iso = await Isolate.spawn(_readLoop, (handle, port.sendPort));
+      return _WindowsPipeIpc._(handle, port, iso);
+    } catch (_) {
+      port.close();
+      _closeHandle(handle);
+      rethrow;
+    }
   }
 
   static void _readLoop((int, SendPort) args) {
     final (handle, send) = args;
     final buf = _alloc(4096);
     final bytesReadPtr = _alloc(4).cast<ffi.Uint32>();
+    final event = _createEventW(ffi.nullptr, 1, 0, ffi.nullptr);
+    final ov = _makeOverlapped(event);
     try {
-      while (true) {
-        final ok = _readFile(handle, buf, 4096, bytesReadPtr, ffi.nullptr);
+      while (event != 0) {
+        bytesReadPtr.value = 0;
+        final ok = _readFile(handle, buf, 4096, bytesReadPtr, ov);
+        if (ok == 0) {
+          if (_getLastError() != _errorIoPending) break;
+          if (_getOverlappedResult(handle, ov, bytesReadPtr, 1) == 0) break;
+        }
         final count = bytesReadPtr.value;
-        if (ok == 0 || count == 0) break;
+        if (count == 0) break;
         send.send(Uint8List.fromList(buf.asTypedList(count)));
       }
     } finally {
+      _dealloc(ov);
+      if (event != 0) _closeHandle(event);
       _dealloc(buf.cast());
       _dealloc(bytesReadPtr.cast());
       send.send(null);
@@ -174,10 +227,26 @@ final class _WindowsPipeIpc implements _MpvIpc {
     if (encoded.isEmpty) return;
     final buf = _alloc(encoded.length);
     final writtenPtr = _alloc(4).cast<ffi.Uint32>();
+    final event = _createEventW(ffi.nullptr, 1, 0, ffi.nullptr);
+    final ov = _makeOverlapped(event);
     try {
+      if (event == 0) return;
       buf.asTypedList(encoded.length).setAll(0, encoded);
-      _writeFile(_handle, buf, encoded.length, writtenPtr, ffi.nullptr);
+      var offset = 0;
+      while (offset < encoded.length) {
+        writtenPtr.value = 0;
+        final ok = _writeFile(_handle, buf + offset, encoded.length - offset, writtenPtr, ov);
+        if (ok == 0) {
+          if (_getLastError() != _errorIoPending) break;
+          if (_getOverlappedResult(_handle, ov, writtenPtr, 1) == 0) break;
+        }
+        final n = writtenPtr.value;
+        if (n == 0) break;
+        offset += n;
+      }
     } finally {
+      _dealloc(ov);
+      if (event != 0) _closeHandle(event);
       _dealloc(buf.cast());
       _dealloc(writtenPtr.cast());
     }
@@ -190,6 +259,7 @@ final class _WindowsPipeIpc implements _MpvIpc {
   void destroy() {
     if (_closed) return;
     _closed = true;
+    _cancelIoEx(_handle, ffi.nullptr);
     _closeHandle(_handle);
     _readerIsolate.kill(priority: Isolate.immediate);
     _receivePort.close();
