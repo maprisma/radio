@@ -8,6 +8,7 @@ const Set<String> _stringSettings = {
   'language',
   'appearance',
   'corners',
+  'skin',
   'map_skin',
   'last_view',
   'ai_share_favorites_helper',

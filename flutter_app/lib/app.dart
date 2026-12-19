@@ -8,6 +8,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:maprisma_core_kit/process.dart' as kit show ProcessRunner;
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:maprisma_ui/screenshot.dart';
+import 'package:maprisma_ui/skin.dart';
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
 import 'package:maprisma_ui/window_style.dart' show withWindowAlpha;
@@ -91,6 +92,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     },
   );
   Map<String, dynamic> get look => _looks.look;
+  GlobalSkinWatcher? _globalSkin;
   MprisBridge? _mpris;
   bool _busy = false;
   bool _windowVisible = true;
@@ -209,6 +211,10 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     _windowPlace.start();
     _windowSize.start();
     _looks.start();
+    if (widget.relook != null) {
+      _globalSkin = GlobalSkinWatcher(env: widget.windowEnvironment)
+        ..addListener(_onGlobalSkinChanged);
+    }
 
     // Handle cold-start `--control play` immediately (do not wait for a visible frame!).
     final coldControl = _extractControlArg(widget.words);
@@ -354,6 +360,8 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     _windowSize.dispose();
     _windowPlace.dispose();
     _looks.dispose();
+    _globalSkin?.removeListener(_onGlobalSkinChanged);
+    _globalSkin?.dispose();
     _events.dispose();
     super.dispose();
   }
@@ -377,13 +385,32 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     }
   }
 
-  ThemeData theme(Brightness platform, double radius) => appearanceTheme(
-        platform,
-        look['colors'] as Map? ?? {},
-        radius,
-        settings['appearance'] as String? ?? 'desktop',
-        fonts: look['fonts'] as Map?,
+  String get _effectiveSkin => resolveAppSkin(
+        settings[skinKey] as String?,
+        globalSkin: _globalSkin?.value ??
+            (widget.relook == null && widget.windowEnvironment == null
+                ? 'native'
+                : null),
+        env: widget.windowEnvironment,
       );
+
+  ThemeData theme(Brightness platform, double radius) => applySkin(
+        appearanceTheme(
+          platform,
+          look['colors'] as Map? ?? {},
+          radius,
+          settings['appearance'] as String? ?? 'desktop',
+          fonts: look['fonts'] as Map?,
+        ),
+        _effectiveSkin,
+        radius: radius,
+      );
+
+  void _onGlobalSkinChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _titlebar();
+  }
 
   void _titlebar() => unawaited(_titlebarSync.sync());
 
@@ -438,7 +465,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     if (key == 'ai_token_hint' && value != false) {
       model.resetTokenHintDismissed();
     }
-    if (key == 'appearance') _titlebar();
+    if (key == 'appearance' || key == skinKey) _titlebar();
   }
 
   // --- F12 ------------------------------------------------------------------

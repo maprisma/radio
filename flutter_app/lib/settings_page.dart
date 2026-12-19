@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:maprisma_ui/settings.dart';
+import 'package:maprisma_ui/skin.dart';
 import 'package:maprisma_ui/update.dart';
 
 import 'ai_destination.dart';
@@ -487,6 +488,19 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                       ('square', tr('Square')),
                     ],
                     onChanged: (v) => onSetting('corners', v),
+                  ),
+                  SettingsChoice<String>(
+                    key: const ValueKey('settings-skin'),
+                    title: tr('App skin'),
+                    description: tr(
+                      'Visual accent for cards and borders; Follow Maprisma uses the global skin, Native keeps your desktop theme untouched.',
+                    ),
+                    value: normalizeAppSkin(settings[skinKey] as String?),
+                    choices: [
+                      for (final s in perAppSkins) (s, skinLabel(s, tr)),
+                    ],
+                    swatch: (s) => skinStyle(s)?.accent,
+                    onChanged: (v) => onSetting(skinKey, v),
                   ),
                   SettingsToggle(
                     title: tr('F12 takes a screenshot'),
