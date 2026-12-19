@@ -78,6 +78,22 @@ String? _validMediaUrl(String? raw) {
   return trimmed;
 }
 
+String? _canonicalYouTubeWatchUrl(String contributionId, String webUrl) {
+  final id = contributionId.trim();
+  if (id.startsWith('yt_') && id.length == 14) {
+    final vid = id.substring(3);
+    if (RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(vid)) {
+      return 'https://www.youtube.com/watch?v=$vid';
+    }
+  }
+  final uri = Uri.tryParse(webUrl.trim());
+  final v = uri?.queryParameters['v']?.trim() ?? '';
+  if (RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(v)) {
+    return 'https://www.youtube.com/watch?v=$v';
+  }
+  return null;
+}
+
 /// Shared progress key across iTunes episode search and RSS feed playback.
 /// Prefers the normalized audio enclosure URL so both sources share one bookmark.
 String podcastProgressKey(AudioContribution contribution) {
@@ -225,6 +241,14 @@ class PodcastProgress {
     this.durationSec = 0,
     this.completed = false,
     required this.updatedAtIso,
+    this.contributionId = '',
+    this.title = '',
+    this.broadcaster = '',
+    this.showTitle = '',
+    this.audioUrl = '',
+    this.coverUrl = '',
+    this.webUrl = '',
+    this.providerId = '',
   });
 
   final String key;
@@ -232,6 +256,14 @@ class PodcastProgress {
   final double durationSec;
   final bool completed;
   final String updatedAtIso;
+  final String contributionId;
+  final String title;
+  final String broadcaster;
+  final String showTitle;
+  final String audioUrl;
+  final String coverUrl;
+  final String webUrl;
+  final String providerId;
 
   double get fraction {
     if (completed) return 1.0;
@@ -244,6 +276,40 @@ class PodcastProgress {
       positionSec >= 5.0 &&
       (durationSec <= 0 || positionSec < durationSec);
 
+  /// Reconstructs a playable [AudioContribution] if enough metadata was stored.
+  AudioContribution? toContribution() {
+    final id = contributionId.isNotEmpty ? contributionId : key;
+    if (title.isEmpty) return null;
+    if (providerId == 'youtube_audio') {
+      final watchUrl = _canonicalYouTubeWatchUrl(id, webUrl);
+      if (watchUrl == null) return null;
+      return AudioContribution(
+        id: id,
+        title: title,
+        broadcaster: broadcaster,
+        showTitle: showTitle,
+        durationSec: durationSec > 0 ? durationSec.round() : 0,
+        audioUrl: '',
+        coverUrl: _validMediaUrl(coverUrl) ?? '',
+        webUrl: watchUrl,
+        providerId: 'youtube_audio',
+      );
+    }
+    final safeAudio = _validMediaUrl(audioUrl);
+    if (safeAudio == null) return null;
+    return AudioContribution(
+      id: id,
+      title: title,
+      broadcaster: broadcaster,
+      showTitle: showTitle,
+      durationSec: durationSec > 0 ? durationSec.round() : 0,
+      audioUrl: safeAudio,
+      coverUrl: _validMediaUrl(coverUrl) ?? '',
+      webUrl: _validHttpsUrl(webUrl) ?? '',
+      providerId: providerId.isNotEmpty ? providerId : 'podcast_rss',
+    );
+  }
+
   Map<String, Object?> toJson() => {
     'key': key,
     'positionSec': double.parse(positionSec.toStringAsFixed(1)),
@@ -251,6 +317,14 @@ class PodcastProgress {
       'durationSec': double.parse(durationSec.toStringAsFixed(1)),
     if (completed) 'completed': true,
     'updatedAtIso': updatedAtIso,
+    if (contributionId.isNotEmpty) 'contributionId': contributionId,
+    if (title.isNotEmpty) 'title': title,
+    if (broadcaster.isNotEmpty) 'broadcaster': broadcaster,
+    if (showTitle.isNotEmpty) 'showTitle': showTitle,
+    if (audioUrl.isNotEmpty) 'audioUrl': audioUrl,
+    if (coverUrl.isNotEmpty) 'coverUrl': coverUrl,
+    if (webUrl.isNotEmpty) 'webUrl': webUrl,
+    if (providerId.isNotEmpty) 'providerId': providerId,
   };
 
   static PodcastProgress? fromJson(Object? raw) {
@@ -266,6 +340,14 @@ class PodcastProgress {
       durationSec: dur < 0 ? 0.0 : dur,
       completed: raw['completed'] == true,
       updatedAtIso: updated,
+      contributionId: _capText(raw['contributionId']?.toString(), 160),
+      title: _capText(raw['title']?.toString(), 140),
+      broadcaster: _capText(raw['broadcaster']?.toString(), 80),
+      showTitle: _capText(raw['showTitle']?.toString(), 100),
+      audioUrl: _validMediaUrl(raw['audioUrl']?.toString()) ?? '',
+      coverUrl: _validMediaUrl(raw['coverUrl']?.toString()) ?? '',
+      webUrl: _validHttpsUrl(raw['webUrl']?.toString()) ?? '',
+      providerId: _capText(raw['providerId']?.toString(), 40),
     );
   }
 }
@@ -733,6 +815,15 @@ class PodcastStore {
   PodcastProgress? progressFor(AudioContribution contribution) =>
       _progress[podcastProgressKey(contribution)];
 
+  /// Unfinished, resumable episodes with playable metadata, newest first.
+  List<PodcastProgress> get resumableEntries {
+    final list = [
+      for (final p in _progress.values)
+        if (p.canResume && p.toContribution() != null) p,
+    ]..sort((a, b) => b.updatedAtIso.compareTo(a.updatedAtIso));
+    return list;
+  }
+
   void load() {
     _subscriptions.clear();
     _progress.clear();
@@ -813,12 +904,27 @@ class PodcastStore {
         ? durationSec
         : contribution.durationSec.toDouble();
     final clampedPos = dur > 0 ? positionSec.clamp(0.0, dur) : positionSec;
+    final isYouTube = contribution.providerId == 'youtube_audio';
+    final ytWatchUrl = isYouTube
+        ? _canonicalYouTubeWatchUrl(contribution.id, contribution.webUrl)
+        : null;
     final entry = PodcastProgress(
       key: key,
       positionSec: clampedPos,
       durationSec: dur,
       completed: false,
       updatedAtIso: _clock().toUtc().toIso8601String(),
+      contributionId: _capText(contribution.id, 160),
+      title: _capText(contribution.title, 140),
+      broadcaster: _capText(contribution.broadcaster, 80),
+      showTitle: _capText(contribution.showTitle, 100),
+      // Never persist temporary resolved YouTube media URLs; reconstruct via canonical watch URL.
+      audioUrl: isYouTube ? '' : (_validMediaUrl(contribution.audioUrl) ?? ''),
+      coverUrl: _validMediaUrl(contribution.coverUrl) ?? '',
+      webUrl: isYouTube
+          ? (ytWatchUrl ?? '')
+          : (_validHttpsUrl(contribution.webUrl) ?? ''),
+      providerId: _capText(contribution.providerId, 40),
     );
     _progress[key] = entry;
     _pruneProgress();

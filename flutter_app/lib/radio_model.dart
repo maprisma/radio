@@ -814,6 +814,13 @@ class RadioModel extends ChangeNotifier {
     _syncContinentFilter();
     _applyFilter();
     notifyListeners();
+    if (view.isPools &&
+        services.autoLoadCatalog &&
+        selectedKnowledgePool != null &&
+        !_poolItemsCache.containsKey(selectedKnowledgePool!.id) &&
+        !_poolLoading) {
+      unawaited(refreshSelectedKnowledgePool());
+    }
   }
 
   void setContinentOnly(bool only) {
@@ -1156,6 +1163,67 @@ class RadioModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  List<AudioContribution> clearTopicQueueWithUndo() {
+    final snapshot = _topicQueue.clearWithSnapshot();
+    if (snapshot.isNotEmpty) {
+      _lastPlannedBatchIds = const [];
+      notifyListeners();
+    }
+    return snapshot;
+  }
+
+  void restoreTopicQueue(List<AudioContribution> items) {
+    if (items.isEmpty) return;
+    _topicQueue.restoreAll(items);
+    notifyListeners();
+  }
+
+  void reorderTopicQueue(int oldIndex, int newIndex) {
+    _topicQueue.reorder(oldIndex, newIndex);
+    notifyListeners();
+  }
+
+  AudioContribution? get prevQueuedEpisode {
+    if (!_playback.isOnDemand || _playback.contribution == null) return null;
+    final c = _playback.contribution!;
+    return _topicQueue.previousBefore(
+      c.id,
+      progressKey: podcastProgressKey(c),
+    );
+  }
+
+  AudioContribution? get nextQueuedEpisode {
+    if (!_playback.isOnDemand || _playback.contribution == null) return null;
+    final c = _playback.contribution!;
+    final next = _topicQueue.nextAfter(
+      c.id,
+      progressKey: podcastProgressKey(c),
+    );
+    if (next != null) return next;
+    final inQueue =
+        _topicQueue.contains(c.id) ||
+        _topicQueue.items.any(
+          (q) => podcastProgressKey(q) == podcastProgressKey(c),
+        );
+    if (!inQueue && _topicQueue.items.isNotEmpty) {
+      return _topicQueue.items.first;
+    }
+    return null;
+  }
+
+  Future<AudioContribution?> stepQueue(int delta) async {
+    final picked = delta < 0 ? prevQueuedEpisode : nextQueuedEpisode;
+    if (picked == null) return null;
+    await playContribution(picked);
+    return picked;
+  }
+
+  Future<bool> playQueueStart() async {
+    if (_topicQueue.items.isEmpty) return false;
+    await playContribution(_topicQueue.items.first);
+    return true;
+  }
+
   // --- Podcasts (subscriptions, directory search, RSS feeds, resume) ---
   String _podcastQuery = '';
   String _podcastMode = 'shows'; // 'shows' | 'episodes'
@@ -1188,6 +1256,8 @@ class RadioModel extends ChangeNotifier {
 
   PodcastProgress? podcastProgressFor(AudioContribution c) =>
       _podcasts.progressFor(c);
+
+  List<PodcastProgress> get resumableEpisodes => _podcasts.resumableEntries;
 
   void _flushPodcastProgress() {
     final last = _lastConfirmedOnDemand;
@@ -1734,11 +1804,12 @@ class RadioModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Plans a timed listening session from the selected pool inbox and adds
-  /// picked episodes to the Listening Queue without evicting existing items.
-  ({PlannedListeningSession plan, int addedCount, int addedDurationSec})
-  planAndEnqueuePoolSession(int targetMinutes) {
-    final candidates = selectedPoolAllItems;
+  ({
+    PlannedListeningSession plan,
+    Map<String, double> resumeByKey,
+  })
+  _computePoolSessionPlan(int targetMinutes) {
+    final candidates = selectedPoolFilteredItems;
     final completedKeys = <String>{};
     final resumeByKey = <String, double>{};
     for (final item in candidates) {
@@ -1762,11 +1833,47 @@ class RadioModel extends ChangeNotifier {
       alreadyQueuedKeys: alreadyQueuedKeys,
       resumePositionSecByKey: resumeByKey,
     );
+    return (plan: plan, resumeByKey: resumeByKey);
+  }
+
+  int get freeTopicQueueSlots =>
+      (_topicQueue.maxItems - _topicQueue.items.length).clamp(0, _topicQueue.maxItems);
+
+  /// Previews a timed listening session using the currently visible pool items
+  /// without mutating the Listening Queue, capped to available free queue slots.
+  PlannedListeningSession previewPoolSession(int targetMinutes) {
+    final full = _computePoolSessionPlan(targetMinutes).plan;
+    final free = freeTopicQueueSlots;
+    if (free <= 0 || full.items.length <= free) return full;
+    final capped = full.items.take(free).toList();
+    final totalSec = capped.fold<int>(0, (sum, item) => sum + item.durationSec);
+    return PlannedListeningSession(
+      items: capped,
+      totalDurationSec: totalSec,
+      skippedUnknownDuration: full.skippedUnknownDuration,
+    );
+  }
+
+  /// Plans a timed listening session from the selected pool inbox (respecting
+  /// active filters) and adds picked episodes to the Listening Queue without
+  /// evicting existing items.
+  ({
+    PlannedListeningSession plan,
+    int addedCount,
+    int addedDurationSec,
+    AudioContribution? firstAdded,
+  })
+  planAndEnqueuePoolSession(int targetMinutes) {
+    final computed = _computePoolSessionPlan(targetMinutes);
+    final plan = computed.plan;
+    final resumeByKey = computed.resumeByKey;
     final addedIds = _topicQueue.addBatchNonEvicting(plan.items);
     final addedSet = addedIds.toSet();
     var addedDurSec = 0;
+    AudioContribution? firstAdded;
     for (final item in plan.items) {
       if (!addedSet.contains(item.id)) continue;
+      firstAdded ??= item;
       final key = podcastProgressKey(item);
       final resumePos = (resumeByKey[key] ?? 0.0).clamp(
         0.0,
@@ -1785,6 +1892,7 @@ class RadioModel extends ChangeNotifier {
       plan: plan,
       addedCount: addedIds.length,
       addedDurationSec: addedDurSec,
+      firstAdded: firstAdded,
     );
   }
 

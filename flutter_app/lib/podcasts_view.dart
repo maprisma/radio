@@ -13,11 +13,13 @@ class PodcastsView extends StatefulWidget {
     required this.model,
     required this.onPlayContribution,
     required this.onToggleQueue,
+    this.searchFocusNode,
   });
 
   final RadioModel model;
   final ValueChanged<AudioContribution> onPlayContribution;
   final ValueChanged<AudioContribution> onToggleQueue;
+  final FocusNode? searchFocusNode;
 
   @override
   State<PodcastsView> createState() => _PodcastsViewState();
@@ -73,6 +75,110 @@ class _PodcastsViewState extends State<PodcastsView> {
     widget.model.setPodcastQuery(_searchCtrl.text, immediate: true);
   }
 
+  Future<void> _openAddRssDialog() async {
+    final ctrl = TextEditingController();
+    String? error;
+    final url = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          key: const ValueKey('podcast-add-rss-dialog'),
+          title: Text(tr('Add RSS feed')),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: TextField(
+              key: const ValueKey('podcast-rss-url-input'),
+              controller: ctrl,
+              autofocus: true,
+              decoration: InputDecoration(
+                labelText: tr('HTTPS RSS feed URL'),
+                hintText: 'https://example.org/feed.xml',
+                errorText: error,
+              ),
+              onSubmitted: (_) {
+                final raw = ctrl.text.trim();
+                if (!raw.toLowerCase().startsWith('https://')) {
+                  setDialogState(
+                    () => error = tr(
+                      'Only public https:// podcast RSS feed URLs are supported.',
+                    ),
+                  );
+                  return;
+                }
+                Navigator.of(ctx).pop(raw);
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(tr('Cancel')),
+            ),
+            FilledButton(
+              key: const ValueKey('podcast-rss-submit'),
+              onPressed: () {
+                final raw = ctrl.text.trim();
+                if (!raw.toLowerCase().startsWith('https://')) {
+                  setDialogState(
+                    () => error = tr(
+                      'Only public https:// podcast RSS feed URLs are supported.',
+                    ),
+                  );
+                  return;
+                }
+                Navigator.of(ctx).pop(raw);
+              },
+              child: Text(tr('Add feed')),
+            ),
+          ],
+        ),
+      ),
+    );
+    ctrl.dispose();
+    if (url == null || !mounted) return;
+    widget.model.setPodcastMode('shows');
+    widget.model.setPodcastQuery(url, immediate: true);
+  }
+
+  Future<void> _openAddYouTubeDialog() async {
+    final ctrl = TextEditingController();
+    final url = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const ValueKey('podcast-add-youtube-dialog'),
+        title: Text(tr('Follow YouTube channel')),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: TextField(
+            key: const ValueKey('podcast-youtube-url-input'),
+            controller: ctrl,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: tr('Channel URL or @handle'),
+              hintText: 'https://www.youtube.com/@handle',
+            ),
+            onSubmitted: (_) => Navigator.of(ctx).pop(ctrl.text.trim()),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(tr('Cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey('podcast-youtube-submit'),
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: Text(tr('Follow')),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (url == null || url.isEmpty || !mounted) return;
+    widget.model.setPodcastMode('youtube');
+    unawaited(widget.model.openYouTubeChannelInput(url));
+  }
+
   String _fmtDuration(int? sec) {
     if (sec == null || sec <= 0) return '';
     final m = sec ~/ 60;
@@ -125,6 +231,7 @@ class _PodcastsViewState extends State<PodcastsView> {
                 child: TextField(
                   key: const ValueKey('podcast-search-input'),
                   controller: _searchCtrl,
+                  focusNode: widget.searchFocusNode,
                   onSubmitted: (_) => _submitSearch(),
                   onChanged: (v) {
                     if (v.trim().isEmpty) model.setPodcastQuery('');
@@ -208,6 +315,33 @@ class _PodcastsViewState extends State<PodcastsView> {
                   onChanged: (v) {
                     if (v != null) model.setPodcastLanguage(v);
                   },
+                ),
+              OutlinedButton.icon(
+                key: const ValueKey('podcast-add-rss'),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                ),
+                onPressed: _openAddRssDialog,
+                icon: const Icon(Icons.rss_feed_rounded, size: 16),
+                label: Text(tr('RSS')),
+              ),
+              if (ytEnabled)
+                OutlinedButton.icon(
+                  key: const ValueKey('podcast-add-youtube'),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                  ),
+                  onPressed: _openAddYouTubeDialog,
+                  icon: const Icon(Icons.ondemand_video_rounded, size: 16),
+                  label: Text(tr('Add channel')),
                 ),
             ],
           ),
@@ -697,12 +831,34 @@ class _PodcastsViewState extends State<PodcastsView> {
                 ),
               if (progress != null && progress.canResume)
                 Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: Chip(
-                    visualDensity: VisualDensity.compact,
-                    labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  padding: const EdgeInsets.only(right: 4),
+                  child: FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                    ),
+                    onPressed: () {
+                      if (playing &&
+                          model.playback.status == PlaybackStatus.playing) {
+                        unawaited(model.pausePlayback());
+                      } else if (playing &&
+                          model.playback.status == PlaybackStatus.paused) {
+                        unawaited(model.resumePlayback());
+                      } else {
+                        widget.onPlayContribution(ep);
+                      }
+                    },
+                    icon: Icon(
+                      playing && model.playback.status == PlaybackStatus.playing
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                      size: 16,
+                    ),
                     label: Text(
-                      _fmtPos(progress.positionSec),
+                      trf('Resume · {0}', [_fmtPos(progress.positionSec)]),
                       style: const TextStyle(fontSize: 11),
                     ),
                   ),
@@ -716,34 +872,39 @@ class _PodcastsViewState extends State<PodcastsView> {
                 ),
                 onPressed: () => widget.onToggleQueue(queuedItem ?? ep),
               ),
-              IconButton(
-                tooltip: tr('Play'),
-                icon: ep.providerId == 'youtube_audio' &&
-                        model.youtubeResolvingVideoId != null &&
-                        model.youtubeResolvingVideoId ==
-                            extractYouTubeVideoId(ep.id)
-                    ? const SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : Icon(
-                        playing && model.playback.status == PlaybackStatus.playing
-                            ? Icons.pause_circle_filled_rounded
-                            : Icons.play_circle_filled_rounded,
-                        size: 26,
-                        color: scheme.primary,
-                      ),
-                onPressed: () {
-                  if (playing && model.playback.status == PlaybackStatus.playing) {
-                    unawaited(model.pausePlayback());
-                  } else if (playing && model.playback.status == PlaybackStatus.paused) {
-                    unawaited(model.resumePlayback());
-                  } else {
-                    widget.onPlayContribution(ep);
-                  }
-                },
-              ),
+              if (progress == null || !progress.canResume)
+                IconButton(
+                  tooltip: tr('Play'),
+                  icon: ep.providerId == 'youtube_audio' &&
+                          model.youtubeResolvingVideoId != null &&
+                          model.youtubeResolvingVideoId ==
+                              extractYouTubeVideoId(ep.id)
+                      ? const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(
+                          playing &&
+                                  model.playback.status ==
+                                      PlaybackStatus.playing
+                              ? Icons.pause_circle_filled_rounded
+                              : Icons.play_circle_filled_rounded,
+                          size: 26,
+                          color: scheme.primary,
+                        ),
+                  onPressed: () {
+                    if (playing &&
+                        model.playback.status == PlaybackStatus.playing) {
+                      unawaited(model.pausePlayback());
+                    } else if (playing &&
+                        model.playback.status == PlaybackStatus.paused) {
+                      unawaited(model.resumePlayback());
+                    } else {
+                      widget.onPlayContribution(ep);
+                    }
+                  },
+                ),
             ],
           ),
           if (ep.summary.isNotEmpty) ...[

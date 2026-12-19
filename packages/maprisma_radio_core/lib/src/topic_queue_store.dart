@@ -35,6 +35,32 @@ class TopicQueueStore {
     return _items[idx + 1];
   }
 
+  /// Returns the contribution immediately preceding [id] (or [progressKey])
+  /// in the queue, or null.
+  AudioContribution? previousBefore(String id, {String? progressKey}) {
+    var idx = indexOf(id);
+    if (idx < 0 && progressKey != null && progressKey.isNotEmpty) {
+      idx = _items.indexWhere((c) => podcastProgressKey(c) == progressKey);
+    }
+    if (idx <= 0) return null;
+    return _items[idx - 1];
+  }
+
+  /// Reorders an item inside the queue (Flutter ReorderableListView semantics).
+  void reorder(int oldIndex, int newIndex) {
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (oldIndex < 0 ||
+        oldIndex >= _items.length ||
+        newIndex < 0 ||
+        newIndex >= _items.length ||
+        oldIndex == newIndex) {
+      return;
+    }
+    final moved = _items.removeAt(oldIndex);
+    _items.insert(newIndex, moved);
+    save();
+  }
+
   /// Loads queued contributions from disk. Safe on missing or corrupt files.
   List<AudioContribution> load() {
     _items.clear();
@@ -139,6 +165,44 @@ class TopicQueueStore {
     final removed = before - _items.length;
     if (removed > 0) save();
     return removed;
+  }
+
+  /// Clears all items from the queue and returns a snapshot for Undo.
+  List<AudioContribution> clearWithSnapshot() {
+    if (_items.isEmpty) return const [];
+    final snapshot = List<AudioContribution>.from(_items);
+    _items.clear();
+    save();
+    return snapshot;
+  }
+
+  /// Restores missing snapshot items at the front while keeping any items
+  /// added after Clear (deduped by ID and capped at [maxItems]). When the
+  /// merged queue exceeds [maxItems], newly added entries are preserved first
+  /// and snapshot items fill the remaining budget.
+  void restoreAll(Iterable<AudioContribution> items) {
+    final existing = List<AudioContribution>.from(_items);
+    final newUnique = <AudioContribution>[];
+    final seen = <String>{};
+    for (final c in existing) {
+      if (newUnique.length >= maxItems) break;
+      if (seen.add(c.id)) {
+        newUnique.add(c);
+      }
+    }
+    final budget = (maxItems - newUnique.length).clamp(0, maxItems);
+    final restored = <AudioContribution>[];
+    for (final c in items) {
+      if (restored.length >= budget) break;
+      if (seen.add(c.id)) {
+        restored.add(c);
+      }
+    }
+    _items
+      ..clear()
+      ..addAll(restored)
+      ..addAll(newUnique);
+    save();
   }
 
   /// Clears all items from the queue.

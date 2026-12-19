@@ -52,7 +52,11 @@ class MprisBridge {
     }
   }
 
-  void update(PlaybackSnapshot snap) {
+  void update(
+    PlaybackSnapshot snap, {
+    bool canGoNext = true,
+    bool canGoPrevious = true,
+  }) {
     final status = switch (snap.status) {
       PlaybackStatus.playing ||
       PlaybackStatus.connecting ||
@@ -62,11 +66,19 @@ class MprisBridge {
       PlaybackStatus.stopped || PlaybackStatus.error => 'Stopped',
     };
     final st = snap.station;
+    final contrib = snap.contribution;
     String trackId = '/org/mpris/MediaPlayer2/TrackList/NoTrack';
     String title = '';
     String artist = '';
     String album = '';
-    if (st != null) {
+    if (snap.isOnDemand && contrib != null) {
+      final safe = contrib.id.replaceAll(RegExp(r'[^A-Za-z0-9]'), '_');
+      trackId =
+          '/com/maprisma/radio/episode/${safe.isEmpty ? 'episode' : safe.substring(0, safe.length > 64 ? 64 : safe.length)}';
+      title = contrib.title;
+      artist = contrib.broadcaster;
+      album = contrib.showTitle;
+    } else if (st != null) {
       final safe = st.uuid.replaceAll(RegExp(r'[^A-Za-z0-9]'), '_');
       trackId =
           '/com/maprisma/radio/station/${safe.isEmpty ? 'station' : safe.substring(0, safe.length > 64 ? 64 : safe.length)}';
@@ -89,6 +101,8 @@ class MprisBridge {
             'artist': artist,
             'album': album,
             'volume': vol,
+            'canGoNext': canGoNext,
+            'canGoPrevious': canGoPrevious,
           })
           .catchError((Object _) {
             // Safe no-op in headless widget tests without native runner.

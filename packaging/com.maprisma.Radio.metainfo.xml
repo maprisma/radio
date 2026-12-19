@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.11.0" date="2026-12-19">
+      <description>
+        <p>Major usability redesign with a responsive Navigation Rail (Explore, Library, Topics, Podcasts, Pools, Schedule, Ask AI), Explore 3D Globe / 2D Map / List modes with Region dropdown and Map options popover, non-interrupting station preview cards with double-click playback, Library with Continue Listening, a dedicated reorderable Up Next queue with merge-safe Clear Undo, Knowledge Pool session preview, persistent Now Playing bar and LiveCaptionStrip across every workspace including Mini-player, MPRIS on-demand queue navigation, and Linux/Windows release parity.</p>
+      </description>
+    </release>
     <release version="0.10.8" date="2026-12-19">
       <description>
         <p>Add global and per-app App Skin support.</p>

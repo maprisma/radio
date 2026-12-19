@@ -12,10 +12,13 @@ import 'package:path/path.dart' as p;
 import 'ask_ai_view.dart';
 import 'earth_globe.dart';
 import 'favorites_panel.dart';
+import 'help_page.dart';
 import 'knowledge_pools_view.dart';
+import 'library_view.dart';
 import 'live_caption_strip.dart';
 import 'now_playing_bar.dart';
 import 'osm_map.dart';
+import 'podcasts_view.dart';
 import 'programme_answer_card.dart';
 import 'programme_dialog.dart';
 import 'radio_model.dart';
@@ -23,18 +26,19 @@ import 'schedule_editor.dart';
 import 'schedule_page.dart';
 import 'scroll_row.dart';
 import 'settings_page.dart';
+import 'station_badge.dart';
 import 'station_drawer.dart';
 import 'station_menu.dart';
 import 'theme.dart';
-import 'help_page.dart';
-import 'podcasts_view.dart';
 import 'topic_search_view.dart';
+import 'up_next_panel.dart';
 
-/// Main Maprisma Radio workspace: responsive top search & category filter bar,
-/// resizable Favorites rail, center interactive 3D Earth globe, resizable station drawer,
-/// and responsive floating Now Playing bar. Scales from the window minimum
-/// (600×540 incl. header bar, linux/runner) up to 4K; tab and chip rows scroll
-/// sideways when narrow.
+enum _RightPanelMode { stations, queue, favorites }
+
+/// Main Maprisma Audio Atlas workspace: responsive Navigation Rail, contextual
+/// workspace header (Explore 3D/2D/List + Region + Genre), optional single
+/// right-hand context panel (Stations / Up Next / Favorites), beacon preview
+/// card, and persistent LiveCaptionStrip + NowPlayingBar across all views.
 class RadioHome extends StatefulWidget {
   const RadioHome({
     super.key,
@@ -62,54 +66,50 @@ class RadioHomeState extends State<RadioHome> {
   final _globeController = EarthGlobeController();
   final _osmController = OsmMapController();
   final _searchController = TextEditingController();
-  final _searchFocus = FocusNode();
+  final _searchFocus = FocusNode(debugLabel: 'explore-search');
+  final _topicSearchFocus = FocusNode(debugLabel: 'topic-search');
+  final _podcastSearchFocus = FocusNode(debugLabel: 'podcast-search');
+  final _librarySearchFocus = FocusNode(debugLabel: 'library-search');
+  int _librarySearchTrigger = 0;
 
   bool _showSettings = false;
+  String? _settingsInitialCategory;
   bool _showSchedule = false;
   bool _showHelp = false;
   bool _smallView = false;
-  bool _smallShowStations = false;
-  bool _favoritesOpen = true;
-  bool _drawerOpen = false;
-  bool _narrowInitialized = false;
-  bool _isNarrowStage = false;
+  int _smallTab = 0; // 0 = Favorites, 1 = Stations, 2 = Up Next
+  bool _liveCaptionHidden = false;
+  _RightPanelMode? _rightPanel;
+  double _rightPanelWidth = 332.0;
   int _askAiPromptTrigger = 0;
+  String _lastMapViewId = 'atlas';
+  String _last2dViewId = 'world';
+  RadioStation? _previewStation;
 
   bool get _hideMap => widget.settings['hide_map'] == true;
-
-  /// One key per view tab, so the active tab can be scrolled into sight.
-  final _tabKeys = <String, GlobalKey>{};
-  String? _tabShown;
-
-  // Draggable side panel widths on wide windows.
-  double _favoritesWidth = 288.0;
-  double _drawerWidth = 332.0;
 
   @override
   void initState() {
     super.initState();
-    final savedFavOpen = widget.settings['favorites_open'];
-    if (savedFavOpen is bool) _favoritesOpen = savedFavOpen;
-    final savedDrawerOpen = widget.settings['drawer_open'];
-    if (savedDrawerOpen is bool) _drawerOpen = savedDrawerOpen;
     _smallView = widget.settings['start_small_view'] == true;
-    _smallShowStations =
-        widget.model.favorites.isEmpty && savedFavOpen == false;
-    final savedLeftW = widget.settings['left_width'];
-    if (savedLeftW is num && savedLeftW >= 180 && savedLeftW <= 600) {
-      _favoritesWidth = savedLeftW.toDouble();
+    if (widget.settings['drawer_open'] == true) {
+      _rightPanel = _RightPanelMode.stations;
     }
     final savedRightW = widget.settings['right_width'];
-    if (savedRightW is num && savedRightW >= 200 && savedRightW <= 640) {
-      _drawerWidth = savedRightW.toDouble();
+    if (savedRightW is num && savedRightW >= 220 && savedRightW <= 640) {
+      _rightPanelWidth = savedRightW.toDouble();
     }
     final savedView = widget.settings['last_view'] as String?;
     if (savedView != null && savedView != widget.model.activeViewId) {
       final view = viewTabFromId(savedView);
       if (!view.isAskAi || widget.settings['ai_enabled'] != false) {
         widget.model.setActiveView(view.id);
-        if (!view.isGlobe && !view.isNonMap) {
-          _osmController.jumpTo(view.centerLat, view.centerLon, view.osmZoom);
+        if (!view.isNonMap) {
+          _lastMapViewId = view.id;
+          if (!view.isGlobe) {
+            _last2dViewId = view.id;
+            _osmController.jumpTo(view.centerLat, view.centerLon, view.osmZoom);
+          }
         }
       }
     }
@@ -129,6 +129,9 @@ class RadioHomeState extends State<RadioHome> {
     _osmController.dispose();
     _searchController.dispose();
     _searchFocus.dispose();
+    _topicSearchFocus.dispose();
+    _podcastSearchFocus.dispose();
+    _librarySearchFocus.dispose();
     super.dispose();
   }
 
@@ -136,12 +139,24 @@ class RadioHomeState extends State<RadioHome> {
     if (mounted) setState(() {});
   }
 
+  bool get _isRightPanelVisible {
+    if (_smallView) return false;
+    if (_showHelp || _showSettings || _showSchedule) {
+      return _rightPanel == _RightPanelMode.queue;
+    }
+    if (_rightPanel == null) return false;
+    final mapHiddenOrNonMap =
+        _hideMap || widget.model.effectiveActiveView(widget.settings).isNonMap;
+    return !(mapHiddenOrNonMap && _rightPanel == _RightPanelMode.stations);
+  }
+
   /// Used by Maprisma's EscFallback (rule 5a): close topmost layer before hiding window.
   bool get hasSidePage =>
       _showHelp ||
       _showSettings ||
       _showSchedule ||
-      (!_smallView && _drawerOpen && (!_hideMap || _favoritesOpen)) ||
+      _previewStation != null ||
+      _isRightPanelVisible ||
       widget.model.filter.query.isNotEmpty;
 
   void back() {
@@ -157,9 +172,17 @@ class RadioHomeState extends State<RadioHome> {
       setState(() => _showSchedule = false);
       return;
     }
-    if (!_smallView && _drawerOpen && (!_hideMap || _favoritesOpen)) {
-      setState(() => _drawerOpen = false);
-      widget.model.selectCluster(null);
+    if (_previewStation != null) {
+      setState(() => _previewStation = null);
+      return;
+    }
+    if (_isRightPanelVisible) {
+      final wasStations = _rightPanel == _RightPanelMode.stations;
+      setState(() => _rightPanel = null);
+      if (wasStations) {
+        widget.model.selectCluster(null);
+        widget.onSetting('drawer_open', false);
+      }
       return;
     }
     if (widget.model.filter.query.isNotEmpty) {
@@ -168,26 +191,13 @@ class RadioHomeState extends State<RadioHome> {
     }
   }
 
-  void _toggleHideMap() {
-    final next = !_hideMap;
-    if (next && !_favoritesOpen && !_drawerOpen) {
-      setState(() {
-        if (widget.model.favorites.isNotEmpty) {
-          _favoritesOpen = true;
-        } else {
-          _drawerOpen = true;
-        }
-      });
-    }
-    widget.onSetting('hide_map', next);
-  }
-
   void resetForClose() {
-    if (_showHelp || _showSettings || _showSchedule) {
+    if (_showHelp || _showSettings || _showSchedule || _previewStation != null) {
       setState(() {
         _showHelp = false;
         _showSettings = false;
         _showSchedule = false;
+        _previewStation = null;
       });
     }
   }
@@ -196,15 +206,22 @@ class RadioHomeState extends State<RadioHome> {
     for (var i = 0; i < words.length; i++) {
       if (words[i] == '--page' && i + 1 < words.length) {
         if (words[i + 1] == 'settings') {
-          setState(() {
-            _showSchedule = false;
-            _showSettings = true;
-          });
+          _openSettingsCategory(null);
         } else if (words[i + 1] == 'schedule') {
           openSchedulePage();
         }
       }
     }
+  }
+
+  void _openSettingsCategory(String? category) {
+    setState(() {
+      _smallView = false;
+      _showHelp = false;
+      _showSchedule = false;
+      _settingsInitialCategory = category;
+      _showSettings = true;
+    });
   }
 
   bool _isTextInputFocused() {
@@ -230,6 +247,19 @@ class RadioHomeState extends State<RadioHome> {
     }
     final wasNonOsm =
         widget.model.activeView.isGlobe || widget.model.activeView.isNonMap;
+    setState(() {
+      _smallView = false;
+      _showSettings = false;
+      _showSchedule = false;
+      _showHelp = false;
+      _previewStation = null;
+      if (!view.isNonMap) {
+        _lastMapViewId = view.id;
+        if (!view.isGlobe) {
+          _last2dViewId = view.id;
+        }
+      }
+    });
     widget.model.setActiveView(view.id);
     widget.onSetting('last_view', view.id);
     if (!view.isGlobe && !view.isNonMap) {
@@ -250,6 +280,128 @@ class RadioHomeState extends State<RadioHome> {
         );
       }
     }
+  }
+
+  void _openExplore() {
+    _selectView(_lastMapViewId);
+  }
+
+  void _setExploreMode(String mode) {
+    if (mode == 'list') {
+      setState(() {
+        _previewStation = null;
+        if (_rightPanel == _RightPanelMode.stations) {
+          _rightPanel = null;
+        }
+      });
+      widget.onSetting('hide_map', true);
+      if (widget.model.activeView.isNonMap) {
+        _selectView(_lastMapViewId);
+      }
+      return;
+    }
+    widget.onSetting('hide_map', false);
+    if (mode == 'atlas') {
+      _selectView('atlas');
+    } else {
+      _selectView(_last2dViewId);
+    }
+  }
+
+  void _toggleRightPanel(_RightPanelMode mode) {
+    setState(() {
+      if (_rightPanel == mode) {
+        _rightPanel = null;
+        if (mode == _RightPanelMode.stations) {
+          widget.model.selectCluster(null);
+          widget.onSetting('drawer_open', false);
+        }
+      } else {
+        _rightPanel = mode;
+        if (mode == _RightPanelMode.stations) {
+          widget.onSetting('drawer_open', true);
+        }
+      }
+    });
+  }
+
+  void _openQueuePanel() {
+    if (_smallView) {
+      setState(() => _smallTab = 2);
+      return;
+    }
+    setState(() {
+      _rightPanel = _RightPanelMode.queue;
+    });
+  }
+
+  void _toggleTranslationButton() {
+    if (widget.model.liveTranslationActive && _liveCaptionHidden) {
+      setState(() => _liveCaptionHidden = false);
+      return;
+    }
+    if (!widget.model.liveTranslationActive) {
+      setState(() => _liveCaptionHidden = false);
+    }
+    widget.model.toggleLiveTranslation();
+  }
+
+  void _focusContextualSearch() {
+    if (_smallView) {
+      setState(() => _smallTab = 1);
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _searchFocus.requestFocus(),
+      );
+      return;
+    }
+    if (_showSettings || _showSchedule || _showHelp) {
+      setState(() {
+        _showSettings = false;
+        _showSchedule = false;
+        _showHelp = false;
+      });
+      _openExplore();
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _searchFocus.requestFocus(),
+      );
+      return;
+    }
+    final view = widget.model.effectiveActiveView(widget.settings);
+    if (view.isTopics) {
+      _topicSearchFocus.requestFocus();
+    } else if (view.isPodcasts) {
+      _podcastSearchFocus.requestFocus();
+    } else if (view.isLibrary) {
+      setState(() => _librarySearchTrigger++);
+    } else if (!view.isNonMap) {
+      _searchFocus.requestFocus();
+    } else {
+      _openExplore();
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _searchFocus.requestFocus(),
+      );
+    }
+  }
+
+  void _resetAllStationFilters() {
+    _searchController.clear();
+    widget.model.clearFilters();
+  }
+
+  void _clearQueueWithUndo() {
+    final snapshot = widget.model.clearTopicQueueWithUndo();
+    if (snapshot.isEmpty || !mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(trf('Cleared {0} item(s) from Up Next', [snapshot.length])),
+          action: SnackBarAction(
+            label: tr('Undo'),
+            onPressed: () => widget.model.restoreTopicQueue(snapshot),
+          ),
+        ),
+      );
   }
 
   void _openAskAi({RadioAiCategory? category, String? prompt}) {
@@ -289,23 +441,22 @@ class RadioHomeState extends State<RadioHome> {
     widget.model.applyAiStationAction(action);
     widget.onSetting('last_view', 'atlas');
     setState(() {
-      _drawerOpen = true;
-      if (_isNarrowStage) _favoritesOpen = false;
+      _lastMapViewId = 'atlas';
+      if (!_hideMap) {
+        _rightPanel = _RightPanelMode.stations;
+      }
     });
   }
 
   bool _onKey(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
-    if (_showSettings || _showSchedule || _showHelp) return false;
     if (ModalRoute.of(context)?.isCurrent != true) return false;
     final keys = HardwareKeyboard.instance;
     final logical = event.logicalKey;
 
-    // Ctrl+F focuses search bar; Ctrl+1..9 switch Atlas 3D, World, Continent, and Topics tabs;
-    // Ctrl+0 opens Ask AI when enabled.
     if (keys.isControlPressed && !keys.isAltPressed && !keys.isMetaPressed) {
       if (logical == LogicalKeyboardKey.keyF) {
-        _searchFocus.requestFocus();
+        _focusContextualSearch();
         return true;
       }
       if (logical == LogicalKeyboardKey.digit0) {
@@ -315,32 +466,42 @@ class RadioHomeState extends State<RadioHome> {
         }
         return false;
       }
-      const tabDigits = [
-        LogicalKeyboardKey.digit1,
-        LogicalKeyboardKey.digit2,
-        LogicalKeyboardKey.digit3,
-        LogicalKeyboardKey.digit4,
-        LogicalKeyboardKey.digit5,
-        LogicalKeyboardKey.digit6,
-        LogicalKeyboardKey.digit7,
-        LogicalKeyboardKey.digit8,
-        LogicalKeyboardKey.digit9,
-      ];
-      final idx = tabDigits.indexOf(logical);
-      if (idx >= 0 && idx < radioViewTabs.length) {
-        _selectView(radioViewTabs[idx].id);
+      if (logical == LogicalKeyboardKey.digit1) {
+        _openExplore();
+        return true;
+      }
+      if (logical == LogicalKeyboardKey.digit2) {
+        _selectView('library');
+        return true;
+      }
+      if (logical == LogicalKeyboardKey.digit3) {
+        _selectView('topics');
+        return true;
+      }
+      if (logical == LogicalKeyboardKey.digit4) {
+        _selectView('podcasts');
+        return true;
+      }
+      if (logical == LogicalKeyboardKey.digit5) {
+        _selectView('pools');
+        return true;
+      }
+      if (logical == LogicalKeyboardKey.digit6) {
+        openSchedulePage();
         return true;
       }
       return false;
     }
 
+    if (_showSettings || _showSchedule || _showHelp) return false;
+
     if (keys.isAltPressed && !keys.isControlPressed && !keys.isMetaPressed) {
       if (logical == LogicalKeyboardKey.arrowLeft) {
-        unawaited(_stepStation(-1));
+        unawaited(_stepTransport(-1));
         return true;
       }
       if (logical == LogicalKeyboardKey.arrowRight) {
-        unawaited(_stepStation(1));
+        unawaited(_stepTransport(1));
         return true;
       }
     }
@@ -352,21 +513,22 @@ class RadioHomeState extends State<RadioHome> {
 
     final activeView = widget.model.effectiveActiveView(widget.settings);
     final isGlobe = activeView.isGlobe;
-    final isNonMap = activeView.isNonMap;
+    final isNonMap = activeView.isNonMap || _hideMap;
     final skin = _activeSkin(Theme.of(context).brightness);
     final maxOsmZ = skin.maxZoom.toDouble();
 
-    if (logical == LogicalKeyboardKey.f1) {
-      setState(() => _showHelp = true);
-      return true;
-    }
-    if (event.character == '?') {
-      unawaited(_showShortcutsDialog());
+    if (logical == LogicalKeyboardKey.f1 || event.character == '?') {
+      setState(() {
+        _smallView = false;
+        _showSettings = false;
+        _showSchedule = false;
+        _showHelp = true;
+      });
       return true;
     }
     if (event.character == '/' ||
         (logical == LogicalKeyboardKey.slash && !keys.isShiftPressed)) {
-      _searchFocus.requestFocus();
+      _focusContextualSearch();
       return true;
     }
     if (logical == LogicalKeyboardKey.space) {
@@ -390,8 +552,10 @@ class RadioHomeState extends State<RadioHome> {
       return true;
     }
     if (logical == LogicalKeyboardKey.keyX && !keys.isShiftPressed) {
-      _toggleScanMode();
-      return true;
+      if (!widget.model.playback.isOnDemand) {
+        _toggleScanMode();
+        return true;
+      }
     }
     if (logical == LogicalKeyboardKey.keyT && !keys.isShiftPressed) {
       _cycleSleepTimer();
@@ -414,12 +578,12 @@ class RadioHomeState extends State<RadioHome> {
     }
     if (logical == LogicalKeyboardKey.bracketLeft ||
         (logical == LogicalKeyboardKey.keyP && !keys.isShiftPressed)) {
-      unawaited(_stepStation(-1));
+      unawaited(_stepTransport(-1));
       return true;
     }
     if (logical == LogicalKeyboardKey.bracketRight ||
         (logical == LogicalKeyboardKey.keyN && !keys.isShiftPressed)) {
-      unawaited(_stepStation(1));
+      unawaited(_stepTransport(1));
       return true;
     }
     if (logical == LogicalKeyboardKey.keyF && !keys.isShiftPressed) {
@@ -550,10 +714,21 @@ class RadioHomeState extends State<RadioHome> {
     }
   }
 
-  Future<void> _stepStation(int delta) async {
+  Future<void> _stepTransport(int delta) async {
+    if (widget.model.playback.isOnDemand) {
+      await widget.model.stepQueue(delta);
+      return;
+    }
     final picked = await widget.model.stepStation(delta);
     if (!mounted || picked == null) return;
-    _flyToStation(picked, globeMinZoom: 1.9);
+    if (!_smallView &&
+        !_hideMap &&
+        !_showSettings &&
+        !_showSchedule &&
+        !_showHelp &&
+        !widget.model.effectiveActiveView(widget.settings).isNonMap) {
+      _flyToStation(picked, globeMinZoom: 1.9);
+    }
   }
 
   Future<void> _copyActiveTrack() async {
@@ -599,7 +774,6 @@ class RadioHomeState extends State<RadioHome> {
     }
   }
 
-  /// The unified station menu (Favorites, Recent, station list, search results).
   late final StationMenuActions _stationMenu = StationMenuActions(
     isFavorite: (uuid) => widget.model.isFavorite(uuid),
     onPlay: _playAndFly,
@@ -609,7 +783,6 @@ class RadioHomeState extends State<RadioHome> {
     onToggleFavorite: _toggleFavoriteWithUndo,
     onOpenWebsite: (st) => unawaited(_openWebsite(st)),
     onCopyStreamUrl: (st) => unawaited(_copyStreamUrl(st)),
-    // from the station list the favorite's own snapshot (nickname, group) is edited
     onRename: (st) => unawaited(
       showRenameFavoriteDialog(context, widget.model, _favoriteSnapshot(st)),
     ),
@@ -625,15 +798,15 @@ class RadioHomeState extends State<RadioHome> {
     return st;
   }
 
-  /// Opens the Schedule side page (header clock, `--page schedule`, Programme dialog).
   void openSchedulePage() {
     setState(() {
+      _smallView = false;
+      _showHelp = false;
       _showSettings = false;
       _showSchedule = true;
     });
   }
 
-  /// Opens the schedule editor for a new start (optionally for [station]) or [entry].
   Future<ScheduleEntry?> openScheduleEditor({
     RadioStation? station,
     ScheduleEntry? entry,
@@ -691,8 +864,6 @@ class RadioHomeState extends State<RadioHome> {
       );
   }
 
-  /// Station menu "Programme…": the station's guide, or the no-guide state with
-  /// "Schedule a start…" and "Open website".
   Future<void> openProgramme(RadioStation station) async {
     final choice = await showProgrammeDialog(context, widget.model, station);
     if (!mounted) return;
@@ -708,94 +879,29 @@ class RadioHomeState extends State<RadioHome> {
     }
   }
 
-  Future<void> _showShortcutsDialog() async {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final pairs = [
-      ('Space', tr('Play / Pause')),
-      ('S', tr('Stop')),
-      ('M', tr('Mute / Unmute')),
-      ('[  /  ]', tr('Previous / Next station')),
-      ('R', tr('Surprise me')),
-      ('F', tr('Favorite')),
-      ('C', tr('Copy song title')),
-      ('X', tr('Scan mode (12s preview)')),
-      ('T', tr('Sleep timer')),
-      ('1–9', tr('Play favorite slot')),
-      ('Ctrl+1–9', tr('Switch map tab')),
-      ('Ctrl+9', tr('Topic Search')),
-      ('Ctrl+0', tr('Ask AI')),
-      ('/  ·  Ctrl+F', tr('Search stations')),
-      ('B', tr('Toggle borders')),
-      ('0  ·  Home', tr('Reset view')),
-      ('+  /  −', tr('Zoom in / out')),
-    ];
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(tr('Keyboard shortcuts')),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 360),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final pair in pairs)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: scheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(5),
-                            border: Border.all(color: scheme.outlineVariant),
-                          ),
-                          child: Text(
-                            pair.$1,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              fontFamily: monoFont(context),
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            pair.$2,
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(tr('Close')),
-          ),
-        ],
-      ),
-    );
-  }
-
   void flyToStation(RadioStation station) =>
       _flyToStation(station, globeMinZoom: 1.9);
+
+  bool get _isOnVisibleMap =>
+      !_smallView &&
+      !_hideMap &&
+      !_showSettings &&
+      !_showSchedule &&
+      !_showHelp &&
+      !widget.model.effectiveActiveView(widget.settings).isNonMap;
+
+  void flyToStationIfOnMap(RadioStation station) {
+    if (_isOnVisibleMap) {
+      _flyToStation(station, globeMinZoom: 1.9);
+    }
+  }
 
   void _flyToStation(RadioStation station, {double globeMinZoom = 1.9}) {
     if (!station.hasValidGeo) return;
     var view = widget.model.effectiveActiveView(widget.settings);
     if (view.isNonMap) {
-      widget.model.setActiveView('atlas');
-      widget.onSetting('last_view', 'atlas');
+      widget.model.setActiveView(_lastMapViewId);
+      widget.onSetting('last_view', _lastMapViewId);
       view = widget.model.effectiveActiveView(widget.settings);
     }
     if (view.isGlobe) {
@@ -805,13 +911,14 @@ class RadioHomeState extends State<RadioHome> {
         zoom: math.max(_globeController.camera.zoom, globeMinZoom),
       );
     } else {
-      // If viewing a different continent with continent-only filter, switch smoothly there.
       if (widget.model.continentOnly &&
           continentViewIds.contains(view.id) &&
           continentViewIds.contains(station.continent) &&
           station.continent != view.id) {
         widget.model.setActiveView(station.continent);
         widget.onSetting('last_view', station.continent);
+        _lastMapViewId = station.continent;
+        _last2dViewId = station.continent;
       }
       final maxZ = _activeSkin(Theme.of(context).brightness).maxZoom.toDouble();
       _osmController.flyTo(
@@ -826,30 +933,52 @@ class RadioHomeState extends State<RadioHome> {
   Future<void> _playFavoriteSlot(int idx) async {
     final st = await widget.model.playFavoriteBySlot(idx);
     if (!mounted || st == null) return;
-    _flyToStation(st, globeMinZoom: 1.8);
+    if (_isOnVisibleMap) {
+      _flyToStation(st, globeMinZoom: 1.8);
+    }
   }
 
   void _playAndFly(RadioStation station) {
+    setState(() => _previewStation = null);
     unawaited(widget.model.playStation(station));
     if (!_smallView &&
         !_hideMap &&
+        !_showSettings &&
+        !_showSchedule &&
+        !_showHelp &&
         !widget.model.effectiveActiveView(widget.settings).isNonMap) {
       _flyToStation(station, globeMinZoom: 1.9);
     }
   }
 
   void _flyOnly(RadioStation station) {
-    if (_smallView) setState(() => _smallView = false);
+    setState(() {
+      _smallView = false;
+      _showSettings = false;
+      _showSchedule = false;
+      _showHelp = false;
+      _previewStation = station;
+    });
     if (_hideMap) widget.onSetting('hide_map', false);
-    _flyToStation(station, globeMinZoom: 2.2);
+    if (widget.model.effectiveActiveView(widget.settings).isNonMap) {
+      _selectView(_lastMapViewId);
+    }
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _flyToStation(station, globeMinZoom: 2.2),
+    );
   }
 
   Future<void> _openExternalUrl(String url) async {
     try {
       if (Platform.isWindows) {
-        await Process.start('rundll32.exe', ['url.dll,FileProtocolHandler', url], mode: ProcessStartMode.detached);
+        await Process.start('rundll32.exe', [
+          'url.dll,FileProtocolHandler',
+          url,
+        ], mode: ProcessStartMode.detached);
       } else {
-        await Process.start('xdg-open', [url], mode: ProcessStartMode.detached);
+        await Process.start('xdg-open', [
+          url,
+        ], mode: ProcessStartMode.detached);
       }
     } on Object {
       // Ignore if browser opener is unavailable in headless/minimal environments.
@@ -868,7 +997,6 @@ class RadioHomeState extends State<RadioHome> {
     await _openExternalUrl(trimmed);
   }
 
-  /// Actions of the Ask AI "Programme & schedule" card.
   late final ProgrammeAskActions _programmeActions = ProgrammeAskActions(
     openSchedule: openSchedulePage,
     editSchedule: (e) => unawaited(openScheduleEditor(entry: e)),
@@ -897,10 +1025,7 @@ class RadioHomeState extends State<RadioHome> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        SnackBar(
-          duration: const Duration(seconds: 2),
-          content: Text(message),
-        ),
+        SnackBar(duration: const Duration(seconds: 2), content: Text(message)),
       );
   }
 
@@ -931,7 +1056,9 @@ class RadioHomeState extends State<RadioHome> {
   void _toggleScanMode() {
     final willScan = !widget.model.scanActive;
     widget.model.toggleScanMode();
-    _showToast(willScan ? tr('Scan mode started (12s)') : tr('Scan mode stopped'));
+    _showToast(
+      willScan ? tr('Scan mode started (12s)') : tr('Scan mode stopped'),
+    );
   }
 
   void _onSortChanged(StationSortMode mode) {
@@ -953,8 +1080,9 @@ class RadioHomeState extends State<RadioHome> {
     final trimmed = title.trim();
     if (trimmed.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: trimmed));
-    final clipped =
-        trimmed.length > 48 ? '${trimmed.substring(0, 48)}…' : trimmed;
+    final clipped = trimmed.length > 48
+        ? '${trimmed.substring(0, 48)}…'
+        : trimmed;
     _showToast(trf('Copied: {0}', [clipped]));
   }
 
@@ -966,7 +1094,6 @@ class RadioHomeState extends State<RadioHome> {
 
   String _musicExportPath(String fileName) {
     final home = userHome();
-    // never a shared /tmp: without a home folder the export fails (callers catch it)
     if (home.isEmpty || home == '/' || home == r'C:\') {
       throw const FileSystemException('No home folder for the export');
     }
@@ -1061,7 +1188,10 @@ class RadioHomeState extends State<RadioHome> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 ListTile(
-                  leading: const Icon(Icons.podcasts_rounded, color: Color(0xFFA78BFA)),
+                  leading: const Icon(
+                    Icons.podcasts_rounded,
+                    color: Color(0xFFA78BFA),
+                  ),
                   title: Text(hub.name),
                   subtitle: Text(hub.locationLabel),
                   onTap: () {
@@ -1099,7 +1229,11 @@ class RadioHomeState extends State<RadioHome> {
         builder: (ctx) => AlertDialog(
           title: Row(
             children: [
-              const Icon(Icons.podcasts_rounded, color: Color(0xFFA78BFA), size: 22),
+              const Icon(
+                Icons.podcasts_rounded,
+                color: Color(0xFFA78BFA),
+                size: 22,
+              ),
               const SizedBox(width: 8),
               Expanded(child: Text(hub.name)),
             ],
@@ -1123,16 +1257,26 @@ class RadioHomeState extends State<RadioHome> {
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       leading: const Icon(Icons.rss_feed_rounded, size: 18),
-                      title: Text(show.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      title: Text(
+                        show.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                       subtitle: show.author.isNotEmpty
-                          ? Text(show.author, maxLines: 1, overflow: TextOverflow.ellipsis)
+                          ? Text(
+                              show.author,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            )
                           : null,
-                      trailing: const Icon(Icons.chevron_right_rounded, size: 18),
+                      trailing: const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                      ),
                       onTap: () {
                         Navigator.of(ctx).pop();
                         widget.model.setPodcastMode('shows');
-                        widget.model.setActiveView('podcasts');
-                        widget.onSetting('last_view', 'podcasts');
+                        _selectView('podcasts');
                         unawaited(widget.model.openPodcastShow(show));
                       },
                     ),
@@ -1152,6 +1296,20 @@ class RadioHomeState extends State<RadioHome> {
   }
 
   void _onClusterTap(GlobeCluster cluster) {
+    if (cluster.count == 1) {
+      final st = cluster.primary;
+      widget.model.selectCluster(null);
+      if (_previewStation?.uuid == st.uuid) {
+        _playAndFly(st);
+      } else {
+        setState(() {
+          _previewStation = st;
+          // Close the right overlay panel so preview actions stay clickable on narrow windows.
+          _rightPanel = null;
+        });
+      }
+      return;
+    }
     final view = widget.model.activeView;
     if (view.isGlobe) {
       _globeController.flyTo(
@@ -1161,9 +1319,7 @@ class RadioHomeState extends State<RadioHome> {
       );
     } else {
       final maxZ = _activeSkin(Theme.of(context).brightness).maxZoom.toDouble();
-      final nextZ = cluster.count == 1
-          ? math.max(_osmController.camera.zoom, 6.0)
-          : math.max(_osmController.camera.zoom + 1.4, 5.5);
+      final nextZ = math.max(_osmController.camera.zoom + 1.4, 5.5);
       _osmController.flyTo(
         cluster.lat,
         cluster.lon,
@@ -1171,22 +1327,20 @@ class RadioHomeState extends State<RadioHome> {
         maxZoom: maxZ,
       );
     }
-    if (cluster.count == 1) {
-      widget.model.selectCluster(null);
-      unawaited(widget.model.playStation(cluster.primary));
-    } else {
-      widget.model.selectCluster(cluster);
-      setState(() {
-        _drawerOpen = true;
-        if (_isNarrowStage) _favoritesOpen = false;
-      });
-    }
+    setState(() {
+      _previewStation = null;
+      _rightPanel = _RightPanelMode.stations;
+    });
+    widget.model.selectCluster(cluster);
   }
 
   Future<void> _surpriseMe() async {
     final picked = await widget.model.playRandom();
     if (!mounted || picked == null) return;
-    _flyToStation(picked, globeMinZoom: 2.1);
+    setState(() => _previewStation = null);
+    if (!_hideMap && !widget.model.effectiveActiveView(widget.settings).isNonMap) {
+      _flyToStation(picked, globeMinZoom: 2.1);
+    }
   }
 
   void _onFavoriteRemoved(int index, RadioStation station) {
@@ -1223,395 +1377,958 @@ class RadioHomeState extends State<RadioHome> {
     RadioCategory.sports => Icons.sports_soccer_rounded,
   };
 
-  Widget _buildToolbar({
-    required double maxWidth,
+  Widget _buildNavRail({
+    required bool extended,
+    required ContinentView activeView,
+    required bool aiOn,
     required ColorScheme scheme,
-    required bool narrowStage,
+    required ThemeData theme,
   }) {
-    final compact = maxWidth < 960;
-    final tight = maxWidth < 520;
-    final iconConstraints = tight
-        ? const BoxConstraints(minWidth: 30, minHeight: 30)
-        : null;
-    final iconPadding = tight ? const EdgeInsets.all(4) : null;
-    final favCount = widget.model.favorites.length;
+    final pendingCount = widget.model.pendingSchedules.length;
+    final exploreActive =
+        !_showHelp && !_showSettings && !_showSchedule && !activeView.isNonMap;
+    final libraryActive =
+        !_showHelp && !_showSettings && !_showSchedule && activeView.isLibrary;
+    final topicsActive =
+        !_showHelp && !_showSettings && !_showSchedule && activeView.isTopics;
+    final podcastsActive =
+        !_showHelp && !_showSettings && !_showSchedule && activeView.isPodcasts;
+    final poolsActive =
+        !_showHelp && !_showSettings && !_showSchedule && activeView.isPools;
+    final askAiActive =
+        !_showHelp && !_showSettings && !_showSchedule && activeView.isAskAi;
 
-    void toggleFavorites() {
-      setState(() {
-        _favoritesOpen = !_favoritesOpen;
-        if (narrowStage && _favoritesOpen) {
-          _drawerOpen = false;
-          widget.model.selectCluster(null);
-        }
-      });
-      widget.onSetting('favorites_open', _favoritesOpen);
+    Widget item({
+      Key? key,
+      required IconData icon,
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+      int badgeCount = 0,
+    }) {
+      final iconWidget = Badge(
+        isLabelVisible: badgeCount > 0,
+        label: Text('$badgeCount'),
+        child: Icon(
+          icon,
+          size: 19,
+          color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
+        ),
+      );
+      if (!extended) {
+        return Tooltip(
+          message: label,
+          child: InkWell(
+            key: key,
+            borderRadius: BorderRadius.circular(10),
+            onTap: onTap,
+            child: Container(
+              height: 40,
+              width: 44,
+              decoration: BoxDecoration(
+                color: selected ? scheme.primary : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              alignment: Alignment.center,
+              child: iconWidget,
+            ),
+          ),
+        );
+      }
+      return InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: selected ? scheme.primary : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            children: [
+              iconWidget,
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected ? scheme.onPrimary : scheme.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
     }
 
-    void toggleDrawer() {
-      setState(() {
-        final effectiveOpen = _drawerOpen && (!narrowStage || !_favoritesOpen);
-        _drawerOpen = !effectiveOpen;
-        if (!_drawerOpen) widget.model.selectCluster(null);
-        if (narrowStage && _drawerOpen) _favoritesOpen = false;
-      });
-      widget.onSetting('drawer_open', _drawerOpen);
-    }
+    return Container(
+      key: const ValueKey('nav-rail'),
+      width: extended ? 176 : 58,
+      padding: EdgeInsets.symmetric(horizontal: extended ? 8 : 7, vertical: 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(cornerSizes(context).radius),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  item(
+                    key: const ValueKey('nav-explore'),
+                    icon: Icons.public_rounded,
+                    label: tr('Explore'),
+                    selected: exploreActive,
+                    onTap: _openExplore,
+                  ),
+                  const SizedBox(height: 3),
+                  item(
+                    key: const ValueKey('view-library'),
+                    icon: Icons.star_rounded,
+                    label: tr('Library'),
+                    selected: libraryActive,
+                    onTap: () => _selectView('library'),
+                  ),
+                  const SizedBox(height: 3),
+                  item(
+                    key: const ValueKey('view-topics'),
+                    icon: Icons.travel_explore_rounded,
+                    label: tr('Topics'),
+                    selected: topicsActive,
+                    onTap: () => _selectView('topics'),
+                  ),
+                  const SizedBox(height: 3),
+                  item(
+                    key: const ValueKey('view-podcasts'),
+                    icon: Icons.podcasts_rounded,
+                    label: tr('Podcasts'),
+                    selected: podcastsActive,
+                    onTap: () => _selectView('podcasts'),
+                  ),
+                  const SizedBox(height: 3),
+                  item(
+                    key: const ValueKey('view-pools'),
+                    icon: Icons.hub_rounded,
+                    label: tr('Pools'),
+                    selected: poolsActive,
+                    onTap: () => _selectView('pools'),
+                  ),
+                  const SizedBox(height: 3),
+                  item(
+                    key: const ValueKey('open-schedule'),
+                    icon: pendingCount > 0
+                        ? Icons.alarm_on_rounded
+                        : Icons.alarm_rounded,
+                    label: tr('Schedule'),
+                    selected: _showSchedule,
+                    badgeCount: pendingCount,
+                    onTap: openSchedulePage,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Divider(height: 12, color: scheme.outlineVariant),
+          if (aiOn) ...[
+            item(
+              key: const ValueKey('view-ask_ai'),
+              icon: Icons.auto_awesome_rounded,
+              label: tr('Ask AI'),
+              selected: askAiActive,
+              onTap: () => _selectView('ask_ai'),
+            ),
+            const SizedBox(height: 3),
+          ],
+          item(
+            key: const ValueKey('toggle-small-view'),
+            icon: Icons.close_fullscreen_rounded,
+            label: tr('Mini-player'),
+            selected: false,
+            onTap: () => setState(() => _smallView = true),
+          ),
+          const SizedBox(height: 3),
+          item(
+            key: const ValueKey('open-help'),
+            icon: Icons.help_outline_rounded,
+            label: tr('Help'),
+            selected: _showHelp,
+            onTap: () => setState(() {
+              _showSettings = false;
+              _showSchedule = false;
+              _showHelp = true;
+            }),
+          ),
+          if (widget.updater case final updater?) ...[
+            const SizedBox(height: 3),
+            UpdateHeaderButton(
+              updater: updater,
+              onOpenSettings: () => _openSettingsCategory(null),
+              language: currentLanguage,
+              compact: !extended,
+            ),
+          ],
+          const SizedBox(height: 3),
+          item(
+            key: const ValueKey('open-settings'),
+            icon: Icons.settings_rounded,
+            label: tr('Settings'),
+            selected: _showSettings,
+            onTap: () => _openSettingsCategory(null),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTopNavStrip({
+    required ContinentView activeView,
+    required bool aiOn,
+    required ColorScheme scheme,
+  }) {
+    final pendingCount = widget.model.pendingSchedules.length;
+    final exploreActive =
+        !_showHelp && !_showSettings && !_showSchedule && !activeView.isNonMap;
+
+    Widget chip({
+      Key? key,
+      required IconData icon,
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+    }) => ChoiceChip(
+      key: key,
+      selected: selected,
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      avatar: Icon(
+        icon,
+        size: 15,
+        color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
+      ),
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          color: selected ? scheme.onPrimary : scheme.onSurface,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+        ),
+      ),
+      backgroundColor: scheme.surfaceContainerLow,
+      selectedColor: scheme.primary,
+      side: BorderSide(
+        color: selected ? scheme.primary : scheme.outlineVariant,
+      ),
+      onSelected: (_) => onTap(),
+    );
 
     return Row(
       children: [
-        if (compact)
-          Tooltip(
-            message: _favoritesOpen
-                ? tr('Hide favorites')
-                : tr('Show favorites'),
-            child: IconButton.outlined(
-              key: const ValueKey('toggle-favorites'),
-              onPressed: toggleFavorites,
-              style: IconButton.styleFrom(
-                backgroundColor: _favoritesOpen
-                    ? scheme.primary.withValues(alpha: 0.14)
-                    : scheme.surfaceContainerLow,
-                side: BorderSide(
-                  color: _favoritesOpen
-                      ? scheme.primary
-                      : scheme.outlineVariant,
-                ),
-              ),
-              icon: Badge(
-                isLabelVisible: favCount > 0,
-                label: Text('$favCount'),
-                child: Icon(
-                  _favoritesOpen
-                      ? Icons.star_rounded
-                      : Icons.star_outline_rounded,
-                  size: 19,
-                ),
-              ),
-            ),
-          )
-        else
-          Tooltip(
-            message: _favoritesOpen
-                ? tr('Hide favorites')
-                : tr('Show favorites'),
-            child: OutlinedButton.icon(
-              key: const ValueKey('toggle-favorites'),
-              onPressed: toggleFavorites,
-              style: OutlinedButton.styleFrom(
-                backgroundColor: _favoritesOpen
-                    ? scheme.primary.withValues(alpha: 0.12)
-                    : scheme.surfaceContainerLow,
-                side: BorderSide(
-                  color: _favoritesOpen
-                      ? scheme.primary
-                      : scheme.outlineVariant,
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-              ),
-              icon: Icon(
-                _favoritesOpen
-                    ? Icons.star_rounded
-                    : Icons.star_outline_rounded,
-                size: 18,
-              ),
-              label: Text(
-                favCount == 0
-                    ? tr('Favorites')
-                    : '${tr('Favorites')} ($favCount)',
-              ),
-            ),
-          ),
-        SizedBox(width: tight ? 4 : 8),
         Expanded(
-          child: TextField(
-            key: const ValueKey('global-search'),
-            controller: _searchController,
-            focusNode: _searchFocus,
-            onChanged: (v) {
-              widget.model.setSearchQuery(v);
-              if (v.trim().isNotEmpty && !_drawerOpen) {
-                setState(() {
-                  _drawerOpen = true;
-                  if (narrowStage) _favoritesOpen = false;
-                });
-              }
-            },
-            onSubmitted: (_) {
-              setState(() {
-                _drawerOpen = true;
-                if (narrowStage) _favoritesOpen = false;
-              });
-              unawaited(widget.model.submitSearch());
-            },
-            decoration: InputDecoration(
-              hintText: compact
-                  ? tr('Search stations… (/)')
-                  : tr('Search stations, countries, cities, genres… (/)'),
-              prefixIcon: const Icon(Icons.search_rounded, size: 19),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 10,
+          child: ScrollRow(
+            key: const ValueKey('compact-nav-strip'),
+            keyPrefix: 'compact-nav-strip',
+            height: 34,
+            builder: (context, controller) => SingleChildScrollView(
+              controller: controller,
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  chip(
+                    key: const ValueKey('nav-explore'),
+                    icon: Icons.public_rounded,
+                    label: tr('Explore'),
+                    selected: exploreActive,
+                    onTap: _openExplore,
+                  ),
+                  const SizedBox(width: 5),
+                  chip(
+                    key: const ValueKey('view-library'),
+                    icon: Icons.star_rounded,
+                    label: tr('Library'),
+                    selected:
+                        !_showHelp &&
+                        !_showSettings &&
+                        !_showSchedule &&
+                        activeView.isLibrary,
+                    onTap: () => _selectView('library'),
+                  ),
+                  const SizedBox(width: 5),
+                  chip(
+                    key: const ValueKey('view-topics'),
+                    icon: Icons.travel_explore_rounded,
+                    label: tr('Topics'),
+                    selected:
+                        !_showHelp &&
+                        !_showSettings &&
+                        !_showSchedule &&
+                        activeView.isTopics,
+                    onTap: () => _selectView('topics'),
+                  ),
+                  const SizedBox(width: 5),
+                  chip(
+                    key: const ValueKey('view-podcasts'),
+                    icon: Icons.podcasts_rounded,
+                    label: tr('Podcasts'),
+                    selected:
+                        !_showHelp &&
+                        !_showSettings &&
+                        !_showSchedule &&
+                        activeView.isPodcasts,
+                    onTap: () => _selectView('podcasts'),
+                  ),
+                  const SizedBox(width: 5),
+                  chip(
+                    key: const ValueKey('view-pools'),
+                    icon: Icons.hub_rounded,
+                    label: tr('Pools'),
+                    selected:
+                        !_showHelp &&
+                        !_showSettings &&
+                        !_showSchedule &&
+                        activeView.isPools,
+                    onTap: () => _selectView('pools'),
+                  ),
+                  if (aiOn) ...[
+                    const SizedBox(width: 5),
+                    chip(
+                      key: const ValueKey('view-ask_ai'),
+                      icon: Icons.auto_awesome_rounded,
+                      label: tr('Ask AI'),
+                      selected:
+                          !_showHelp &&
+                          !_showSettings &&
+                          !_showSchedule &&
+                          activeView.isAskAi,
+                      onTap: () => _selectView('ask_ai'),
+                    ),
+                  ],
+                ],
               ),
-              suffixIcon: _searchController.text.isNotEmpty
-                  ? IconButton(
-                      tooltip: tr('Clear search'),
-                      iconSize: 18,
-                      onPressed: () {
-                        _searchController.clear();
-                        widget.model.setSearchQuery('');
-                      },
-                      icon: const Icon(Icons.close_rounded),
-                    )
-                  : null,
             ),
           ),
         ),
-        SizedBox(width: tight ? 4 : 8),
-        if (compact)
-          Tooltip(
-            message: tr('Tune to a random station'),
-            child: IconButton.outlined(
-              key: const ValueKey('surprise-button'),
-              onPressed: _surpriseMe,
-              style: IconButton.styleFrom(
-                backgroundColor: scheme.surfaceContainerLow,
-                side: BorderSide(color: scheme.outlineVariant),
-              ),
-              icon: const Icon(Icons.explore_rounded, size: 19),
-            ),
-          )
-        else
-          Tooltip(
-            message: tr('Tune to a random station'),
-            child: OutlinedButton.icon(
-              key: const ValueKey('surprise-button'),
-              onPressed: _surpriseMe,
-              style: OutlinedButton.styleFrom(
-                backgroundColor: scheme.surfaceContainerLow,
-                side: BorderSide(color: scheme.outlineVariant),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-              ),
-              icon: const Icon(Icons.explore_rounded, size: 18),
-              label: Text(tr('Surprise me')),
-            ),
-          ),
-        SizedBox(width: tight ? 2 : 6),
-        if (compact)
-          Tooltip(
-            message: _drawerOpen
-                ? tr('Hide station list')
-                : tr('Browse station list'),
-            child: IconButton.outlined(
-              key: const ValueKey('toggle-drawer'),
-              onPressed: toggleDrawer,
-              constraints: iconConstraints,
-              padding: iconPadding,
-              style: IconButton.styleFrom(
-                backgroundColor: _drawerOpen
-                    ? scheme.primary.withValues(alpha: 0.14)
-                    : scheme.surfaceContainerLow,
-                side: BorderSide(
-                  color: _drawerOpen ? scheme.primary : scheme.outlineVariant,
-                ),
-              ),
-              icon: const Icon(Icons.list_rounded, size: 19),
-            ),
-          )
-        else
-          Tooltip(
-            message: _drawerOpen
-                ? tr('Hide station list')
-                : tr('Browse station list'),
-            child: OutlinedButton.icon(
-              key: const ValueKey('toggle-drawer'),
-              onPressed: toggleDrawer,
-              style: OutlinedButton.styleFrom(
-                backgroundColor: _drawerOpen
-                    ? scheme.primary.withValues(alpha: 0.12)
-                    : scheme.surfaceContainerLow,
-                side: BorderSide(
-                  color: _drawerOpen ? scheme.primary : scheme.outlineVariant,
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-              ),
-              icon: const Icon(Icons.list_rounded, size: 18),
-              label: Text(tr('Stations')),
-            ),
-          ),
-        SizedBox(width: tight ? 2 : 6),
-        Tooltip(
-          message: _hideMap
-              ? tr('Show map column · Also available in Settings › Window')
-              : tr('Hide map column · Also available in Settings › Window'),
-          child: IconButton.outlined(
-            key: const ValueKey('toggle-map'),
-            onPressed: _toggleHideMap,
-            constraints: iconConstraints,
-            padding: iconPadding,
-            style: IconButton.styleFrom(
-              backgroundColor: !_hideMap
-                  ? scheme.primary.withValues(alpha: 0.14)
-                  : scheme.surfaceContainerLow,
-              side: BorderSide(
-                color: !_hideMap ? scheme.primary : scheme.outlineVariant,
-              ),
-            ),
-            icon: Icon(
-              _hideMap ? Icons.map_outlined : Icons.map_rounded,
+        const SizedBox(width: 4),
+        IconButton(
+          key: const ValueKey('open-schedule'),
+          tooltip: tr('Schedule'),
+          visualDensity: VisualDensity.compact,
+          onPressed: openSchedulePage,
+          icon: Badge(
+            isLabelVisible: pendingCount > 0,
+            label: Text('$pendingCount'),
+            child: Icon(
+              pendingCount > 0 ? Icons.alarm_on_rounded : Icons.alarm_rounded,
               size: 19,
             ),
           ),
         ),
-        SizedBox(width: tight ? 2 : 4),
         IconButton(
           key: const ValueKey('toggle-small-view'),
-          tooltip: tr(
-            'Small view · Set as startup default in Settings › Window',
-          ),
-          constraints: iconConstraints,
-          padding: iconPadding,
-          visualDensity: compact
-              ? VisualDensity.compact
-              : VisualDensity.standard,
+          tooltip: tr('Mini-player'),
+          visualDensity: VisualDensity.compact,
           onPressed: () => setState(() => _smallView = true),
-          icon: const Icon(Icons.close_fullscreen_rounded, size: 19),
-        ),
-        Builder(
-          builder: (context) {
-            final pending = widget.model.pendingSchedules;
-            final next = pending.isEmpty ? null : pending.first;
-            return IconButton(
-              key: const ValueKey('open-schedule'),
-              tooltip: next == null
-                  ? tr('Schedule')
-                  : trf('Next start: {0} · {1}', [
-                      next.station.displayName,
-                      formatLocalHm(next.nextFireEpoch, widget.model.scheduleZone),
-                    ]),
-              constraints: iconConstraints,
-              padding: iconPadding,
-              visualDensity: compact
-                  ? VisualDensity.compact
-                  : VisualDensity.standard,
-              onPressed: openSchedulePage,
-              icon: Badge(
-                isLabelVisible: pending.isNotEmpty,
-                label: Text('${pending.length}'),
-                child: Icon(
-                  pending.isNotEmpty
-                      ? Icons.alarm_on_rounded
-                      : Icons.alarm_rounded,
-                  size: 20,
-                ),
-              ),
-            );
-          },
+          icon: const Icon(Icons.close_fullscreen_rounded, size: 18),
         ),
         IconButton(
           key: const ValueKey('open-help'),
           tooltip: tr('Help & Guide (F1)'),
-          constraints: iconConstraints,
-          padding: iconPadding,
-          visualDensity: compact
-              ? VisualDensity.compact
-              : VisualDensity.standard,
-          onPressed: () => setState(() => _showHelp = true),
-          icon: const Icon(Icons.menu_book_rounded, size: 20),
-        ),
-        IconButton(
-          key: const ValueKey('open-shortcuts'),
-          tooltip: tr('Keyboard shortcuts (?)'),
-          constraints: iconConstraints,
-          padding: iconPadding,
-          visualDensity: compact
-              ? VisualDensity.compact
-              : VisualDensity.standard,
-          onPressed: _showShortcutsDialog,
-          icon: const Icon(Icons.help_outline_rounded, size: 20),
+          visualDensity: VisualDensity.compact,
+          onPressed: () => setState(() {
+            _showSettings = false;
+            _showSchedule = false;
+            _showHelp = true;
+          }),
+          icon: const Icon(Icons.help_outline_rounded, size: 19),
         ),
         if (widget.updater case final updater?)
           UpdateHeaderButton(
             updater: updater,
-            onOpenSettings: () => setState(() => _showSettings = true),
+            onOpenSettings: () => _openSettingsCategory(null),
             language: currentLanguage,
-            compact: compact,
+            compact: true,
           ),
         IconButton(
           key: const ValueKey('open-settings'),
           tooltip: tr('Settings'),
-          constraints: iconConstraints,
-          padding: iconPadding,
-          visualDensity: compact
-              ? VisualDensity.compact
-              : VisualDensity.standard,
-          onPressed: () => setState(() => _showSettings = true),
-          icon: const Icon(Icons.settings_rounded),
+          visualDensity: VisualDensity.compact,
+          onPressed: () => _openSettingsCategory(null),
+          icon: const Icon(Icons.settings_rounded, size: 19),
         ),
       ],
     );
   }
 
-  /// Centres the tab [id] in its row when it is hidden or under an edge arrow.
-  Future<void> _showTab(String id) async {
-    final ctx = _tabKeys[id]?.currentContext;
-    if (ctx == null || !ctx.mounted) return;
-    final tab = ctx.findRenderObject();
-    final row = Scrollable.maybeOf(ctx)?.context.findRenderObject();
-    if (tab is! RenderBox || row is! RenderBox || !tab.attached) return;
-    final left = tab.localToGlobal(Offset.zero, ancestor: row).dx;
-    const arrow = 40.0; // ScrollRow's edge arrow incl. fade
-    if (left >= arrow && left + tab.size.width <= row.size.width - arrow) {
-      return;
+  Widget _buildExploreToolbar({
+    required double maxWidth,
+    required ContinentView activeView,
+    required MapSkin skin,
+    required bool autoRotate,
+    required bool dayNight,
+    required bool showBorders,
+    required bool showPodcastHubs,
+    required ColorScheme scheme,
+    required ThemeData theme,
+  }) {
+    final compact = maxWidth < 820;
+    final currentMode = _hideMap
+        ? 'list'
+        : (activeView.isGlobe ? 'atlas' : 'world');
+    final currentRegionId =
+        activeView.isGlobe || activeView.isNonMap ? 'world' : activeView.id;
+    final currentRegion = viewTabFromId(currentRegionId);
+
+    final modeToggle = Container(
+      key: const ValueKey('explore-mode-toggle'),
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(cornerSizes(context).control),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _ModePill(
+            key: const ValueKey('view-atlas'),
+            icon: Icons.public_rounded,
+            label: compact ? '3D' : tr('3D Globe'),
+            selected: currentMode == 'atlas',
+            onTap: () => _setExploreMode('atlas'),
+          ),
+          _ModePill(
+            key: const ValueKey('view-world'),
+            icon: Icons.map_rounded,
+            label: compact ? '2D' : tr('2D Map'),
+            selected: currentMode == 'world',
+            onTap: () => _setExploreMode('world'),
+          ),
+          _ModePill(
+            key: const ValueKey('view-list'),
+            icon: Icons.list_rounded,
+            label: tr('List'),
+            selected: currentMode == 'list',
+            onTap: () => _setExploreMode('list'),
+          ),
+        ],
+      ),
+    );
+
+    final regionMenu = PopupMenuButton<String>(
+      key: const ValueKey('region-selector'),
+      tooltip: tr('Region'),
+      initialValue: currentRegionId,
+      onSelected: (rid) {
+        if (rid == 'world' && activeView.isGlobe && !_hideMap) {
+          _globeController.resetView();
+          return;
+        }
+        if (rid != 'world') {
+          _last2dViewId = rid;
+        } else {
+          _last2dViewId = 'world';
+        }
+        if (_hideMap) {
+          _selectView(rid);
+        } else {
+          widget.onSetting('hide_map', false);
+          _selectView(rid);
+        }
+      },
+      itemBuilder: (_) => [
+        for (final rid in const ['world', ...continentViewIds])
+          PopupMenuItem<String>(
+            key: ValueKey('region-$rid'),
+            value: rid,
+            child: Row(
+              children: [
+                Icon(
+                  rid == currentRegionId
+                      ? Icons.check_circle_rounded
+                      : Icons.place_outlined,
+                  size: 16,
+                  color: rid == currentRegionId ? scheme.primary : null,
+                ),
+                const SizedBox(width: 8),
+                Flexible(child: Text(tr(viewTabFromId(rid).labelKey))),
+              ],
+            ),
+          ),
+      ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(cornerSizes(context).control),
+          border: Border.all(color: scheme.outlineVariant),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.travel_explore_rounded, size: 15, color: scheme.primary),
+            const SizedBox(width: 5),
+            Text(
+              compact
+                  ? currentRegion.shortLabel
+                  : tr(currentRegion.labelKey),
+              style: theme.textTheme.labelSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const Icon(Icons.arrow_drop_down_rounded, size: 16),
+          ],
+        ),
+      ),
+    );
+
+    final searchField = TextField(
+      key: const ValueKey('global-search'),
+      controller: _searchController,
+      focusNode: _searchFocus,
+      onChanged: (v) {
+        widget.model.setSearchQuery(v);
+        if (v.trim().isNotEmpty &&
+            !_hideMap &&
+            _rightPanel != _RightPanelMode.stations) {
+          setState(() => _rightPanel = _RightPanelMode.stations);
+        }
+      },
+      onSubmitted: (_) {
+        if (!_hideMap) {
+          setState(() => _rightPanel = _RightPanelMode.stations);
+        }
+        unawaited(widget.model.submitSearch());
+      },
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: compact
+            ? tr('Search stations… (/)')
+            : tr('Search stations, countries, cities, genres… (/)'),
+        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        suffixIcon: _searchController.text.isNotEmpty
+            ? IconButton(
+                tooltip: tr('Clear search'),
+                iconSize: 17,
+                onPressed: () {
+                  _searchController.clear();
+                  widget.model.setSearchQuery('');
+                },
+                icon: const Icon(Icons.close_rounded),
+              )
+            : null,
+      ),
+    );
+
+    final surpriseBtn = IconButton.outlined(
+      key: const ValueKey('surprise-button'),
+      tooltip: tr('Tune to a random station'),
+      visualDensity: VisualDensity.compact,
+      onPressed: _surpriseMe,
+      style: IconButton.styleFrom(
+        backgroundColor: scheme.surfaceContainerLow,
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      icon: const Icon(Icons.explore_rounded, size: 18),
+    );
+
+    final stationsBtn = _hideMap
+        ? null
+        : IconButton.outlined(
+            key: const ValueKey('toggle-drawer'),
+            tooltip: _rightPanel == _RightPanelMode.stations
+                ? tr('Hide station list')
+                : tr('Browse station list'),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => _toggleRightPanel(_RightPanelMode.stations),
+            style: IconButton.styleFrom(
+              backgroundColor: _rightPanel == _RightPanelMode.stations
+                  ? scheme.primary.withValues(alpha: 0.14)
+                  : scheme.surfaceContainerLow,
+              side: BorderSide(
+                color: _rightPanel == _RightPanelMode.stations
+                    ? scheme.primary
+                    : scheme.outlineVariant,
+              ),
+            ),
+            icon: const Icon(Icons.list_rounded, size: 18),
+          );
+
+    final mapOptionsBtn = _hideMap
+        ? null
+        : PopupMenuButton<String>(
+            key: const ValueKey('map-options-menu'),
+            tooltip: tr('Map options'),
+            onSelected: (val) {
+              if (val.startsWith('skin:')) {
+                widget.onSetting('map_skin', val.substring(5));
+              } else if (val == 'borders') {
+                widget.onSetting('show_borders', !showBorders);
+              } else if (val == 'rotate') {
+                widget.onSetting('auto_rotate', !autoRotate);
+              } else if (val == 'day_night') {
+                widget.onSetting('day_night', !dayNight);
+              } else if (val == 'podcasts') {
+                widget.onSetting('map_show_podcasts', !showPodcastHubs);
+              }
+            },
+            itemBuilder: (_) => [
+              for (final s in radioMapSkins)
+                PopupMenuItem<String>(
+                  key: ValueKey('skin-${s.id}'),
+                  value: 'skin:${s.id}',
+                  child: Row(
+                    children: [
+                      Icon(
+                        s.id == skin.id
+                            ? Icons.check_circle_rounded
+                            : Icons.layers_outlined,
+                        size: 16,
+                        color: s.id == skin.id ? scheme.primary : null,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(child: Text(tr(s.labelKey))),
+                    ],
+                  ),
+                ),
+              const PopupMenuDivider(),
+              if (!activeView.isGlobe)
+                PopupMenuItem<String>(
+                  key: const ValueKey('toggle-borders'),
+                  value: 'borders',
+                  child: Row(
+                    children: [
+                      Icon(
+                        showBorders
+                            ? Icons.check_box_rounded
+                            : Icons.check_box_outline_blank_rounded,
+                        size: 17,
+                        color: showBorders ? scheme.primary : null,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(child: Text(tr('Borders'))),
+                    ],
+                  ),
+                ),
+              if (activeView.isGlobe) ...[
+                PopupMenuItem<String>(
+                  value: 'rotate',
+                  child: Row(
+                    children: [
+                      Icon(
+                        autoRotate
+                            ? Icons.check_box_rounded
+                            : Icons.check_box_outline_blank_rounded,
+                        size: 17,
+                        color: autoRotate ? scheme.primary : null,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(child: Text(tr('Auto-rotate'))),
+                    ],
+                  ),
+                ),
+                PopupMenuItem<String>(
+                  key: const ValueKey('toggle-day-night'),
+                  value: 'day_night',
+                  child: Row(
+                    children: [
+                      Icon(
+                        dayNight
+                            ? Icons.check_box_rounded
+                            : Icons.check_box_outline_blank_rounded,
+                        size: 17,
+                        color: dayNight ? scheme.primary : null,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(child: Text(tr('Live Day/Night terminator'))),
+                    ],
+                  ),
+                ),
+              ],
+              PopupMenuItem<String>(
+                value: 'podcasts',
+                child: Row(
+                  children: [
+                    Icon(
+                      showPodcastHubs
+                          ? Icons.check_box_rounded
+                          : Icons.check_box_outline_blank_rounded,
+                      size: 17,
+                      color: showPodcastHubs ? scheme.primary : null,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(child: Text(tr('Show podcast hubs on the map'))),
+                  ],
+                ),
+              ),
+            ],
+            child: Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(
+                  cornerSizes(context).control,
+                ),
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              child: Icon(
+                Icons.layers_rounded,
+                size: 18,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          );
+
+    if (compact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                modeToggle,
+                const SizedBox(width: 6),
+                regionMenu,
+                const SizedBox(width: 6),
+                surpriseBtn,
+                if (stationsBtn != null) ...[
+                  const SizedBox(width: 4),
+                  stationsBtn,
+                ],
+                if (mapOptionsBtn != null) ...[
+                  const SizedBox(width: 4),
+                  mapOptionsBtn,
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          searchField,
+        ],
+      );
     }
-    await Scrollable.ensureVisible(
-      ctx,
-      alignment: 0.5,
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeOutCubic,
+
+    return Row(
+      children: [
+        modeToggle,
+        const SizedBox(width: 6),
+        regionMenu,
+        const SizedBox(width: 8),
+        Expanded(child: searchField),
+        const SizedBox(width: 6),
+        surpriseBtn,
+        if (stationsBtn != null) ...[const SizedBox(width: 4), stationsBtn],
+        if (mapOptionsBtn != null) ...[
+          const SizedBox(width: 4),
+          mapOptionsBtn,
+        ],
+      ],
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    // the side pages replace the tab row; it comes back scrolled to the start
-    if (_showSettings || _showSchedule || _showHelp) _tabShown = null;
-    if (_showHelp) {
-      return Scaffold(
-        body: RadioHelpPage(onBack: () => setState(() => _showHelp = false)),
-      );
+  Widget _buildStationPreviewCard(
+    BuildContext context,
+    RadioStation st,
+  ) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final radii = cornerSizes(context);
+    final isFav = widget.model.isFavorite(st.uuid);
+    final quality = st.codec.isNotEmpty && st.bitrate > 0
+        ? '${st.codec} · ${st.bitrate} kbps'
+        : (st.bitrate > 0 ? '${st.bitrate} kbps' : st.codec);
+
+    return Material(
+      key: const ValueKey('station-preview-card'),
+      elevation: 4,
+      color: scheme.surfaceContainerHigh.withValues(alpha: 0.96),
+      borderRadius: BorderRadius.circular(radii.radius),
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 420),
+        padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(radii.radius),
+          border: Border.all(color: scheme.outlineVariant),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            StationBadge(station: st, size: 38),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    st.displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    [
+                      if (st.locationLabel.isNotEmpty) st.locationLabel,
+                      if (quality.isNotEmpty) quality,
+                    ].join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            FilledButton.tonalIcon(
+              key: const ValueKey('preview-play'),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+              ),
+              onPressed: () => _playAndFly(st),
+              icon: const Icon(Icons.play_arrow_rounded, size: 17),
+              label: Text(tr('Play')),
+            ),
+            IconButton(
+              tooltip: isFav
+                  ? tr('Remove from favorites (F)')
+                  : tr('Add to favorites (F)'),
+              visualDensity: VisualDensity.compact,
+              iconSize: 18,
+              onPressed: () => _toggleFavoriteWithUndo(st),
+              icon: Icon(
+                isFav ? Icons.star_rounded : Icons.star_outline_rounded,
+                color: isFav ? scheme.primary : scheme.onSurfaceVariant,
+              ),
+            ),
+            StationMenuButton(
+              station: st,
+              actions: _stationMenu,
+              iconSize: 18,
+            ),
+            IconButton(
+              key: const ValueKey('preview-close'),
+              tooltip: tr('Close'),
+              visualDensity: VisualDensity.compact,
+              iconSize: 17,
+              onPressed: () => setState(() => _previewStation = null),
+              icon: const Icon(Icons.close_rounded),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRightPanel({
+    required double width,
+    required bool overlay,
+  }) {
+    final mode = _rightPanel;
+    if (mode == null) return const SizedBox.shrink();
+    final panel = switch (mode) {
+      _RightPanelMode.stations => StationDrawer(
+        model: widget.model,
+        width: width,
+        onPlayAndFly: _playAndFly,
+        onFlyOnly: _flyOnly,
+        menu: _stationMenu,
+        onToggleFavorite: _toggleFavoriteWithUndo,
+        onSortChanged: _onSortChanged,
+        onResetFilters: _resetAllStationFilters,
+        onClose: () {
+          setState(() => _rightPanel = null);
+          widget.model.selectCluster(null);
+          widget.onSetting('drawer_open', false);
+        },
+        onClearCluster: () => widget.model.selectCluster(null),
+      ),
+      _RightPanelMode.queue => UpNextPanel(
+        model: widget.model,
+        width: width,
+        onPlayContribution: (c) => unawaited(widget.model.playContribution(c)),
+        onClearWithUndo: _clearQueueWithUndo,
+        onClose: () => setState(() => _rightPanel = null),
+      ),
+      _RightPanelMode.favorites => FavoritesPanel(
+        key: _favPanelKey,
+        model: widget.model,
+        width: width,
+        showQueueTab: false,
+        showContinueTab: true,
+        onPlayAndFly: _playAndFly,
+        onFlyOnly: _flyOnly,
+        menu: _stationMenu,
+        onCopySong: (title) => unawaited(_copySong(title)),
+        onLookupSong: (prov, title) => unawaited(_lookupSong(prov, title)),
+        onExportSongs: _exportSongsCsv,
+        onAddCustom: () => unawaited(_showAddCustomStationDialog()),
+        onImportPlaylist: () => unawaited(_showImportPlaylistDialog()),
+        onExportM3u: _exportFavoritesM3u,
+        onExportJson: _exportFavoritesJson,
+        onSyncEarthRadioMap: _syncEarthRadioMap,
+        onPlayContribution: (c) => unawaited(widget.model.playContribution(c)),
+        onClose: () => setState(() => _rightPanel = null),
+        onRemoved: _onFavoriteRemoved,
+      ),
+    };
+    if (overlay) {
+      return Material(elevation: 8, borderRadius: BorderRadius.circular(12), child: panel);
     }
-    if (_showSettings) {
-      return Scaffold(
-        body: RadioSettingsPage(
-          settings: widget.settings,
+    return panel;
+  }
+
+  Widget _buildNowPlayingFooter() => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (!_liveCaptionHidden)
+        LiveCaptionStrip(
           model: widget.model,
           onSetting: widget.onSetting,
-          onBack: () => setState(() => _showSettings = false),
-          onSyncEarthRadioMap: _syncEarthRadioMap,
-          updater: widget.updater,
+          onHide: () => setState(() => _liveCaptionHidden = true),
+          onOpenSettings: () => _openSettingsCategory('translation'),
         ),
-      );
-    }
-    if (_showSchedule) {
-      return Scaffold(
-        body: SchedulePage(
-          model: widget.model,
-          onBack: () => setState(() => _showSchedule = false),
-          onAdd: () => unawaited(openScheduleEditor()),
-          onEdit: (e) => unawaited(openScheduleEditor(entry: e)),
-          onDelete: _deleteScheduleWithUndo,
-        ),
-      );
-    }
+      NowPlayingBar(
+        model: widget.model,
+        liveCaptionHidden: _liveCaptionHidden,
+        onToggleTranslation: _toggleTranslationButton,
+        onLocateStation: _flyOnly,
+        onPrev: () => unawaited(_stepTransport(-1)),
+        onNext: () => unawaited(_stepTransport(1)),
+        onPrevEpisode: () => unawaited(widget.model.stepQueue(-1)),
+        onNextEpisode: () => unawaited(widget.model.stepQueue(1)),
+        onRetry: () => unawaited(widget.model.retryActiveStation()),
+        onCopyTrack: () => unawaited(_copyActiveTrack()),
+        onToggleFavorite: _toggleFavoriteWithUndo,
+        onToggleScan: _toggleScanMode,
+        onSetSleepTimer: _setSleepTimer,
+        onOpenQueue: _openQueuePanel,
+        onAskAi:
+            widget.model.effectiveAiEnabled(widget.settings) &&
+                widget.model.playback.station != null
+            ? _askAiAboutNowPlaying
+            : null,
+      ),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) {
     if (_smallView) {
       return _buildSmallView(context);
     }
@@ -1622,7 +2339,8 @@ class RadioHomeState extends State<RadioHome> {
     final autoRotate = widget.settings['auto_rotate'] != false;
     final dayNight = widget.settings['day_night'] != false;
     final showBorders = widget.settings['show_borders'] != false;
-    final podcastHubs = widget.settings['map_show_podcasts'] != false
+    final showPodcastHubs = widget.settings['map_show_podcasts'] != false;
+    final podcastHubs = showPodcastHubs
         ? buildPodcastMapHubs(widget.model.podcastSubscriptions)
         : const <PodcastMapHub>[];
     final skin = _activeSkin(theme.brightness);
@@ -1632,135 +2350,66 @@ class RadioHomeState extends State<RadioHome> {
         ? viewTabFromId('atlas')
         : rawView;
     final isGlobe = activeView.isGlobe;
+    final isLibrary = activeView.isLibrary;
     final isTopics = activeView.isTopics;
     final isPodcasts = activeView.isPodcasts;
     final isPools = activeView.isPools;
     final isAskAi = activeView.isAskAi;
-    final visibleTabs = [
-      for (final v in radioViewTabs)
-        if (!v.isAskAi || aiOn) v,
-    ];
+    final isExplore =
+        !_showHelp && !_showSettings && !_showSchedule && !activeView.isNonMap;
     final geoCount = widget.model.filteredStations
         .where((s) => s.hasValidGeo)
         .length;
-    if (_tabShown != activeView.id) {
-      // keyboard shortcuts and a restored last view may pick a tab that is
-      // scrolled out of a narrow window: bring it into sight
-      _tabShown = activeView.id;
-      final id = activeView.id;
-      WidgetsBinding.instance.addPostFrameCallback(
-        (_) => unawaited(_showTab(id)),
-      );
-    }
 
     return Scaffold(
       body: LayoutBuilder(
         builder: (context, outer) {
-          final narrowStage = outer.maxWidth < 920;
-          _isNarrowStage = narrowStage;
+          final showSideRail = outer.maxWidth >= 640;
+          final extendedRail = outer.maxWidth >= 960;
           final shortWindow = outer.maxHeight < 480;
-          // On initial launch in a very narrow window, start with panels collapsed so the globe shines.
-          if (!_narrowInitialized) {
-            _narrowInitialized = true;
-            if (narrowStage) _favoritesOpen = false;
-          }
+          final padV = shortWindow ? 6.0 : 10.0;
+          final railW = showSideRail ? (extendedRail ? 184.0 : 66.0) : 0.0;
+          final contentW = outer.maxWidth - 20.0 - railW;
 
-          return Padding(
-            padding: EdgeInsets.fromLTRB(
-              10,
-              shortWindow ? 6 : 10,
-              10,
-              shortWindow ? 8 : 12,
-            ),
-            child: Column(
+          Widget workspaceContent;
+          if (_showHelp) {
+            workspaceContent = RadioHelpPage(
+              onBack: () => setState(() => _showHelp = false),
+            );
+          } else if (_showSettings) {
+            workspaceContent = RadioSettingsPage(
+              settings: widget.settings,
+              model: widget.model,
+              onSetting: widget.onSetting,
+              onBack: () => setState(() => _showSettings = false),
+              onSyncEarthRadioMap: _syncEarthRadioMap,
+              updater: widget.updater,
+              initialCategory: _settingsInitialCategory,
+            );
+          } else if (_showSchedule) {
+            workspaceContent = SchedulePage(
+              model: widget.model,
+              onBack: () => setState(() => _showSchedule = false),
+              onAdd: () => unawaited(openScheduleEditor()),
+              onEdit: (e) => unawaited(openScheduleEditor(entry: e)),
+              onDelete: _deleteScheduleWithUndo,
+            );
+          } else {
+            workspaceContent = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildToolbar(
-                  maxWidth: outer.maxWidth - 20,
-                  scheme: scheme,
-                  narrowStage: narrowStage,
-                ),
-                SizedBox(height: shortWindow ? 5 : 7),
-                // Atlas 3D + World + 6 Continent tabs + Topics + Ask AI
-                ScrollRow(
-                  key: const ValueKey('view-tabs'),
-                  keyPrefix: 'view-tabs',
-                  height: 34,
-                  builder: (context, controller) => SingleChildScrollView(
-                    controller: controller,
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (var i = 0; i < visibleTabs.length; i++) ...[
-                          if (i > 0) const SizedBox(width: 6),
-                          Builder(
-                            key: _tabKeys.putIfAbsent(
-                              visibleTabs[i].id,
-                              () => GlobalKey(
-                                debugLabel: 'tab-${visibleTabs[i].id}',
-                              ),
-                            ),
-                            builder: (ctx) {
-                              final view = visibleTabs[i];
-                              final selected = activeView.id == view.id;
-                              final icon = view.isGlobe
-                                  ? Icons.public_rounded
-                                  : (view.isTopics
-                                        ? Icons.travel_explore_rounded
-                                        : (view.isPodcasts
-                                              ? Icons.podcasts_rounded
-                                              : (view.isPools
-                                                    ? Icons.hub_rounded
-                                                    : (view.isAskAi
-                                                          ? Icons.auto_awesome_rounded
-                                                          : (view.id == 'world'
-                                                                ? Icons.map_rounded
-                                                                : Icons.place_outlined)))));
-                              final shortcutHint = view.shortcutIndex <= 9
-                                  ? ' (Ctrl+${view.shortcutIndex})'
-                                  : '';
-                              return Tooltip(
-                                message: '${tr(view.labelKey)}$shortcutHint',
-                                child: ChoiceChip(
-                                  key: ValueKey('view-${view.id}'),
-                                  selected: selected,
-                                  showCheckmark: false,
-                                  avatar: Icon(
-                                    icon,
-                                    size: 15,
-                                    color: selected
-                                        ? scheme.onPrimary
-                                        : scheme.onSurfaceVariant,
-                                  ),
-                                  label: Text(
-                                    tr(view.labelKey),
-                                    style: TextStyle(
-                                      color: selected
-                                          ? scheme.onPrimary
-                                          : scheme.onSurface,
-                                      fontWeight: selected
-                                          ? FontWeight.w600
-                                          : FontWeight.w500,
-                                    ),
-                                  ),
-                                  backgroundColor: scheme.surfaceContainerLow,
-                                  selectedColor: scheme.primary,
-                                  side: BorderSide(
-                                    color: selected
-                                        ? scheme.primary
-                                        : scheme.outlineVariant,
-                                  ),
-                                  visualDensity: VisualDensity.compact,
-                                  onSelected: (_) => _selectView(view.id),
-                                ),
-                              );
-                            },
-                          ),
-                        ],
-                      ],
-                    ),
+                if (isExplore) ...[
+                  _buildExploreToolbar(
+                    maxWidth: contentW,
+                    activeView: activeView,
+                    skin: skin,
+                    autoRotate: autoRotate,
+                    dayNight: dayNight,
+                    showBorders: showBorders,
+                    showPodcastHubs: showPodcastHubs,
+                    scheme: scheme,
+                    theme: theme,
                   ),
-                ),
-                if (!activeView.isNonMap) ...[
                   SizedBox(height: shortWindow ? 5 : 6),
                   ScrollRow(
                     key: const ValueKey('category-chips'),
@@ -1793,42 +2442,19 @@ class RadioHomeState extends State<RadioHome> {
                       },
                     ),
                   ),
+                  SizedBox(height: shortWindow ? 6 : 8),
                 ],
-                SizedBox(height: shortWindow ? 6 : 10),
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, constraints) {
                       final maxW = constraints.maxWidth;
                       final maxH = constraints.maxHeight;
+                      final narrowStage = maxW < 760;
                       final tightControls = maxH < 210;
-
-                      // Clamp side panel widths dynamically so the globe always has breathing room.
-                      final maxFavW = narrowStage
-                          ? math.min(300.0, math.max(200.0, maxW - 16))
-                          : math.min(400.0, math.max(220.0, maxW * 0.34));
-                      final maxDrawerW = narrowStage
-                          ? math.min(340.0, math.max(220.0, maxW - 16))
-                          : math.min(460.0, math.max(250.0, maxW * 0.38));
-
-                      var favW = _favoritesWidth.clamp(210.0, maxFavW);
-                      var drawerW = _drawerWidth.clamp(240.0, maxDrawerW);
-                      if (!narrowStage && _favoritesOpen && _drawerOpen) {
-                        // both panels in a ~940 px (half-screen) window: give
-                        // the map at least 360 px, down to the panel minimums
-                        final short =
-                            360.0 - (maxW - favW - drawerW - 20);
-                        if (short > 0) {
-                          final favCut = math.min(favW - 210.0, short / 2);
-                          favW -= favCut;
-                          drawerW = math.max(240.0, drawerW - (short - favCut));
-                        }
-                      }
-                      final stageW = narrowStage
-                          ? maxW
-                          : maxW -
-                                (_favoritesOpen ? favW + 10 : 0) -
-                                (_drawerOpen ? drawerW + 10 : 0);
-                      final compactSkinHud = stageW < 1020;
+                      final maxPanelW = narrowStage
+                          ? math.min(330.0, math.max(220.0, maxW - 16))
+                          : math.min(440.0, math.max(240.0, maxW * 0.38));
+                      final panelW = _rightPanelWidth.clamp(220.0, maxPanelW);
 
                       final globeStage = ClipRRect(
                         borderRadius: BorderRadius.circular(radii.radius),
@@ -1856,6 +2482,7 @@ class RadioHomeState extends State<RadioHome> {
                                 podcastHubs: podcastHubs,
                                 onPodcastHubTap: _onPodcastHubTap,
                                 onClusterTap: _onClusterTap,
+                                onBeaconDoubleTap: _playAndFly,
                               )
                             else
                               OsmMap(
@@ -1873,13 +2500,16 @@ class RadioHomeState extends State<RadioHome> {
                                 podcastHubs: podcastHubs,
                                 onPodcastHubTap: _onPodcastHubTap,
                                 onClusterTap: _onClusterTap,
+                                onBeaconDoubleTap: _playAndFly,
                               ),
-                            // Top-left HUD: station counter + continent scope toggle
+                            // Top-left HUD: station counter + subtle legend + continent scope
                             Positioned(
                               left: 8,
                               top: 6,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
                                   Container(
                                     padding: const EdgeInsets.symmetric(
@@ -1913,7 +2543,7 @@ class RadioHomeState extends State<RadioHome> {
                                             width: 7,
                                             height: 7,
                                             margin: const EdgeInsets.only(
-                                              right: 7,
+                                              right: 6,
                                             ),
                                             decoration: BoxDecoration(
                                               shape: BoxShape.circle,
@@ -1933,14 +2563,36 @@ class RadioHomeState extends State<RadioHome> {
                                                 fontWeight: FontWeight.w500,
                                               ),
                                         ),
+                                        if (showPodcastHubs &&
+                                            podcastHubs.isNotEmpty) ...[
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            width: 7,
+                                            height: 7,
+                                            margin: const EdgeInsets.only(
+                                              right: 4,
+                                            ),
+                                            decoration: const BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: Color(0xFFA78BFA),
+                                            ),
+                                          ),
+                                          Text(
+                                            tr('Podcasts'),
+                                            style: theme.textTheme.labelSmall
+                                                ?.copyWith(
+                                                  color:
+                                                      scheme.onSurfaceVariant,
+                                                ),
+                                          ),
+                                        ],
                                       ],
                                     ),
                                   ),
                                   if (widget.model.catalogError != null &&
                                       widget.model.catalogSource ==
                                           CatalogSource.seed &&
-                                      !widget.model.loadingCatalog) ...[
-                                    const SizedBox(width: 6),
+                                      !widget.model.loadingCatalog)
                                     _HudPillButton(
                                       key: const ValueKey('offline-retry'),
                                       label: tr('Offline · Retry'),
@@ -1953,11 +2605,7 @@ class RadioHomeState extends State<RadioHome> {
                                         widget.model.refreshCatalog(),
                                       ),
                                     ),
-                                  ],
-                                  if (continentViewIds.contains(
-                                    activeView.id,
-                                  )) ...[
-                                    const SizedBox(width: 6),
+                                  if (continentViewIds.contains(activeView.id))
                                     _HudPillButton(
                                       key: const ValueKey('continent-scope'),
                                       label: widget.model.continentOnly
@@ -1974,51 +2622,10 @@ class RadioHomeState extends State<RadioHome> {
                                             !widget.model.continentOnly,
                                           ),
                                     ),
-                                  ],
                                 ],
                               ),
                             ),
-                            // Top-right HUD: Skin switcher + Borders toggle
-                            Positioned(
-                              right: 8,
-                              top: 6,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _buildSkinSwitcher(
-                                    context: context,
-                                    skin: skin,
-                                    compact: compactSkinHud,
-                                  ),
-                                  if (!isGlobe) ...[
-                                    const SizedBox(width: 6),
-                                    _HudPillButton(
-                                      key: const ValueKey('toggle-borders'),
-                                      label: tr('Borders'),
-                                      icon: Icons.border_outer_rounded,
-                                      active: showBorders,
-                                      tooltip: tr(
-                                        'Show or hide country border lines',
-                                      ),
-                                      onPressed: () => widget.onSetting(
-                                        'show_borders',
-                                        !showBorders,
-                                      ),
-                                    ),
-                                  ],
-                                  const SizedBox(width: 6),
-                                  _HudIconButton(
-                                    key: const ValueKey('hud-hide-map'),
-                                    icon: Icons.visibility_off_outlined,
-                                    tooltip: tr(
-                                      'Hide map column · Also available in Settings › Window',
-                                    ),
-                                    onPressed: _toggleHideMap,
-                                  ),
-                                ],
-                              ),
-                            ),
-                            // Bottom-left HUD: Map/Atlas attribution (constrained left of zoom buttons)
+                            // Bottom-left HUD: attribution
                             Positioned(
                               left: 8,
                               right: 68,
@@ -2049,7 +2656,21 @@ class RadioHomeState extends State<RadioHome> {
                                 ),
                               ),
                             ),
-                            // Bottom-right HUD: Zoom indicator + Zoom & Reset controls
+                            // Bottom-center floating single-station preview card
+                            if (_previewStation case final previewSt?)
+                              Positioned(
+                                left: 8,
+                                right: 64,
+                                bottom: 34,
+                                child: Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: _buildStationPreviewCard(
+                                    context,
+                                    previewSt,
+                                  ),
+                                ),
+                              ),
+                            // Bottom-right HUD: zoom indicator & controls
                             Positioned(
                               right: 8,
                               bottom: 8,
@@ -2124,246 +2745,224 @@ class RadioHomeState extends State<RadioHome> {
                         ),
                       );
 
-                      final Widget mainStage = isTopics
-                          ? TopicSearchView(
+                      final Widget mainStage = isLibrary
+                          ? LibraryView(
                               model: widget.model,
+                              searchFocusNode: _librarySearchFocus,
+                              searchTrigger: _librarySearchTrigger,
+                              onPlayAndFly: _playAndFly,
+                              onFlyOnly: _flyOnly,
+                              menu: _stationMenu,
+                              onCopySong: (title) => unawaited(_copySong(title)),
+                              onLookupSong: (prov, title) =>
+                                  unawaited(_lookupSong(prov, title)),
+                              onExportSongs: _exportSongsCsv,
+                              onAddCustom: () =>
+                                  unawaited(_showAddCustomStationDialog()),
+                              onImportPlaylist: () =>
+                                  unawaited(_showImportPlaylistDialog()),
+                              onExportM3u: _exportFavoritesM3u,
+                              onExportJson: _exportFavoritesJson,
+                              onSyncEarthRadioMap: _syncEarthRadioMap,
                               onPlayContribution: (c) => unawaited(
                                 widget.model.playContribution(c),
                               ),
-                              onOpenUrl: (u) => unawaited(_openHttpsUrl(u)),
-                              onAskAi: aiOn
-                                  ? () => _openAskAi(
-                                      category: RadioAiCategory.topics,
-                                      prompt:
-                                          widget.model.topicQuery
-                                              .trim()
-                                              .isNotEmpty
-                                          ? widget.model.topicQuery.trim()
-                                          : null,
-                                    )
-                                  : null,
+                              onRemoved: _onFavoriteRemoved,
                             )
-                          : (isPodcasts
-                                ? PodcastsView(
+                          : (isTopics
+                                ? TopicSearchView(
                                     model: widget.model,
+                                    searchFocusNode: _topicSearchFocus,
                                     onPlayContribution: (c) => unawaited(
                                       widget.model.playContribution(c),
                                     ),
-                                    onToggleQueue: (c) =>
-                                        widget.model.toggleTopicQueue(c),
+                                    onOpenUrl: (u) => unawaited(_openHttpsUrl(u)),
+                                    onAskAi: aiOn
+                                        ? () => _openAskAi(
+                                            category: RadioAiCategory.topics,
+                                            prompt:
+                                                widget.model.topicQuery
+                                                    .trim()
+                                                    .isNotEmpty
+                                                ? widget.model.topicQuery.trim()
+                                                : null,
+                                          )
+                                        : null,
                                   )
-                                : (isPools
-                                      ? KnowledgePoolsView(
+                                : (isPodcasts
+                                      ? PodcastsView(
                                           model: widget.model,
+                                          searchFocusNode: _podcastSearchFocus,
                                           onPlayContribution: (c) => unawaited(
                                             widget.model.playContribution(c),
                                           ),
                                           onToggleQueue: (c) =>
                                               widget.model.toggleTopicQueue(c),
                                         )
-                                      : (isAskAi
-                                            ? AskAiView(
+                                      : (isPools
+                                            ? KnowledgePoolsView(
                                                 model: widget.model,
-                                                settings: widget.settings,
-                                                onSetting: widget.onSetting,
-                                                onOpenSettings: () => setState(
-                                                  () => _showSettings = true,
-                                                ),
-                                                onRunTopicAction:
-                                                    _runAiTopicAction,
-                                                onRunPodcastAction:
-                                                    _runAiPodcastAction,
-                                                onRunStationAction:
-                                                    _runAiStationAction,
-                                                onCopyToast: _showToast,
-                                                programmeActions:
-                                                    _programmeActions,
-                                                promptTrigger:
-                                                    _askAiPromptTrigger,
+                                                onPlayContribution: (c) =>
+                                                    unawaited(
+                                                      widget.model
+                                                          .playContribution(c),
+                                                    ),
+                                                onToggleQueue: (c) => widget
+                                                    .model
+                                                    .toggleTopicQueue(c),
+                                                onOpenQueue: _openQueuePanel,
                                               )
-                                            : globeStage)));
+                                            : (isAskAi
+                                                  ? AskAiView(
+                                                      model: widget.model,
+                                                      settings: widget.settings,
+                                                      onSetting:
+                                                          widget.onSetting,
+                                                      onOpenSettings: () =>
+                                                          _openSettingsCategory(
+                                                            'ai',
+                                                          ),
+                                                      onRunTopicAction:
+                                                          _runAiTopicAction,
+                                                      onRunPodcastAction:
+                                                          _runAiPodcastAction,
+                                                      onRunStationAction:
+                                                          _runAiStationAction,
+                                                      onCopyToast: _showToast,
+                                                      programmeActions:
+                                                          _programmeActions,
+                                                      promptTrigger:
+                                                          _askAiPromptTrigger,
+                                                    )
+                                                  : (_hideMap
+                                                        ? StationDrawer(
+                                                            model: widget.model,
+                                                            width: null,
+                                                            onPlayAndFly:
+                                                                _playAndFly,
+                                                            onFlyOnly: _flyOnly,
+                                                            menu: _stationMenu,
+                                                            onToggleFavorite:
+                                                                _toggleFavoriteWithUndo,
+                                                            onSortChanged:
+                                                                _onSortChanged,
+                                                            onResetFilters:
+                                                                _resetAllStationFilters,
+                                                            onClearCluster: () =>
+                                                                widget.model
+                                                                    .selectCluster(
+                                                                      null,
+                                                                    ),
+                                                          )
+                                                        : globeStage)))));
 
-                      final hideMapStage = _hideMap && !activeView.isNonMap;
-                      var showFav = _favoritesOpen;
-                      var showDrawer = _drawerOpen;
-                      if (hideMapStage && !showFav && !showDrawer) {
-                        showFav = widget.model.favorites.isNotEmpty;
-                        showDrawer = !showFav;
-                      }
-                      final favExpanded =
-                          hideMapStage && showFav && (!showDrawer || narrowStage);
-                      final drawerExpanded =
-                          hideMapStage && showDrawer && (!showFav || !narrowStage);
+                      final showRight = _isRightPanelVisible;
+                      final dockRight = showRight && !narrowStage;
+                      final rightOffset = dockRight ? panelW + 8.0 : 0.0;
 
-                      final favoritesPanel = FavoritesPanel(
-                        key: _favPanelKey,
-                        model: widget.model,
-                        width: favExpanded ? null : favW,
-                        showHint: maxH >= 320,
-                        onPlayAndFly: _playAndFly,
-                        onFlyOnly: _flyOnly,
-                        menu: _stationMenu,
-                        onCopySong: (title) => unawaited(_copySong(title)),
-                        onLookupSong: (prov, title) =>
-                            unawaited(_lookupSong(prov, title)),
-                        onExportSongs: _exportSongsCsv,
-                        onAddCustom: () =>
-                            unawaited(_showAddCustomStationDialog()),
-                        onImportPlaylist: () =>
-                            unawaited(_showImportPlaylistDialog()),
-                        onExportM3u: _exportFavoritesM3u,
-                        onExportJson: _exportFavoritesJson,
-                        onSyncEarthRadioMap: _syncEarthRadioMap,
-                        onPlayContribution: (c) =>
-                            unawaited(widget.model.playContribution(c)),
-                        onClose: () {
-                          if (hideMapStage && !showDrawer) {
-                            _toggleHideMap();
-                            return;
-                          }
-                          setState(() => _favoritesOpen = false);
-                          widget.onSetting('favorites_open', false);
-                        },
-                        onRemoved: _onFavoriteRemoved,
-                      );
-                      // very short windows (tiles below the minimum): the
-                      // panel scrolls as a whole and its list keeps room
-                      const minFavH = 280.0;
-                      final favPanel = maxH >= minFavH
-                          ? favoritesPanel
-                          : SingleChildScrollView(
-                              child: SizedBox(
-                                height: minFavH,
-                                child: favoritesPanel,
-                              ),
-                            );
-
-                      final drawerPanel = StationDrawer(
-                        model: widget.model,
-                        width: drawerExpanded ? null : drawerW,
-                        onPlayAndFly: _playAndFly,
-                        onFlyOnly: _flyOnly,
-                        menu: _stationMenu,
-                        onToggleFavorite: _toggleFavoriteWithUndo,
-                        onSortChanged: _onSortChanged,
-                        onClose: () {
-                          if (hideMapStage && !showFav) {
-                            _toggleHideMap();
-                            return;
-                          }
-                          setState(() => _drawerOpen = false);
-                          widget.model.selectCluster(null);
-                          widget.onSetting('drawer_open', false);
-                        },
-                        onClearCluster: () => widget.model.selectCluster(null),
-                      );
-
-                      if (hideMapStage) {
-                        if (narrowStage) {
-                          return showFav ? favPanel : drawerPanel;
-                        }
-                        if (showFav && showDrawer) {
-                          return Row(
-                            children: [
-                              favPanel,
-                              _PanelResizeHandle(
+                      return Stack(
+                        children: [
+                          Positioned.fill(right: rightOffset, child: mainStage),
+                          if (dockRight)
+                            Positioned(
+                              right: panelW,
+                              top: 0,
+                              bottom: 0,
+                              width: 8,
+                              child: _PanelResizeHandle(
                                 onDrag: (dx) => setState(() {
-                                  _favoritesWidth = (favW + dx).clamp(
-                                    210.0,
-                                    maxFavW,
+                                  _rightPanelWidth = (panelW - dx).clamp(
+                                    220.0,
+                                    maxPanelW,
                                   );
                                 }),
                                 onDragEnd: () => widget.onSetting(
-                                  'left_width',
-                                  _favoritesWidth.round(),
+                                  'right_width',
+                                  _rightPanelWidth.round(),
                                 ),
                               ),
-                              Expanded(child: drawerPanel),
-                            ],
-                          );
-                        }
-                        return showFav ? favPanel : drawerPanel;
-                      }
-
-                      if (narrowStage) {
-                        return Stack(
-                          children: [
-                            mainStage,
-                            if (showFav)
-                              Positioned(
-                                left: 0,
-                                top: 0,
-                                bottom: 0,
-                                child: favPanel,
-                              ),
-                            if (showDrawer && !showFav)
-                              Positioned(
-                                right: 0,
-                                top: 0,
-                                bottom: 0,
-                                child: drawerPanel,
-                              ),
-                          ],
-                        );
-                      }
-
-                      return Row(
-                        children: [
-                          if (showFav) ...[
-                            favPanel,
-                            _PanelResizeHandle(
-                              onDrag: (dx) => setState(() {
-                                _favoritesWidth = (favW + dx).clamp(
-                                  210.0,
-                                  maxFavW,
-                                );
-                              }),
-                              onDragEnd: () => widget.onSetting(
-                                'left_width',
-                                _favoritesWidth.round(),
+                            ),
+                          if (showRight)
+                            Positioned(
+                              right: 0,
+                              top: 0,
+                              bottom: 0,
+                              child: _buildRightPanel(
+                                width: panelW,
+                                overlay: narrowStage,
                               ),
                             ),
-                          ],
-                          Expanded(child: mainStage),
-                          if (showDrawer) ...[
-                            _PanelResizeHandle(
-                              onDrag: (dx) => setState(() {
-                                _drawerWidth = (drawerW - dx).clamp(
-                                  240.0,
-                                  maxDrawerW,
-                                );
-                              }),
-                              onDragEnd: () => widget.onSetting(
-                                'right_width',
-                                _drawerWidth.round(),
-                              ),
-                            ),
-                            drawerPanel,
-                          ],
                         ],
                       );
                     },
                   ),
                 ),
-                SizedBox(height: shortWindow ? 6 : 10),
-                LiveCaptionStrip(
-                  model: widget.model,
-                  onOpenSettings: () => setState(() => _showSettings = true),
+              ],
+            );
+          }
+
+          final sidePageWithQueue =
+              (_showHelp || _showSettings || _showSchedule) &&
+              _rightPanel == _RightPanelMode.queue;
+          final effectiveWorkspace = sidePageWithQueue
+              ? LayoutBuilder(
+                  builder: (context, c) {
+                    final narrow = c.maxWidth < 760;
+                    final maxPW = narrow
+                        ? math.min(330.0, math.max(220.0, c.maxWidth - 16))
+                        : math.min(440.0, math.max(240.0, c.maxWidth * 0.38));
+                    final pw = _rightPanelWidth.clamp(220.0, maxPW);
+                    final dock = !narrow;
+                    return Stack(
+                      children: [
+                        Positioned.fill(
+                          right: dock ? pw + 8.0 : 0.0,
+                          child: workspaceContent,
+                        ),
+                        Positioned(
+                          right: 0,
+                          top: 0,
+                          bottom: 0,
+                          child: _buildRightPanel(width: pw, overlay: narrow),
+                        ),
+                      ],
+                    );
+                  },
+                )
+              : workspaceContent;
+
+          return Padding(
+            padding: EdgeInsets.fromLTRB(10, padV, 10, shortWindow ? 8 : 12),
+            child: Column(
+              children: [
+                if (!showSideRail) ...[
+                  _buildTopNavStrip(
+                    activeView: activeView,
+                    aiOn: aiOn,
+                    scheme: scheme,
+                  ),
+                  SizedBox(height: shortWindow ? 5 : 6),
+                ],
+                Expanded(
+                  child: showSideRail
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildNavRail(
+                              extended: extendedRail,
+                              activeView: activeView,
+                              aiOn: aiOn,
+                              scheme: scheme,
+                              theme: theme,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(child: effectiveWorkspace),
+                          ],
+                        )
+                      : effectiveWorkspace,
                 ),
-                NowPlayingBar(
-                  model: widget.model,
-                  onLocateStation: _flyOnly,
-                  onPrev: () => unawaited(_stepStation(-1)),
-                  onNext: () => unawaited(_stepStation(1)),
-                  onRetry: () => unawaited(widget.model.retryActiveStation()),
-                  onCopyTrack: () => unawaited(_copyActiveTrack()),
-                  onToggleFavorite: _toggleFavoriteWithUndo,
-                  onToggleScan: _toggleScanMode,
-                  onSetSleepTimer: _setSleepTimer,
-                  onAskAi: aiOn && widget.model.playback.station != null
-                      ? _askAiAboutNowPlaying
-                      : null,
-                ),
+                SizedBox(height: shortWindow ? 6 : 8),
+                _buildNowPlayingFooter(),
               ],
             ),
           );
@@ -2376,6 +2975,7 @@ class RadioHomeState extends State<RadioHome> {
     final scheme = Theme.of(context).colorScheme;
     final aiOn = widget.model.effectiveAiEnabled(widget.settings);
     final favCount = widget.model.favorites.length;
+    final queueCount = widget.model.topicQueue.length;
 
     return Scaffold(
       key: const ValueKey('small-view'),
@@ -2402,14 +3002,14 @@ class RadioHomeState extends State<RadioHome> {
                           children: [
                             ChoiceChip(
                               key: const ValueKey('small-tab-favorites'),
-                              selected: !_smallShowStations,
+                              selected: _smallTab == 0,
                               showCheckmark: false,
                               avatar: Icon(
-                                !_smallShowStations
+                                _smallTab == 0
                                     ? Icons.star_rounded
                                     : Icons.star_outline_rounded,
                                 size: 16,
-                                color: !_smallShowStations
+                                color: _smallTab == 0
                                     ? scheme.onPrimary
                                     : scheme.onSurfaceVariant,
                               ),
@@ -2420,42 +3020,69 @@ class RadioHomeState extends State<RadioHome> {
                               ),
                               selectedColor: scheme.primary,
                               labelStyle: TextStyle(
-                                color: !_smallShowStations
+                                color: _smallTab == 0
                                     ? scheme.onPrimary
                                     : scheme.onSurface,
-                                fontWeight: !_smallShowStations
+                                fontWeight: _smallTab == 0
                                     ? FontWeight.w600
                                     : FontWeight.w500,
                               ),
                               visualDensity: VisualDensity.compact,
-                              onSelected: (_) =>
-                                  setState(() => _smallShowStations = false),
+                              onSelected: (_) => setState(() => _smallTab = 0),
                             ),
                             const SizedBox(width: 6),
                             ChoiceChip(
                               key: const ValueKey('small-tab-stations'),
-                              selected: _smallShowStations,
+                              selected: _smallTab == 1,
                               showCheckmark: false,
                               avatar: Icon(
                                 Icons.list_rounded,
                                 size: 16,
-                                color: _smallShowStations
+                                color: _smallTab == 1
                                     ? scheme.onPrimary
                                     : scheme.onSurfaceVariant,
                               ),
                               label: Text(tr('Stations')),
                               selectedColor: scheme.primary,
                               labelStyle: TextStyle(
-                                color: _smallShowStations
+                                color: _smallTab == 1
                                     ? scheme.onPrimary
                                     : scheme.onSurface,
-                                fontWeight: _smallShowStations
+                                fontWeight: _smallTab == 1
                                     ? FontWeight.w600
                                     : FontWeight.w500,
                               ),
                               visualDensity: VisualDensity.compact,
-                              onSelected: (_) =>
-                                  setState(() => _smallShowStations = true),
+                              onSelected: (_) => setState(() => _smallTab = 1),
+                            ),
+                            const SizedBox(width: 6),
+                            ChoiceChip(
+                              key: const ValueKey('small-tab-queue'),
+                              selected: _smallTab == 2,
+                              showCheckmark: false,
+                              avatar: Icon(
+                                Icons.queue_music_rounded,
+                                size: 16,
+                                color: _smallTab == 2
+                                    ? scheme.onPrimary
+                                    : scheme.onSurfaceVariant,
+                              ),
+                              label: Text(
+                                queueCount == 0
+                                    ? tr('Up Next')
+                                    : '${tr('Up Next')} ($queueCount)',
+                              ),
+                              selectedColor: scheme.primary,
+                              labelStyle: TextStyle(
+                                color: _smallTab == 2
+                                    ? scheme.onPrimary
+                                    : scheme.onSurface,
+                                fontWeight: _smallTab == 2
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) => setState(() => _smallTab = 2),
                             ),
                           ],
                         ),
@@ -2489,8 +3116,10 @@ class RadioHomeState extends State<RadioHome> {
                     if (widget.updater case final updater?)
                       UpdateHeaderButton(
                         updater: updater,
-                        onOpenSettings: () =>
-                            setState(() => _showSettings = true),
+                        onOpenSettings: () {
+                          setState(() => _smallView = false);
+                          _openSettingsCategory(null);
+                        },
                         language: currentLanguage,
                         compact: true,
                       ),
@@ -2498,12 +3127,15 @@ class RadioHomeState extends State<RadioHome> {
                       key: const ValueKey('open-settings'),
                       tooltip: tr('Settings'),
                       visualDensity: VisualDensity.compact,
-                      onPressed: () => setState(() => _showSettings = true),
+                      onPressed: () {
+                        setState(() => _smallView = false);
+                        _openSettingsCategory(null);
+                      },
                       icon: const Icon(Icons.settings_rounded),
                     ),
                   ],
                 ),
-                if (_smallShowStations) ...[
+                if (_smallTab == 1) ...[
                   SizedBox(height: shortWindow ? 6 : 8),
                   TextField(
                     key: const ValueKey('small-search'),
@@ -2535,7 +3167,7 @@ class RadioHomeState extends State<RadioHome> {
                 ],
                 SizedBox(height: shortWindow ? 6 : 8),
                 Expanded(
-                  child: _smallShowStations
+                  child: _smallTab == 1
                       ? StationDrawer(
                           model: widget.model,
                           width: null,
@@ -2544,157 +3176,84 @@ class RadioHomeState extends State<RadioHome> {
                           menu: _stationMenu,
                           onToggleFavorite: _toggleFavoriteWithUndo,
                           onSortChanged: _onSortChanged,
+                          onResetFilters: _resetAllStationFilters,
                           onClearCluster: () =>
                               widget.model.selectCluster(null),
                         )
-                      : FavoritesPanel(
-                          key: _favPanelKey,
-                          model: widget.model,
-                          width: null,
-                          showHint: outer.maxHeight >= 360,
-                          onPlayAndFly: _playAndFly,
-                          onFlyOnly: _flyOnly,
-                          menu: _stationMenu,
-                          onCopySong: (title) => unawaited(_copySong(title)),
-                          onLookupSong: (prov, title) =>
-                              unawaited(_lookupSong(prov, title)),
-                          onExportSongs: _exportSongsCsv,
-                          onAddCustom: () =>
-                              unawaited(_showAddCustomStationDialog()),
-                          onImportPlaylist: () =>
-                              unawaited(_showImportPlaylistDialog()),
-                          onExportM3u: _exportFavoritesM3u,
-                          onExportJson: _exportFavoritesJson,
-                          onSyncEarthRadioMap: _syncEarthRadioMap,
-                          onPlayContribution: (c) =>
-                              unawaited(widget.model.playContribution(c)),
-                          onRemoved: _onFavoriteRemoved,
-                        ),
+                      : (_smallTab == 2
+                            ? UpNextPanel(
+                                model: widget.model,
+                                width: null,
+                                onPlayContribution: (c) => unawaited(
+                                  widget.model.playContribution(c),
+                                ),
+                                onClearWithUndo: _clearQueueWithUndo,
+                              )
+                            : FavoritesPanel(
+                                key: _favPanelKey,
+                                model: widget.model,
+                                width: null,
+                                showQueueTab: false,
+                                showContinueTab: true,
+                                showHint: outer.maxHeight >= 360,
+                                onPlayAndFly: _playAndFly,
+                                onFlyOnly: _flyOnly,
+                                menu: _stationMenu,
+                                onCopySong: (title) =>
+                                    unawaited(_copySong(title)),
+                                onLookupSong: (prov, title) =>
+                                    unawaited(_lookupSong(prov, title)),
+                                onExportSongs: _exportSongsCsv,
+                                onAddCustom: () =>
+                                    unawaited(_showAddCustomStationDialog()),
+                                onImportPlaylist: () =>
+                                    unawaited(_showImportPlaylistDialog()),
+                                onExportM3u: _exportFavoritesM3u,
+                                onExportJson: _exportFavoritesJson,
+                                onSyncEarthRadioMap: _syncEarthRadioMap,
+                                onPlayContribution: (c) => unawaited(
+                                  widget.model.playContribution(c),
+                                ),
+                                onRemoved: _onFavoriteRemoved,
+                              )),
                 ),
                 SizedBox(height: shortWindow ? 6 : 8),
+                if (!_liveCaptionHidden)
+                  LiveCaptionStrip(
+                    model: widget.model,
+                    onSetting: widget.onSetting,
+                    onHide: () => setState(() => _liveCaptionHidden = true),
+                    onOpenSettings: () {
+                      setState(() => _smallView = false);
+                      _openSettingsCategory('translation');
+                    },
+                  ),
                 NowPlayingBar(
                   model: widget.model,
+                  liveCaptionHidden: _liveCaptionHidden,
+                  onToggleTranslation: _toggleTranslationButton,
                   onLocateStation: _flyOnly,
-                  onPrev: () => unawaited(_stepStation(-1)),
-                  onNext: () => unawaited(_stepStation(1)),
+                  onPrev: () => unawaited(_stepTransport(-1)),
+                  onNext: () => unawaited(_stepTransport(1)),
+                  onPrevEpisode: () => unawaited(widget.model.stepQueue(-1)),
+                  onNextEpisode: () => unawaited(widget.model.stepQueue(1)),
                   onRetry: () => unawaited(widget.model.retryActiveStation()),
                   onCopyTrack: () => unawaited(_copyActiveTrack()),
                   onToggleFavorite: _toggleFavoriteWithUndo,
                   onToggleScan: _toggleScanMode,
                   onSetSleepTimer: _setSleepTimer,
+                  onOpenQueue: _openQueuePanel,
                   onAskAi: aiOn && widget.model.playback.station != null
-                      ? _askAiAboutNowPlaying
+                      ? () {
+                          setState(() => _smallView = false);
+                          _askAiAboutNowPlaying();
+                        }
                       : null,
                 ),
               ],
             ),
           );
         },
-      ),
-    );
-  }
-
-  Widget _buildSkinSwitcher({
-    required BuildContext context,
-    required MapSkin skin,
-    required bool compact,
-  }) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final radii = cornerSizes(context);
-
-    if (compact) {
-      return PopupMenuButton<String>(
-        key: const ValueKey('skin-menu'),
-        tooltip: tr('Map skin'),
-        initialValue: skin.id,
-        onSelected: (sid) => widget.onSetting('map_skin', sid),
-        itemBuilder: (_) => [
-          for (final s in radioMapSkins)
-            PopupMenuItem<String>(
-              value: s.id,
-              child: Row(
-                children: [
-                  Icon(
-                    s.id == skin.id
-                        ? Icons.check_circle_rounded
-                        : Icons.layers_outlined,
-                    size: 16,
-                    color: s.id == skin.id ? scheme.primary : null,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(tr(s.labelKey)),
-                ],
-              ),
-            ),
-        ],
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerHigh.withValues(alpha: 0.92),
-            borderRadius: BorderRadius.circular(radii.control),
-            border: Border.all(color: scheme.outlineVariant),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.layers_rounded, size: 14, color: scheme.primary),
-              const SizedBox(width: 5),
-              Text(
-                tr(skin.labelKey),
-                style: theme.textTheme.labelSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(width: 2),
-              const Icon(Icons.arrow_drop_down_rounded, size: 16),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHigh.withValues(alpha: 0.90),
-        borderRadius: BorderRadius.circular(radii.control),
-        border: Border.all(color: scheme.outlineVariant),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final s in radioMapSkins)
-            Tooltip(
-              message: s.attribution,
-              child: InkWell(
-                key: ValueKey('skin-${s.id}'),
-                borderRadius: BorderRadius.circular(radii.control),
-                onTap: () => widget.onSetting('map_skin', s.id),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: s.id == skin.id
-                        ? scheme.primary
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(radii.control),
-                  ),
-                  child: Text(
-                    tr(s.labelKey),
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: s.id == skin.id
-                          ? scheme.onPrimary
-                          : scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }
@@ -2751,66 +3310,54 @@ class RadioHomeState extends State<RadioHome> {
       },
       icon: const Icon(Icons.my_location_rounded),
     ),
-    if (isGlobe)
-      IconButton(
-        tooltip: autoRotate
-            ? tr('Pause auto-rotation')
-            : tr('Resume auto-rotation'),
-        visualDensity: VisualDensity.compact,
-        iconSize: 18,
-        onPressed: () => widget.onSetting('auto_rotate', !autoRotate),
-        icon: Icon(
-          autoRotate ? Icons.sync_rounded : Icons.sync_disabled_rounded,
-          color: autoRotate ? scheme.primary : scheme.onSurfaceVariant,
-        ),
-      ),
-    if (isGlobe)
-      IconButton(
-        key: const ValueKey('toggle-day-night'),
-        tooltip: tr('Live Day/Night terminator'),
-        visualDensity: VisualDensity.compact,
-        iconSize: 18,
-        onPressed: () => widget.onSetting('day_night', !dayNight),
-        icon: Icon(
-          dayNight ? Icons.wb_twilight_rounded : Icons.light_mode_outlined,
-          color: dayNight ? scheme.primary : scheme.onSurfaceVariant,
-        ),
-      ),
   ];
 }
 
-class _HudIconButton extends StatelessWidget {
-  const _HudIconButton({
+class _ModePill extends StatelessWidget {
+  const _ModePill({
     super.key,
     required this.icon,
-    required this.tooltip,
-    required this.onPressed,
+    required this.label,
+    required this.selected,
+    required this.onTap,
   });
 
   final IconData icon;
-  final String tooltip;
-  final VoidCallback onPressed;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final radii = cornerSizes(context);
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: scheme.surfaceContainerHigh.withValues(alpha: 0.90),
-        borderRadius: BorderRadius.circular(radii.control),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(radii.control),
-          onTap: onPressed,
-          child: Container(
-            padding: const EdgeInsets.all(6),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(radii.control),
-              border: Border.all(color: scheme.outlineVariant),
+    return InkWell(
+      borderRadius: BorderRadius.circular(radii.control - 1),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected ? scheme.primary : Colors.transparent,
+          borderRadius: BorderRadius.circular(radii.control - 1),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 14,
+              color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
             ),
-            child: Icon(icon, size: 15, color: scheme.onSurfaceVariant),
-          ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: theme.textTheme.labelSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: selected ? scheme.onPrimary : scheme.onSurface,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -3097,7 +3644,6 @@ class _ImportPlaylistDialogState extends State<_ImportPlaylistDialog> {
                   OutlinedButton(
                     onPressed: () async {
                       try {
-                        // a path is all it prints: output capped, the dialog may stay open a while
                         final out = await readBoundedText(
                           [
                             'zenity',

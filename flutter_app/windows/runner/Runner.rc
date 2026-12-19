@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.example" "\0"
-            VALUE "FileDescription", "maprisma_radio" "\0"
+            VALUE "CompanyName", "Maprisma" "\0"
+            VALUE "FileDescription", "Maprisma Audio Atlas" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "maprisma_radio" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.example. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Maprisma. All rights reserved." "\0"
             VALUE "OriginalFilename", "maprisma_radio.exe" "\0"
-            VALUE "ProductName", "maprisma_radio" "\0"
+            VALUE "ProductName", "Maprisma Audio Atlas" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

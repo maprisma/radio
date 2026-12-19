@@ -12,11 +12,13 @@ class KnowledgePoolsView extends StatefulWidget {
     required this.model,
     required this.onPlayContribution,
     required this.onToggleQueue,
+    this.onOpenQueue,
   });
 
   final RadioModel model;
   final ValueChanged<AudioContribution> onPlayContribution;
   final ValueChanged<AudioContribution> onToggleQueue;
+  final VoidCallback? onOpenQueue;
 
   @override
   State<KnowledgePoolsView> createState() => _KnowledgePoolsViewState();
@@ -50,21 +52,126 @@ class _KnowledgePoolsViewState extends State<KnowledgePoolsView> {
     return '${local.year}-${local.month.toString().padLeft(2, '0')}-${local.day.toString().padLeft(2, '0')}';
   }
 
-  void _planSession(int minutes) {
-    final res = widget.model.planAndEnqueuePoolSession(minutes);
+  Future<void> _planSession(int minutes) async {
+    final preview = widget.model.previewPoolSession(minutes);
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
-    if (res.addedCount == 0) {
-      final msg = res.plan.skippedUnknownDuration > 0
+    if (preview.items.isEmpty) {
+      final msg = preview.skippedUnknownDuration > 0
           ? trf(
               'No timed episodes available ({0} item(s) had unknown length and were skipped).',
-              ['${res.plan.skippedUnknownDuration}'],
+              ['${preview.skippedUnknownDuration}'],
             )
           : tr('No unheard episodes fit this listening session.');
       messenger.showSnackBar(SnackBar(content: Text(msg)));
       return;
     }
+
+    final freeSlots = widget.model.freeTopicQueueSlots;
+    final estMins = (preview.totalDurationSec / 60).round();
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const ValueKey('pool-session-preview'),
+        title: Text(
+          trf('{0} min session · {1} episode(s)', [
+            '$estMins',
+            '${preview.items.length}',
+          ]),
+        ),
+        content: SizedBox(
+          width: 440,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (freeSlots <= 0) ...[
+                  Text(
+                    tr('Up Next queue is full. Clear items to enqueue this session.'),
+                    style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(ctx).colorScheme.error,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                for (final item in preview.items)
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.play_circle_outline_rounded, size: 18),
+                    title: Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      [
+                        if (item.broadcaster.isNotEmpty) item.broadcaster,
+                        _formatDuration(item.durationSec),
+                      ].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                if (preview.skippedUnknownDuration > 0) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    trf('{0} item(s) skipped (unknown length).', [
+                      '${preview.skippedUnknownDuration}',
+                    ]),
+                    style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(tr('Cancel')),
+          ),
+          OutlinedButton(
+            key: const ValueKey('pool-session-enqueue'),
+            onPressed: freeSlots > 0
+                ? () => Navigator.of(ctx).pop('enqueue')
+                : null,
+            child: Text(tr('Add to Up Next')),
+          ),
+          FilledButton.icon(
+            key: const ValueKey('pool-session-play'),
+            icon: const Icon(Icons.play_arrow_rounded, size: 18),
+            label: Text(tr('Play now')),
+            onPressed: () => Navigator.of(ctx).pop('play'),
+          ),
+        ],
+      ),
+    );
+    if (action == null || !mounted) return;
+
+    final res = widget.model.planAndEnqueuePoolSession(minutes);
     final mins = (res.addedDurationSec / 60).round();
+    if (action == 'play') {
+      final first = res.firstAdded ?? preview.items.first;
+      widget.onPlayContribution(first);
+    }
+    if (res.addedCount == 0) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(tr('Up Next queue is full. No episodes were added.')),
+          action: widget.onOpenQueue != null
+              ? SnackBarAction(
+                  label: tr('View queue'),
+                  onPressed: widget.onOpenQueue!,
+                )
+              : null,
+        ),
+      );
+      return;
+    }
     messenger.showSnackBar(
       SnackBar(
         content: Text(
@@ -73,10 +180,15 @@ class _KnowledgePoolsViewState extends State<KnowledgePoolsView> {
             '$mins',
           ]),
         ),
-        action: SnackBarAction(
-          label: tr('Undo'),
-          onPressed: () => widget.model.undoLastPlannedSession(),
-        ),
+        action: widget.onOpenQueue != null
+            ? SnackBarAction(
+                label: tr('View queue'),
+                onPressed: widget.onOpenQueue!,
+              )
+            : SnackBarAction(
+                label: tr('Undo'),
+                onPressed: () => widget.model.undoLastPlannedSession(),
+              ),
       ),
     );
   }

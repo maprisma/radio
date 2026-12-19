@@ -16,6 +16,7 @@ class StationDrawer extends StatelessWidget {
     required this.menu,
     this.onToggleFavorite,
     this.onSortChanged,
+    this.onResetFilters,
     this.onClose,
     required this.onClearCluster,
     this.width = 332,
@@ -27,6 +28,7 @@ class StationDrawer extends StatelessWidget {
   final StationMenuActions menu;
   final void Function(RadioStation station)? onToggleFavorite;
   final void Function(StationSortMode mode)? onSortChanged;
+  final VoidCallback? onResetFilters;
   final VoidCallback? onClose;
   final VoidCallback onClearCluster;
   final double? width;
@@ -230,6 +232,53 @@ class StationDrawer extends StatelessWidget {
               ],
             ),
           ),
+          if (cluster == null && model.filter.isActive)
+            Padding(
+              key: const ValueKey('drawer-active-filters'),
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      children: [
+                        if (model.filter.continentId != null)
+                          _FilterSummaryTag(
+                            label: tr(
+                              viewTabFromId(model.filter.continentId).labelKey,
+                            ),
+                          ),
+                        if (model.filter.category != RadioCategory.all)
+                          _FilterSummaryTag(
+                            label: tr(model.filter.category.labelKey),
+                          ),
+                        if (model.filter.query.trim().isNotEmpty)
+                          _FilterSummaryTag(
+                            label: '"${model.filter.query.trim()}"',
+                          ),
+                        if (model.filter.hdOnly)
+                          const _FilterSummaryTag(label: 'HD'),
+                        if (model.filter.exactGeoOnly)
+                          const _FilterSummaryTag(label: 'GPS'),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('drawer-clear-filters-chip'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: onResetFilters ?? model.clearFilters,
+                    child: Text(tr('Reset')),
+                  ),
+                ],
+              ),
+            ),
           Divider(height: 1, color: scheme.outlineVariant),
           Expanded(
             child: stations.isEmpty
@@ -281,7 +330,8 @@ class StationDrawer extends StatelessWidget {
                             if (model.filter.isActive) ...[
                               const SizedBox(height: 12),
                               OutlinedButton(
-                                onPressed: model.clearFilters,
+                                key: const ValueKey('drawer-reset-filters'),
+                                onPressed: onResetFilters ?? model.clearFilters,
                                 child: Text(tr('Reset filters')),
                               ),
                             ],
@@ -430,6 +480,33 @@ class _StationRow extends StatelessWidget {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FilterSummaryTag extends StatelessWidget {
+  const _FilterSummaryTag({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: scheme.primary.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Text(
+        label,
+        style: theme.textTheme.labelSmall?.copyWith(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+          color: accentText(context),
         ),
       ),
     );

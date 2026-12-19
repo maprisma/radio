@@ -46,12 +46,14 @@ class TopicSearchView extends StatefulWidget {
     required this.onPlayContribution,
     required this.onOpenUrl,
     this.onAskAi,
+    this.searchFocusNode,
   });
 
   final RadioModel model;
   final void Function(AudioContribution contribution) onPlayContribution;
   final void Function(String url) onOpenUrl;
   final VoidCallback? onAskAi;
+  final FocusNode? searchFocusNode;
 
   @override
   State<TopicSearchView> createState() => _TopicSearchViewState();
@@ -154,6 +156,7 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                           final searchField = TextField(
                             key: const ValueKey('topic-search-input'),
                             controller: _controller,
+                            focusNode: widget.searchFocusNode,
                             onChanged: model.setTopicQuery,
                             onSubmitted: (_) => unawaited(model.searchTopics()),
                             decoration: InputDecoration(

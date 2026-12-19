@@ -83,6 +83,7 @@ class EarthGlobe extends StatefulWidget {
     required this.controller,
     required this.stations,
     required this.onClusterTap,
+    this.onBeaconDoubleTap,
     this.podcastHubs = const [],
     this.onPodcastHubTap,
     this.activeStation,
@@ -104,6 +105,7 @@ class EarthGlobe extends StatefulWidget {
   final bool isPlaying;
   final bool active;
   final void Function(GlobeCluster cluster) onClusterTap;
+  final void Function(RadioStation station)? onBeaconDoubleTap;
   final List<PodcastMapHub> podcastHubs;
   final void Function(PodcastMapHub hub, GlobeCluster? overlappingCluster)?
       onPodcastHubTap;
@@ -507,6 +509,11 @@ class _EarthGlobeState extends State<EarthGlobe> with TickerProviderStateMixin {
 
   void _onDoubleTapDown(TapDownDetails details) {
     if (_viewportSize.isEmpty) return;
+    final hit = _hitTestCluster(details.localPosition, _viewportSize);
+    if (hit != null && hit.count == 1 && widget.onBeaconDoubleTap != null) {
+      widget.onBeaconDoubleTap!(hit.primary);
+      return;
+    }
     final cam = widget.controller.camera;
     final cx = _viewportSize.width / 2;
     final cy = _viewportSize.height / 2;

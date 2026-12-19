@@ -133,6 +133,7 @@ class OsmMap extends StatefulWidget {
     required this.skin,
     required this.stations,
     required this.onClusterTap,
+    this.onBeaconDoubleTap,
     this.podcastHubs = const [],
     this.onPodcastHubTap,
     this.showBorders = true,
@@ -152,6 +153,7 @@ class OsmMap extends StatefulWidget {
   final bool isPlaying;
   final bool active;
   final void Function(GlobeCluster cluster) onClusterTap;
+  final void Function(RadioStation station)? onBeaconDoubleTap;
   final List<PodcastMapHub> podcastHubs;
   final void Function(PodcastMapHub hub, GlobeCluster? overlappingCluster)?
       onPodcastHubTap;
@@ -595,6 +597,11 @@ class _OsmMapState extends State<OsmMap> with TickerProviderStateMixin {
 
   void _onDoubleTapDown(TapDownDetails details) {
     if (_viewportSize.isEmpty) return;
+    final hit = _hitTestCluster(details.localPosition, _viewportSize);
+    if (hit != null && hit.count == 1 && widget.onBeaconDoubleTap != null) {
+      widget.onBeaconDoubleTap!(hit.primary);
+      return;
+    }
     final (lat, lon) = _screenToGeo(details.localPosition, _viewportSize);
     widget.controller.flyTo(
       lat,

@@ -460,6 +460,42 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
                     style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
                   ),
                 ),
+              const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.info_outline_rounded,
+                    size: 15,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      tr(
+                        'Plays audio automatically. Does not record or wake a sleeping PC.',
+                      ),
+                      key: const ValueKey('schedule-editor-note'),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (widget.model.scheduleTimerFailed)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    tr(
+                      'The system timer for scheduled starts could not be set up: starts happen only while Maprisma Radio is running. It is tried again every minute.',
+                    ),
+                    key: const ValueKey('schedule-editor-timer-warning'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.error,
+                    ),
+                  ),
+                ),
             ],
           ),
         ),

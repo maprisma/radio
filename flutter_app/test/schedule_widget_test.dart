@@ -221,6 +221,8 @@ void main() {
       RadioStation(uuid: 'nogeo', name: 'No Geo FM', streamUrl: 'https://example.com/live'),
     );
     await pumpApp(tester);
+    await tester.tap(find.byKey(const ValueKey('view-library')));
+    await pumpUi(tester);
     await tester.tap(find.byKey(const ValueKey('station-menu-nogeo')));
     await pumpUi(tester);
     final fly = tester.widget<PopupMenuItem<String>>(

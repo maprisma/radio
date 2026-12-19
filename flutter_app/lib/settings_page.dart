@@ -21,6 +21,7 @@ class RadioSettingsPage extends StatefulWidget {
     required this.onBack,
     this.onSyncEarthRadioMap,
     this.updater,
+    this.initialCategory,
   });
 
   final Map<String, dynamic> settings;
@@ -29,6 +30,7 @@ class RadioSettingsPage extends StatefulWidget {
   final VoidCallback onBack;
   final VoidCallback? onSyncEarthRadioMap;
   final Updater? updater;
+  final String? initialCategory;
 
   @override
   State<RadioSettingsPage> createState() => _RadioSettingsPageState();
@@ -286,11 +288,25 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialCategory != null &&
+        widget.initialCategory!.isNotEmpty) {
+      _selectedCategory = widget.initialCategory!;
+    }
     // Pure filesystem checks only: never execute yt-dlp while YouTube is off.
     _ytDlpStatus = detectYtDlpOnPath();
     _whisperStatus = detectWhisperSetup();
     if (widget.settings['youtube_enabled'] == true && _ytDlpStatus.installed) {
       unawaited(_checkYtDlpVersion());
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant RadioSettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialCategory != null &&
+        widget.initialCategory != oldWidget.initialCategory &&
+        widget.initialCategory!.isNotEmpty) {
+      _selectedCategory = widget.initialCategory!;
     }
   }
 
@@ -1299,9 +1315,10 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
           child: Row(
             children: [
               TextButton.icon(
+                key: const ValueKey('settings-back'),
                 onPressed: onBack,
                 icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                label: Text(tr('Back to globe')),
+                label: Text(tr('Back')),
               ),
               const SizedBox(width: 8),
               Text(

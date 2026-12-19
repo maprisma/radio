@@ -174,7 +174,7 @@ class SchedulePage extends StatelessWidget {
                 key: const ValueKey('schedule-back'),
                 onPressed: onBack,
                 icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                label: Text(tr('Back to globe')),
+                label: Text(tr('Back')),
               ),
             ],
           ),

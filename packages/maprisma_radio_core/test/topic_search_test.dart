@@ -719,6 +719,76 @@ void main() {
 
       reloaded.clear();
       expect(reloaded.isEmpty, isTrue);
+
+      // previousBefore, reorder, clearWithSnapshot, restoreAll
+      reloaded.add(a);
+      reloaded.add(b);
+      reloaded.add(c);
+      expect(reloaded.previousBefore(a.id), isNull);
+      expect(reloaded.previousBefore(b.id)?.id, a.id);
+      expect(reloaded.previousBefore(c.id)?.id, b.id);
+      reloaded.reorder(2, 0);
+      expect(reloaded.items.map((e) => e.id).toList(), ['ep-3', 'ep-1', 'ep-2']);
+      final snap = reloaded.clearWithSnapshot();
+      expect(snap.map((e) => e.id).toList(), ['ep-3', 'ep-1', 'ep-2']);
+      expect(reloaded.isEmpty, isTrue);
+      reloaded.restoreAll(snap);
+      expect(reloaded.items.map((e) => e.id).toList(), ['ep-3', 'ep-1', 'ep-2']);
+
+      // Clear -> Add new item -> Undo preserves both restored snapshot and new item
+      const addedAfterClear = AudioContribution(
+        id: 'ep-4',
+        title: 'Four',
+        broadcaster: 'SRF',
+        audioUrl: 'https://cdn.example.com/4.mp3',
+        providerId: 'test',
+      );
+      final snap2 = reloaded.clearWithSnapshot();
+      reloaded.add(addedAfterClear);
+      reloaded.restoreAll(snap2);
+      // maxItems is 3 in this store: newly added 'ep-4' is preserved alongside snapshot items
+      expect(
+        reloaded.items.map((e) => e.id).toList(),
+        ['ep-3', 'ep-1', 'ep-4'],
+      );
+      expect(viewTabFromId('library').isLibrary, isTrue);
+      expect(viewTabFromId('library').isNonMap, isTrue);
+    });
+
+    test('PodcastStore stores canonical watch URL for YouTube bookmarks', () {
+      final tmp = Directory.systemTemp.createTempSync('maprisma-yt-bookmark-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final store = PodcastStore(p.join(tmp.path, 'podcasts.json'));
+      final longStream =
+          'https://rr1.googlevideo.com/videoplayback?sig=${'a' * 1200}';
+      const yt = AudioContribution(
+        id: 'yt_dQw4w9WgXcQ',
+        title: 'Sample Video',
+        broadcaster: 'Channel',
+        audioUrl: '',
+        webUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        providerId: 'youtube_audio',
+        durationSec: 212,
+      );
+      final withStream = AudioContribution(
+        id: yt.id,
+        title: yt.title,
+        broadcaster: yt.broadcaster,
+        audioUrl: longStream,
+        webUrl: yt.webUrl,
+        providerId: yt.providerId,
+        durationSec: yt.durationSec,
+      );
+      expect(store.recordProgress(withStream, 45, durationSec: 212), isTrue);
+      final entry = store.progressFor(yt);
+      expect(entry, isNotNull);
+      expect(entry!.audioUrl, isEmpty);
+      expect(entry.webUrl, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+      final rebuilt = entry.toContribution();
+      expect(rebuilt, isNotNull);
+      expect(rebuilt!.providerId, 'youtube_audio');
+      expect(rebuilt.audioUrl, isEmpty);
+      expect(rebuilt.webUrl, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
     });
 
     test('MpvRadioPlayer.playContribution blocks unsafe audio URLs', () async {

@@ -144,24 +144,38 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     configureLanguage(settings['language'] as String?);
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
-    _mpris = MprisBridge(
-      onPlay: () => unawaited(model.resumePlayback()),
-      onPause: () => unawaited(model.pausePlayback()),
-      onPlayPause: () => unawaited(model.togglePlayPause()),
-      onStop: () => unawaited(model.stopPlayback()),
-      onNext: () => unawaited(
-        model.stepStation(1).then((st) {
-          if (st != null) home.currentState?.flyToStation(st);
-        }),
-      ),
-      onPrevious: () => unawaited(
-        model.stepStation(-1).then((st) {
-          if (st != null) home.currentState?.flyToStation(st);
-        }),
-      ),
-      onVolume: (v) => unawaited(model.setVolume(v)),
-      onQuit: () => unawaited(_quitCleanly()),
-    );
+    if (Platform.isLinux) {
+      _mpris = MprisBridge(
+        onPlay: () => unawaited(model.resumePlayback()),
+        onPause: () => unawaited(model.pausePlayback()),
+        onPlayPause: () => unawaited(model.togglePlayPause()),
+        onStop: () => unawaited(model.stopPlayback()),
+        onNext: () {
+          if (model.playback.isOnDemand) {
+            unawaited(model.stepQueue(1));
+            return;
+          }
+          unawaited(
+            model.stepStation(1).then((st) {
+              if (st != null) home.currentState?.flyToStationIfOnMap(st);
+            }),
+          );
+        },
+        onPrevious: () {
+          if (model.playback.isOnDemand) {
+            unawaited(model.stepQueue(-1));
+            return;
+          }
+          unawaited(
+            model.stepStation(-1).then((st) {
+              if (st != null) home.currentState?.flyToStationIfOnMap(st);
+            }),
+          );
+        },
+        onVolume: (v) => unawaited(model.setVolume(v)),
+        onQuit: () => unawaited(_quitCleanly()),
+      );
+    }
     model.addListener(_syncBusy);
     _syncBusy();
     _syncBusyInitialized = true;
@@ -317,7 +331,12 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   bool _syncBusyInitialized = false;
 
   void _syncBusy() {
-    _mpris?.update(model.playback);
+    final isOnDemand = model.playback.isOnDemand;
+    _mpris?.update(
+      model.playback,
+      canGoNext: isOnDemand ? model.nextQueuedEpisode != null : true,
+      canGoPrevious: isOnDemand ? model.prevQueuedEpisode != null : true,
+    );
     if (_syncBusyInitialized && model.aiHelpersLoaded && !model.aiHelpersLoading) {
       _reconcileFavoritesConsent();
     }

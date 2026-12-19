@@ -169,11 +169,11 @@ void main() {
       );
       await pumpUi(tester);
       expectClean(tester, 'atlas + station list');
-      await tester.tap(find.byKey(const ValueKey('toggle-favorites')));
+      await tester.tap(find.byKey(const ValueKey('view-library')));
       await pumpUi(tester);
-      expectClean(tester, 'atlas + favorites');
+      expectClean(tester, 'library');
 
-      for (final view in const ['europe', 'topics', 'world', 'ask_ai']) {
+      for (final view in const ['topics', 'podcasts', 'pools', 'ask_ai']) {
         final tab = find.byKey(ValueKey('view-$view'));
         await tester.ensureVisible(tab);
         await pumpUi(tester);
@@ -181,13 +181,23 @@ void main() {
         await pumpUi(tester);
         expectClean(tester, view);
       }
-
-      // Ask AI › Programme & schedule with an answer card
-      if (size.width < 920) {
-        // the favorites panel lies over the page in narrow windows
-        await tester.tap(find.byKey(const ValueKey('toggle-favorites')));
-        await pumpUi(tester);
-      }
+      // Also check Explore › 2D map region (Europe)
+      final exploreNav = find.byKey(const ValueKey('nav-explore'));
+      await tester.ensureVisible(exploreNav);
+      await pumpUi(tester);
+      await tester.tap(exploreNav);
+      await pumpUi(tester);
+      await tester.tap(find.byKey(const ValueKey('region-selector')));
+      await pumpUi(tester);
+      await tester.tap(find.byKey(const ValueKey('region-europe')));
+      await pumpUi(tester);
+      expectClean(tester, 'europe');
+      // Return to Ask AI for the answer card test
+      final askNav = find.byKey(const ValueKey('view-ask_ai'));
+      await tester.ensureVisible(askNav);
+      await pumpUi(tester);
+      await tester.tap(askNav);
+      await pumpUi(tester);
       // the Ask AI page builds lazily: scroll its list to a control
       Future<void> reveal(Finder f) => tester.scrollUntilVisible(
         f,
@@ -285,53 +295,24 @@ void main() {
   }
 
   testWidgets(
-    '941x1021: hidden tabs and chips are reachable by wheel, arrows and shortcuts',
+    '941x1021: primary destinations stay visible in nav rail; genre chips scroll by wheel',
     (tester) async {
       await pumpApp(tester, const Size(941, 1021));
       const width = 941.0;
-      final askTab = find.byKey(const ValueKey('view-ask_ai'));
-      final tabsRight = find.byKey(const ValueKey('view-tabs-scroll-right'));
-      final tabsLeft = find.byKey(const ValueKey('view-tabs-scroll-left'));
 
-      // the last tab is past the window edge; an arrow says there is more
-      expect(rightEdge(tester, askTab), greaterThan(width));
-      expect(tabsRight, findsOneWidget);
-      expect(tabsLeft, findsNothing);
-
-      // a plain (vertical) mouse wheel scrolls the row sideways
-      final tabs = find.byKey(const ValueKey('view-tabs'));
-      final before = rightEdge(tester, askTab);
-      await wheel(tester, tester.getCenter(tabs), 120);
-      expect(rightEdge(tester, askTab), before - 120);
-      for (
-        var i = 0;
-        i < 20 && tester.state<ScrollRowState>(tabs).canScrollRight;
-        i++
-      ) {
-        await wheel(tester, tester.getCenter(tabs), 120);
+      // Primary destinations are directly visible without horizontal scrolling
+      for (final key in const [
+        'nav-explore',
+        'view-library',
+        'view-topics',
+        'view-podcasts',
+        'view-pools',
+        'view-ask_ai',
+      ]) {
+        expect(find.byKey(ValueKey(key)), findsOneWidget, reason: key);
       }
-      expect(rightEdge(tester, askTab), lessThanOrEqualTo(width - 10));
-      expect(tabsLeft, findsOneWidget);
-      expect(tabsRight, findsNothing);
 
-      // the left arrow pages back to the start
-      for (var i = 0; i < 10 && tabsLeft.evaluate().isNotEmpty; i++) {
-        await tester.tap(tabsLeft);
-        await pumpUi(tester);
-      }
-      expect(tabsLeft, findsNothing);
-      expect(rightEdge(tester, askTab), greaterThan(width));
-
-      // the right arrow pages forward
-      await tester.tap(tabsRight);
-      await pumpUi(tester);
-      expect(tabsLeft, findsOneWidget);
-
-      // a shortcut that selects a hidden tab scrolls it into sight
-      for (var i = 0; i < 10 && tabsLeft.evaluate().isNotEmpty; i++) {
-        await tester.tap(tabsLeft);
-        await pumpUi(tester);
-      }
+      // Ctrl+0 shortcut switches straight to Ask AI
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.digit0);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
@@ -344,13 +325,9 @@ void main() {
             .isAskAi,
         isTrue,
       );
-      expect(rightEdge(tester, askTab), lessThanOrEqualTo(width - 10));
 
-      // genre chips: wheel over the row reveals the last chip
-      final atlas = find.byKey(const ValueKey('view-atlas'));
-      await tester.ensureVisible(atlas);
-      await pumpUi(tester);
-      await tester.tap(atlas);
+      // Return to Explore; genre chips scroll horizontally by mouse wheel
+      await tester.tap(find.byKey(const ValueKey('nav-explore')));
       await pumpUi(tester);
       final lastCat = find.byKey(
         ValueKey('cat-${RadioCategory.values.last.id}'),

@@ -113,6 +113,11 @@ class NowPlayingBar extends StatelessWidget {
     this.onToggleScan,
     this.onSetSleepTimer,
     this.onAskAi,
+    this.onOpenQueue,
+    this.onPrevEpisode,
+    this.onNextEpisode,
+    this.onToggleTranslation,
+    this.liveCaptionHidden = false,
   });
 
   final RadioModel model;
@@ -125,6 +130,11 @@ class NowPlayingBar extends StatelessWidget {
   final VoidCallback? onToggleScan;
   final void Function(int minutes)? onSetSleepTimer;
   final VoidCallback? onAskAi;
+  final VoidCallback? onOpenQueue;
+  final VoidCallback? onPrevEpisode;
+  final VoidCallback? onNextEpisode;
+  final VoidCallback? onToggleTranslation;
+  final bool liveCaptionHidden;
 
   @override
   Widget build(BuildContext context) {
@@ -401,22 +411,27 @@ class NowPlayingBar extends StatelessWidget {
         ? tr('Retry')
         : (snap.isActive ? tr('Pause') : tr('Play'));
 
+    final queueCount = model.topicQueue.length;
+    final hasPrevEpisode = isOnDemand && model.prevQueuedEpisode != null;
+    final hasNextEpisode = isOnDemand && model.nextQueuedEpisode != null;
+    final prevAction = isOnDemand
+        ? (hasPrevEpisode ? (onPrevEpisode ?? () => model.stepQueue(-1)) : null)
+        : onPrev;
+    final nextAction = isOnDemand
+        ? (hasNextEpisode ? (onNextEpisode ?? () => model.stepQueue(1)) : null)
+        : onNext;
+
+    final hasMoreItems =
+        (!isOnDemand && onToggleScan != null) ||
+        onSetSleepTimer != null ||
+        (onAskAi != null && station != null) ||
+        (station != null && onCopyTrack != null) ||
+        (station != null && station.hasValidGeo);
+
     Widget controls({required bool compact, required double sliderWidth}) =>
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (onAskAi != null && station != null)
-              IconButton(
-                key: const ValueKey('now-playing-ask-ai'),
-                tooltip: tr('Ask AI about this'),
-                visualDensity: VisualDensity.compact,
-                onPressed: onAskAi,
-                icon: Icon(
-                  Icons.auto_awesome_rounded,
-                  size: 18,
-                  color: scheme.primary,
-                ),
-              ),
             if (isOnDemand && contribution != null)
               IconButton(
                 key: const ValueKey('now-playing-queue'),
@@ -451,16 +466,20 @@ class NowPlayingBar extends StatelessWidget {
                   color: isFav ? scheme.primary : scheme.onSurfaceVariant,
                 ),
               ),
-            if (onPrev != null)
+            if (isOnDemand || onPrev != null)
               IconButton(
                 key: const ValueKey('prev-station-button'),
-                tooltip: tr('Previous station ([)'),
+                tooltip: isOnDemand
+                    ? tr('Previous queued episode')
+                    : tr('Previous station ([)'),
                 visualDensity: VisualDensity.compact,
-                onPressed: onPrev,
+                onPressed: prevAction,
                 icon: Icon(
                   Icons.skip_previous_rounded,
                   size: 20,
-                  color: scheme.onSurfaceVariant,
+                  color: prevAction != null
+                      ? scheme.onSurfaceVariant
+                      : scheme.onSurfaceVariant.withValues(alpha: 0.35),
                 ),
               ),
             const SizedBox(width: 2),
@@ -490,16 +509,20 @@ class NowPlayingBar extends StatelessWidget {
                 icon: playIcon,
                 label: Text(playLabel),
               ),
-            if (onNext != null)
+            if (isOnDemand || onNext != null)
               IconButton(
                 key: const ValueKey('next-station-button'),
-                tooltip: tr('Next station (])'),
+                tooltip: isOnDemand
+                    ? tr('Next queued episode')
+                    : tr('Next station (])'),
                 visualDensity: VisualDensity.compact,
-                onPressed: onNext,
+                onPressed: nextAction,
                 icon: Icon(
                   Icons.skip_next_rounded,
                   size: 20,
-                  color: scheme.onSurfaceVariant,
+                  color: nextAction != null
+                      ? scheme.onSurfaceVariant
+                      : scheme.onSurfaceVariant.withValues(alpha: 0.35),
                 ),
               ),
             const SizedBox(width: 2),
@@ -516,91 +539,235 @@ class NowPlayingBar extends StatelessWidget {
                     : scheme.onSurfaceVariant.withValues(alpha: 0.38),
               ),
             ),
-            if (onToggleScan != null)
-              Tooltip(
-                message: tr('Auto-scan stations every 12s (X)'),
-                child: model.scanActive
-                    ? TextButton(
-                        key: const ValueKey('scan-button'),
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          backgroundColor: scheme.primary.withValues(alpha: 0.16),
-                        ),
-                        onPressed: onToggleScan,
-                        child: Text(
-                          '${tr('Scan')} · ${model.scanSecondsLeft}s',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: scheme.primary,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      )
-                    : IconButton(
-                        key: const ValueKey('scan-button'),
-                        visualDensity: VisualDensity.compact,
-                        onPressed: onToggleScan,
-                        icon: Icon(
-                          Icons.radar_rounded,
-                          size: 19,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
+            if (onToggleScan != null && model.scanActive && !isOnDemand)
+              TextButton(
+                key: const ValueKey('scan-active-pill'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  backgroundColor: scheme.primary.withValues(alpha: 0.16),
+                ),
+                onPressed: onToggleScan,
+                child: Text(
+                  '${tr('Scan')} · ${model.scanSecondsLeft}s',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
               ),
-            if (onSetSleepTimer != null)
-              PopupMenuButton<int>(
-                key: const ValueKey('sleep-timer-button'),
-                tooltip: tr('Sleep timer (T)'),
-                onSelected: onSetSleepTimer,
-                itemBuilder: (_) => [
-                  PopupMenuItem(value: 0, child: Text(tr('Off'))),
-                  for (final m in const [15, 30, 60, 90])
-                    PopupMenuItem(value: m, child: Text(trf('{0} min', [m]))),
-                ],
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.bedtime_outlined,
-                        size: 18,
-                        color: model.sleepSecondsLeft > 0
-                            ? scheme.primary
-                            : scheme.onSurfaceVariant,
-                      ),
-                      if (model.sleepSecondsLeft > 0) ...[
-                        const SizedBox(width: 3),
-                        Text(
-                          '${model.sleepSecondsLeft ~/ 60}:${(model.sleepSecondsLeft % 60).toString().padLeft(2, '0')}',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            fontFamily: monoFont(context),
-                            fontWeight: FontWeight.w700,
-                            color: scheme.primary,
-                          ),
-                        ),
-                      ],
-                    ],
+            if (onSetSleepTimer != null && model.sleepSecondsLeft > 0)
+              TextButton.icon(
+                key: const ValueKey('sleep-timer-active-pill'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  backgroundColor: scheme.primary.withValues(alpha: 0.14),
+                ),
+                onPressed: () => onSetSleepTimer!(0),
+                icon: Icon(
+                  Icons.bedtime_outlined,
+                  size: 14,
+                  color: scheme.primary,
+                ),
+                label: Text(
+                  '${model.sleepSecondsLeft ~/ 60}:${(model.sleepSecondsLeft % 60).toString().padLeft(2, '0')}',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    fontFamily: monoFont(context),
+                    fontWeight: FontWeight.w700,
+                    color: scheme.primary,
+                  ),
+                ),
+              ),
+            if (onOpenQueue != null)
+              IconButton(
+                key: const ValueKey('now-playing-queue-open'),
+                tooltip: tr('Up Next'),
+                visualDensity: VisualDensity.compact,
+                onPressed: onOpenQueue,
+                icon: Badge(
+                  isLabelVisible: queueCount > 0,
+                  label: Text('$queueCount'),
+                  child: Icon(
+                    Icons.queue_music_rounded,
+                    size: 20,
+                    color: queueCount > 0
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
                   ),
                 ),
               ),
             IconButton(
               key: const ValueKey('toggle-live-translation'),
-              tooltip: trf('Live translation ({0} → {1})', [
-                model.translationSourceLang.toUpperCase(),
-                model.translationTargetLang.toUpperCase(),
-              ]),
+              tooltip: model.liveTranslationActive && liveCaptionHidden
+                  ? tr('Show captions')
+                  : trf('Live translation ({0} → {1})', [
+                      model.translationSourceLang.toUpperCase(),
+                      model.translationTargetLang.toUpperCase(),
+                    ]),
               visualDensity: VisualDensity.compact,
-              onPressed: model.toggleLiveTranslation,
-              icon: Icon(
-                Icons.translate_rounded,
-                size: 18,
-                color: model.liveTranslationActive
-                    ? scheme.primary
-                    : scheme.onSurfaceVariant,
+              onPressed: onToggleTranslation ?? model.toggleLiveTranslation,
+              icon: Badge(
+                isLabelVisible: model.liveTranslationActive && liveCaptionHidden,
+                smallSize: 7,
+                child: Icon(
+                  Icons.translate_rounded,
+                  size: 18,
+                  color: model.liveTranslationActive
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+                ),
               ),
             ),
-            const SizedBox(width: 4),
+            if (hasMoreItems)
+              PopupMenuButton<String>(
+                key: const ValueKey('now-playing-more'),
+                tooltip: tr('More controls'),
+                icon: Icon(
+                  Icons.more_horiz_rounded,
+                  size: 20,
+                  color: scheme.onSurfaceVariant,
+                ),
+                padding: EdgeInsets.zero,
+                onSelected: (val) {
+                  switch (val) {
+                    case 'scan':
+                      onToggleScan?.call();
+                    case 'ask_ai':
+                      onAskAi?.call();
+                    case 'copy':
+                      onCopyTrack?.call();
+                    case 'locate':
+                      if (station != null && station.hasValidGeo) {
+                        onLocateStation(station);
+                      }
+                    case 'sleep_0':
+                      onSetSleepTimer?.call(0);
+                    case 'sleep_15':
+                      onSetSleepTimer?.call(15);
+                    case 'sleep_30':
+                      onSetSleepTimer?.call(30);
+                    case 'sleep_60':
+                      onSetSleepTimer?.call(60);
+                    case 'sleep_90':
+                      onSetSleepTimer?.call(90);
+                  }
+                },
+                itemBuilder: (_) => [
+                  if (onAskAi != null && station != null)
+                    PopupMenuItem(
+                      key: const ValueKey('now-playing-ask-ai'),
+                      value: 'ask_ai',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 17,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(child: Text(tr('Ask AI about this'))),
+                        ],
+                      ),
+                    ),
+                  if (!isOnDemand && onToggleScan != null)
+                    PopupMenuItem(
+                      key: const ValueKey('scan-button'),
+                      value: 'scan',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.radar_rounded,
+                            size: 17,
+                            color: model.scanActive
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              model.scanActive
+                                  ? tr('Stop scan mode')
+                                  : tr('Auto-scan stations every 12s (X)'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (station != null && onCopyTrack != null)
+                    PopupMenuItem(
+                      value: 'copy',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.content_copy_rounded,
+                            size: 17,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(child: Text(tr('Copy song title (C)'))),
+                        ],
+                      ),
+                    ),
+                  if (station != null && station.hasValidGeo)
+                    PopupMenuItem(
+                      value: 'locate',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.my_location_rounded,
+                            size: 17,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(child: Text(tr('Show on map'))),
+                        ],
+                      ),
+                    ),
+                  if (onSetSleepTimer != null) ...[
+                    const PopupMenuDivider(),
+                    PopupMenuItem(
+                      key: const ValueKey('sleep-timer-off'),
+                      value: 'sleep_0',
+                      enabled: model.sleepSecondsLeft > 0,
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.bedtime_off_outlined,
+                            size: 17,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text('${tr('Sleep timer')}: ${tr('Off')}'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    for (final m in const [15, 30, 60, 90])
+                      PopupMenuItem(
+                        key: ValueKey('sleep-timer-$m'),
+                        value: 'sleep_$m',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.bedtime_outlined,
+                              size: 17,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                '${tr('Sleep timer')}: ${trf('{0} min', [m])}',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            const SizedBox(width: 2),
             Listener(
               onPointerSignal: (signal) {
                 if (signal is PointerScrollEvent &&

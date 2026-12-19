@@ -97,10 +97,18 @@ void main() {
       expect(find.byKey(const ValueKey('category-chips')), findsNothing);
       expect(tester.takeException(), isNull);
 
-      // Switch between Favorites and Stations inside small view
+      // Switch between Favorites, Stations, and Up Next inside small view
       await tester.tap(find.byKey(const ValueKey('small-tab-stations')));
       await pumpUi(tester);
       expect(find.byKey(const ValueKey('small-search')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      final queueTab = find.byKey(const ValueKey('small-tab-queue'));
+      await tester.ensureVisible(queueTab);
+      await pumpUi(tester);
+      await tester.tap(queueTab);
+      await pumpUi(tester);
+      expect(find.byKey(const ValueKey('up-next-panel')), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       // Expand to full view
@@ -108,15 +116,11 @@ void main() {
       await pumpUi(tester);
       expect(find.byKey(const ValueKey('small-view')), findsNothing);
       expect(find.byType(EarthGlobe), findsOneWidget);
-      expect(find.byKey(const ValueKey('view-tabs')), findsOneWidget);
+      expect(find.byKey(const ValueKey('explore-mode-toggle')), findsOneWidget);
 
-      // Enter small view again from the toolbar button
+      // Enter small view again from the rail button
       final smallBtn = find.byKey(const ValueKey('toggle-small-view'));
       expect(smallBtn, findsOneWidget);
-      final smallTooltip = tester.widget<Tooltip>(
-        find.descendant(of: smallBtn, matching: find.byType(Tooltip)).first,
-      );
-      expect(smallTooltip.message, contains('Settings › Window'));
 
       await tester.tap(smallBtn);
       await pumpUi(tester);
@@ -125,35 +129,23 @@ void main() {
   );
 
   testWidgets(
-    'map HUD hide symbol and toolbar map symbol toggle hide_map with Settings tooltip',
+    'Explore mode toggle switches between 3D Globe, 2D Map, and List (hide_map)',
     (tester) async {
       await pumpApp(tester);
 
       expect(find.byType(EarthGlobe), findsOneWidget);
-      final hudHide = find.byKey(const ValueKey('hud-hide-map'));
-      expect(hudHide, findsOneWidget);
+      final listBtn = find.byKey(const ValueKey('view-list'));
+      expect(listBtn, findsOneWidget);
 
-      final hudTooltip = tester.widget<Tooltip>(
-        find.descendant(of: hudHide, matching: find.byType(Tooltip)).first,
-      );
-      expect(hudTooltip.message, contains('Settings › Window'));
-
-      // Hide the map column from the HUD button on the map
-      await tester.tap(hudHide);
+      // Switch to List mode (persists hide_map: true)
+      await tester.tap(listBtn);
       await pumpUi(tester);
       expect(find.byType(EarthGlobe), findsNothing);
       expect(services.settings.read()['hide_map'], isTrue);
       expect(tester.takeException(), isNull);
 
-      // Toolbar button lets the user unhide it again and hints at Settings
-      final mapBtn = find.byKey(const ValueKey('toggle-map'));
-      expect(mapBtn, findsOneWidget);
-      final toolbarTooltip = tester.widget<Tooltip>(
-        find.ancestor(of: mapBtn, matching: find.byType(Tooltip)).first,
-      );
-      expect(toolbarTooltip.message, contains('Settings › Window'));
-
-      await tester.tap(mapBtn);
+      // Switch back to 3D Globe (persists hide_map: false)
+      await tester.tap(find.byKey(const ValueKey('view-atlas')));
       await pumpUi(tester);
       expect(find.byType(EarthGlobe), findsOneWidget);
       expect(services.settings.read()['hide_map'], isFalse);
@@ -181,7 +173,7 @@ void main() {
     expect(services.settings.read()['hide_map'], isTrue);
 
     // Return to main view: map is hidden
-    await tester.tap(find.text('Back to globe'));
+    await tester.tap(find.byKey(const ValueKey('settings-back')));
     await pumpUi(tester);
     expect(find.byType(EarthGlobe), findsNothing);
   });

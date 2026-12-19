@@ -56,6 +56,8 @@ struct _MprisBridge {
   gchar* artist;
   gchar* album;
   gdouble volume;
+  gboolean can_go_next;
+  gboolean can_go_previous;
 };
 
 static GVariant* build_metadata_variant(MprisBridge* self) {
@@ -130,8 +132,13 @@ static GVariant* handle_get_property(GDBusConnection*, const gchar*,
       return g_variant_new_string(self->status ? self->status : "Stopped");
     if (g_strcmp0(prop_name, "Metadata") == 0) return build_metadata_variant(self);
     if (g_strcmp0(prop_name, "Volume") == 0) return g_variant_new_double(self->volume);
-    if (g_strcmp0(prop_name, "CanGoNext") == 0 || g_strcmp0(prop_name, "CanGoPrevious") == 0 ||
-        g_strcmp0(prop_name, "CanPlay") == 0 || g_strcmp0(prop_name, "CanPause") == 0 ||
+    if (g_strcmp0(prop_name, "CanGoNext") == 0) {
+      return g_variant_new_boolean(self->can_go_next);
+    }
+    if (g_strcmp0(prop_name, "CanGoPrevious") == 0) {
+      return g_variant_new_boolean(self->can_go_previous);
+    }
+    if (g_strcmp0(prop_name, "CanPlay") == 0 || g_strcmp0(prop_name, "CanPause") == 0 ||
         g_strcmp0(prop_name, "CanControl") == 0) {
       return g_variant_new_boolean(TRUE);
     }
@@ -190,6 +197,16 @@ static void on_dart_call(FlMethodChannel*, FlMethodCall* call, gpointer user_dat
     if (vv != nullptr && fl_value_get_type(vv) == FL_VALUE_TYPE_FLOAT) {
       new_vol = fl_value_get_float(vv);
     }
+    gboolean new_can_next = self->can_go_next;
+    FlValue* cgn = fl_value_lookup_string(args, "canGoNext");
+    if (cgn != nullptr && fl_value_get_type(cgn) == FL_VALUE_TYPE_BOOL) {
+      new_can_next = fl_value_get_bool(cgn);
+    }
+    gboolean new_can_prev = self->can_go_previous;
+    FlValue* cgp = fl_value_lookup_string(args, "canGoPrevious");
+    if (cgp != nullptr && fl_value_get_type(cgp) == FL_VALUE_TYPE_BOOL) {
+      new_can_prev = fl_value_get_bool(cgp);
+    }
 
     gboolean status_changed = g_strcmp0(self->status, new_status) != 0;
     gboolean meta_changed = g_strcmp0(self->track_id, new_tid) != 0 ||
@@ -197,6 +214,8 @@ static void on_dart_call(FlMethodChannel*, FlMethodCall* call, gpointer user_dat
                             g_strcmp0(self->artist, new_artist) != 0 ||
                             g_strcmp0(self->album, new_album) != 0;
     gboolean vol_changed = fabs(self->volume - new_vol) >= 0.005;
+    gboolean can_next_changed = self->can_go_next != new_can_next;
+    gboolean can_prev_changed = self->can_go_previous != new_can_prev;
 
     g_free(self->status);
     self->status = g_strdup(*new_status ? new_status : "Stopped");
@@ -209,8 +228,11 @@ static void on_dart_call(FlMethodChannel*, FlMethodCall* call, gpointer user_dat
     g_free(self->album);
     self->album = g_strdup(new_album);
     self->volume = new_vol;
+    self->can_go_next = new_can_next;
+    self->can_go_previous = new_can_prev;
 
-    if (self->conn != nullptr && (status_changed || meta_changed || vol_changed)) {
+    if (self->conn != nullptr && (status_changed || meta_changed || vol_changed ||
+                                  can_next_changed || can_prev_changed)) {
       GVariantBuilder changed;
       g_variant_builder_init(&changed, G_VARIANT_TYPE("a{sv}"));
       if (status_changed) {
@@ -222,6 +244,14 @@ static void on_dart_call(FlMethodChannel*, FlMethodCall* call, gpointer user_dat
       }
       if (vol_changed) {
         g_variant_builder_add(&changed, "{sv}", "Volume", g_variant_new_double(self->volume));
+      }
+      if (can_next_changed) {
+        g_variant_builder_add(&changed, "{sv}", "CanGoNext",
+                              g_variant_new_boolean(self->can_go_next));
+      }
+      if (can_prev_changed) {
+        g_variant_builder_add(&changed, "{sv}", "CanGoPrevious",
+                              g_variant_new_boolean(self->can_go_previous));
       }
       GVariantBuilder invalidated;
       g_variant_builder_init(&invalidated, G_VARIANT_TYPE("as"));
@@ -246,6 +276,8 @@ MprisBridge* mpris_bridge_new(FlBinaryMessenger* messenger, GApplication* app) {
   self->artist = g_strdup("");
   self->album = g_strdup("");
   self->volume = 0.8;
+  self->can_go_next = TRUE;
+  self->can_go_previous = TRUE;
 
   g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
   self->channel = fl_method_channel_new(messenger, "com.maprisma.radio/mpris",

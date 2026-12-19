@@ -96,19 +96,31 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
   }
 
+  Future<void> pumpFrames(WidgetTester tester, [int count = 8]) async {
+    for (var i = 0; i < count; i++) {
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+  }
+
   testWidgets(
-    'renders globe, category filters, favorites rail, and now playing bar',
+    'renders globe, category filters, nav rail, and now playing bar',
     (tester) async {
       await pumpRadioApp(tester);
 
       expect(find.byKey(const ValueKey('global-search')), findsOneWidget);
+      expect(find.byKey(const ValueKey('nav-rail')), findsOneWidget);
+      expect(find.byKey(const ValueKey('view-library')), findsOneWidget);
       expect(find.byKey(const ValueKey('cat-all')), findsOneWidget);
       expect(find.byKey(const ValueKey('cat-news')), findsOneWidget);
       expect(find.byKey(const ValueKey('cat-jazz')), findsOneWidget);
       expect(find.byKey(const ValueKey('cat-rock')), findsOneWidget);
-      expect(find.text('No favorites yet'), findsOneWidget);
       expect(find.byKey(const ValueKey('play-stop-button')), findsOneWidget);
       expect(find.byKey(const ValueKey('stop-button')), findsOneWidget);
+      expect(find.byKey(const ValueKey('now-playing-queue-open')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('view-library')));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('No favorites yet'), findsOneWidget);
     },
   );
 
@@ -149,11 +161,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       expect(fakePlayer.snapshot.status, PlaybackStatus.stopped);
 
-      // Favorite the station from the Now Playing bar
+      // Favorite the station from the Now Playing bar, then search in Library
       await tester.tap(find.byKey(const ValueKey('now-playing-favorite')));
       await tester.pump(const Duration(milliseconds: 50));
 
       expect(services.favorites.contains('seed-swissjazz-ch'), isTrue);
+      await tester.tap(find.byKey(const ValueKey('view-library')));
+      await tester.pump(const Duration(milliseconds: 50));
       expect(find.byKey(const ValueKey('favorites-search')), findsOneWidget);
 
       await tester.enterText(
@@ -207,7 +221,6 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('open-settings')));
     await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.text('Settings'), findsOneWidget);
     expect(find.byKey(const ValueKey('settings-sidebar-nav')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('settings-nav-map')));
     await tester.pump(const Duration(milliseconds: 50));
@@ -215,14 +228,14 @@ void main() {
     expect(find.text('Map skin'), findsOneWidget);
     expect(find.text('Country borders overlay'), findsOneWidget);
 
-    await tester.tap(find.text('Back to globe'));
+    await tester.tap(find.byKey(const ValueKey('settings-back')));
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.byKey(const ValueKey('global-search')), findsOneWidget);
   });
 
   testWidgets(
-    'switches between Atlas 3D globe and Europe, Oceania, and World OSM tabs',
+    'switches between Atlas 3D globe and Europe, Oceania, and World OSM regions',
     (tester) async {
       await pumpRadioApp(tester, size: const Size(1440, 900));
 
@@ -239,25 +252,28 @@ void main() {
       // Initial state: Atlas 3D globe
       expect(find.byType(EarthGlobe), findsOneWidget);
       expect(find.byType(OsmMap), findsNothing);
-      expect(find.byKey(const ValueKey('toggle-borders')), findsNothing);
       expect(find.byKey(const ValueKey('continent-scope')), findsNothing);
       expect(find.text('$allGeoCount stations on globe'), findsOneWidget);
 
+      Future<void> pickRegion(String id) async {
+        await tester.tap(find.byKey(const ValueKey('region-selector')));
+        await pumpFrames(tester);
+        await tester.tap(find.byKey(ValueKey('region-$id')));
+        await pumpFrames(tester);
+      }
+
       // Switch to Europe OSM map
-      await tester.tap(find.byKey(const ValueKey('view-europe')));
-      await tester.pump(const Duration(milliseconds: 80));
+      await pickRegion('europe');
 
       expect(find.byType(OsmMap), findsOneWidget);
       expect(find.byType(EarthGlobe), findsNothing);
-      expect(find.byKey(const ValueKey('toggle-borders')), findsOneWidget);
       expect(find.byKey(const ValueKey('continent-scope')), findsOneWidget);
       expect(find.text('Europe only'), findsOneWidget);
       expect(find.text('$europeGeoCount stations'), findsOneWidget);
       expect(services.settings.read()['last_view'], 'europe');
 
       // Switch to Oceania OSM map
-      await tester.tap(find.byKey(const ValueKey('view-oceania')));
-      await tester.pump(const Duration(milliseconds: 80));
+      await pickRegion('oceania');
 
       expect(find.byType(OsmMap), findsOneWidget);
       expect(find.text('Oceania only'), findsOneWidget);
@@ -265,8 +281,7 @@ void main() {
       expect(services.settings.read()['last_view'], 'oceania');
 
       // Switch to World OSM map (continent scope toggle hidden, all stations shown)
-      await tester.tap(find.byKey(const ValueKey('view-world')));
-      await tester.pump(const Duration(milliseconds: 80));
+      await pickRegion('world');
 
       expect(find.byType(OsmMap), findsOneWidget);
       expect(find.byKey(const ValueKey('continent-scope')), findsNothing);
@@ -279,45 +294,46 @@ void main() {
 
       expect(find.byType(EarthGlobe), findsOneWidget);
       expect(find.byType(OsmMap), findsNothing);
-      expect(find.byKey(const ValueKey('toggle-borders')), findsNothing);
       expect(find.text('$allGeoCount stations on globe'), findsOneWidget);
       expect(services.settings.read()['last_view'], 'atlas');
     },
   );
 
   testWidgets(
-    'switches map skins (inline pills and compact menu) and toggles country borders',
+    'switches map skins and toggles country borders via Map options menu',
     (tester) async {
-      // Wide window: inline skin switcher pills
       await pumpRadioApp(tester, size: const Size(1440, 900));
 
       await tester.tap(find.byKey(const ValueKey('view-world')));
       await tester.pump(const Duration(milliseconds: 80));
 
-      expect(find.byKey(const ValueKey('skin-satellite')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('map-options-menu')));
+      await pumpFrames(tester);
       await tester.tap(find.byKey(const ValueKey('skin-satellite')));
-      await tester.pump(const Duration(milliseconds: 50));
+      await pumpFrames(tester);
 
       expect(services.settings.read()['map_skin'], 'satellite');
       expect(find.text('© Esri, Maxar, Earthstar Geographics'), findsOneWidget);
 
       // Toggle country borders off and back on
+      await tester.tap(find.byKey(const ValueKey('map-options-menu')));
+      await pumpFrames(tester);
       await tester.tap(find.byKey(const ValueKey('toggle-borders')));
-      await tester.pump(const Duration(milliseconds: 50));
+      await pumpFrames(tester);
       expect(services.settings.read()['show_borders'], isFalse);
 
+      await tester.tap(find.byKey(const ValueKey('map-options-menu')));
+      await pumpFrames(tester);
       await tester.tap(find.byKey(const ValueKey('toggle-borders')));
-      await tester.pump(const Duration(milliseconds: 50));
+      await pumpFrames(tester);
       expect(services.settings.read()['show_borders'], isTrue);
 
-      // Compact window: popup skin menu
+      // Compact window: Map options menu switches skin cleanly
       await pumpRadioApp(tester, size: const Size(720, 600));
-      expect(find.byKey(const ValueKey('skin-menu')), findsOneWidget);
-
-      await tester.tap(find.byKey(const ValueKey('skin-menu')));
-      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('map-options-menu')));
+      await pumpFrames(tester);
       await tester.tap(find.text('Terrain').last);
-      await tester.pumpAndSettle();
+      await pumpFrames(tester);
 
       expect(services.settings.read()['map_skin'], 'terrain');
       expect(
@@ -337,8 +353,10 @@ void main() {
         .where((s) => s.hasValidGeo && s.continent == 'europe')
         .length;
 
-    await tester.tap(find.byKey(const ValueKey('view-europe')));
-    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tap(find.byKey(const ValueKey('region-selector')));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('region-europe')));
+    await pumpFrames(tester);
 
     expect(find.byKey(const ValueKey('continent-scope')), findsOneWidget);
     expect(find.text('Europe only'), findsOneWidget);
@@ -360,7 +378,7 @@ void main() {
   });
 
   testWidgets(
-    'supports Prev/Next surfing, Recent tab, Retry on error, and shortcuts dialog',
+    'supports Prev/Next surfing, Recent tab, Retry on error, and unified Help & shortcuts page',
     (tester) async {
       await pumpRadioApp(tester, size: const Size(1280, 800));
 
@@ -375,8 +393,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       expect(fakePlayer.playedStations.last.uuid, isNot(equals(firstUuid)));
 
-      // Switch left rail to Recent tab and verify played station is listed
-      await tester.tap(find.textContaining('Recent'));
+      // Switch to Library -> Recent tab and verify played station is listed
+      await tester.tap(find.byKey(const ValueKey('view-library')));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(find.byKey(const ValueKey('rail-tab-recent')));
       await tester.pump(const Duration(milliseconds: 50));
       expect(
         find.text(fakePlayer.playedStations.last.displayName),
@@ -397,23 +417,25 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       expect(fakePlayer.snapshot.status, PlaybackStatus.playing);
 
-      // Open Keyboard shortcuts dialog
-      await tester.tap(find.byKey(const ValueKey('open-shortcuts')));
+      // Open unified Help & Guide page (includes Keyboard shortcuts)
+      await tester.tap(find.byKey(const ValueKey('open-help')));
       await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Help & Guide'), findsOneWidget);
       expect(find.text('Keyboard shortcuts'), findsOneWidget);
-      await tester.tap(find.text('Close'));
+      await tester.tap(find.byKey(const ValueKey('help-back')));
       await tester.pump(const Duration(milliseconds: 250));
-      expect(find.text('Keyboard shortcuts'), findsNothing);
+      expect(find.text('Help & Guide'), findsNothing);
     },
   );
 
   testWidgets(
-    'switches to Songs tab in FavoritesPanel and logs heard live tracks',
+    'switches to Songs tab in Library and logs heard live tracks',
     (tester) async {
       await pumpRadioApp(tester, size: const Size(1280, 800));
 
-      // Switch to Songs tab in the left rail (initially empty)
-      await tester.tap(find.text('Songs'));
+      await tester.tap(find.byKey(const ValueKey('view-library')));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(find.byKey(const ValueKey('rail-tab-songs')));
       await tester.pump(const Duration(milliseconds: 50));
       expect(find.text('0 songs'), findsOneWidget);
       expect(
@@ -490,33 +512,29 @@ void main() {
     (tester) async {
       await pumpRadioApp(tester, size: const Size(1280, 800));
 
-      // Activate Sleep Timer -> 15 min
-      await tester.tap(find.byKey(const ValueKey('sleep-timer-button')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.text('15 min').last);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      // Activate Sleep Timer -> 15 min via More controls menu
+      await tester.tap(find.byKey(const ValueKey('now-playing-more')));
+      await pumpFrames(tester);
+      await tester.tap(find.byKey(const ValueKey('sleep-timer-15')));
+      await pumpFrames(tester);
       expect(find.text('15:00'), findsOneWidget);
 
-      // Turn Sleep Timer off
-      await tester.tap(find.byKey(const ValueKey('sleep-timer-button')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.text('Off').last);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      // Turn Sleep Timer off by tapping the active pill
+      await tester.tap(find.byKey(const ValueKey('sleep-timer-active-pill')));
+      await pumpFrames(tester);
       expect(find.text('15:00'), findsNothing);
 
-      // Activate Scan mode
+      // Activate Scan mode via More controls menu
+      await tester.tap(find.byKey(const ValueKey('now-playing-more')));
+      await pumpFrames(tester);
       await tester.tap(find.byKey(const ValueKey('scan-button')));
-      await tester.pump(const Duration(milliseconds: 100));
+      await pumpFrames(tester);
       expect(find.textContaining('Scan ·'), findsOneWidget);
       expect(fakePlayer.playedStations, isNotEmpty);
 
-      // Stop Scan mode
-      await tester.tap(find.byKey(const ValueKey('scan-button')));
-      await tester.pump(const Duration(milliseconds: 100));
+      // Stop Scan mode via active pill
+      await tester.tap(find.byKey(const ValueKey('scan-active-pill')));
+      await pumpFrames(tester);
       expect(find.textContaining('Scan ·'), findsNothing);
     },
   );
@@ -526,6 +544,8 @@ void main() {
     (tester) async {
       await pumpRadioApp(tester, size: const Size(1280, 800));
 
+      await tester.tap(find.byKey(const ValueKey('view-library')));
+      await tester.pump(const Duration(milliseconds: 50));
       await tester.tap(find.byKey(const ValueKey('add-custom-stream')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
@@ -776,10 +796,11 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('topic-queue-ep-2')));
       await tester.pump(const Duration(milliseconds: 50));
 
-      // Switch left rail to Queue tab
-      await tester.tap(find.byKey(const ValueKey('rail-tab-queue')));
+      // Open Up Next panel directly from NowPlayingBar
+      await tester.tap(find.byKey(const ValueKey('now-playing-queue-open')));
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('2 in queue'), findsOneWidget);
+      expect(find.byKey(const ValueKey('up-next-panel')), findsOneWidget);
+      expect(find.textContaining('2 in queue'), findsOneWidget);
       expect(find.byKey(const ValueKey('queue-item-ep-1')), findsOneWidget);
       expect(find.byKey(const ValueKey('queue-item-ep-2')), findsOneWidget);
 
@@ -793,6 +814,17 @@ void main() {
       expect(find.text('ON DEMAND'), findsOneWidget);
       expect(find.text('0:00'), findsOneWidget);
       expect(find.text('5:00'), findsOneWidget);
+
+      // Next button during on-demand playback steps queue instead of live radio!
+      await tester.tap(find.byKey(const ValueKey('next-station-button')));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(fakePlayer.playedContributions.map((c) => c.id), ['ep-1', 'ep-2']);
+      expect(fakePlayer.playedStations, isEmpty);
+
+      // Previous button steps back to ep-1
+      await tester.tap(find.byKey(const ValueKey('prev-station-button')));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(fakePlayer.playedContributions.last.id, 'ep-1');
 
       // +15s and -15s seek controls work
       await tester.tap(find.byKey(const ValueKey('seek-forward-15')));
@@ -808,7 +840,7 @@ void main() {
       // EOF on ep-1 auto-advances to ep-2 in Queue!
       fakePlayer.emitOnDemandEofForTest();
       await tester.pump(const Duration(milliseconds: 80));
-      expect(fakePlayer.playedContributions.map((c) => c.id), ['ep-1', 'ep-2']);
+      expect(fakePlayer.playedContributions.last.id, 'ep-2');
       expect(find.text('7:00'), findsOneWidget);
 
       // Compact 440x400 window with Topics + On-Demand Seek Bar has zero overflow
@@ -818,16 +850,24 @@ void main() {
       tester.view.physicalSize = const Size(1280, 800);
       await tester.pump(const Duration(milliseconds: 50));
 
-      // Clear queue
+      // Clear queue with Undo restores items cleanly
+      await tester.tap(find.byKey(const ValueKey('clear-queue-button')));
+      await pumpFrames(tester, 10);
+      expect(find.text('0 in queue'), findsOneWidget);
+      await tester.tap(find.text('Undo'));
+      await pumpFrames(tester, 8);
+      expect(find.textContaining('2 in queue'), findsOneWidget);
+
+      // Clear queue again
       await tester.tap(find.byKey(const ValueKey('clear-queue-button')));
       await tester.pump(const Duration(milliseconds: 50));
       expect(find.text('0 in queue'), findsOneWidget);
 
-      // Switching back to a live radio station hides On-Demand Seek Bar automatically
+      // With queue empty, Next button during on-demand playback is disabled (does not tune live radio)
       await tester.tap(find.byKey(const ValueKey('next-station-button')));
       await tester.pump(const Duration(milliseconds: 50));
-      expect(find.byKey(const ValueKey('on-demand-seek-bar')), findsNothing);
-      expect(find.byKey(const ValueKey('on-demand-badge')), findsNothing);
+      expect(fakePlayer.playedStations, isEmpty);
+      expect(find.byKey(const ValueKey('on-demand-seek-bar')), findsOneWidget);
     },
   );
 
@@ -961,7 +1001,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('ask-ai-open-settings')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Back to globe'));
+      await tester.tap(find.byKey(const ValueKey('settings-back')));
       await tester.pumpAndSettle();
       expect(
         tester.widget<TextField>(find.byKey(const ValueKey('ask-ai-input'))).controller!.text,
@@ -1073,12 +1113,14 @@ void main() {
       await pumpRadioApp(tester, size: const Size(1280, 800));
       expect(find.byKey(const ValueKey('view-ask_ai')), findsOneWidget);
 
-      // Start playback -> compact ✨ button appears in NowPlayingBar and opens Ask AI with context
+      // Start playback -> Ask AI entry appears in NowPlayingBar More menu and opens Ask AI with context
       await tester.tap(find.byKey(const ValueKey('play-stop-button')));
-      await tester.pump(const Duration(milliseconds: 50));
+      await pumpFrames(tester);
+      await tester.tap(find.byKey(const ValueKey('now-playing-more')));
+      await pumpFrames(tester);
       expect(find.byKey(const ValueKey('now-playing-ask-ai')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('now-playing-ask-ai')));
-      await tester.pump(const Duration(milliseconds: 80));
+      await pumpFrames(tester);
       expect(find.byType(AskAiView), findsOneWidget);
       expect(find.byKey(const ValueKey('ask-ai-context')), findsOneWidget);
 
@@ -1141,7 +1183,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 120));
       expect(services.settings.read()['ai_enabled'], isFalse);
 
-      await tester.tap(find.text('Back to globe'));
+      await tester.tap(find.byKey(const ValueKey('settings-back')));
       await tester.pump(const Duration(milliseconds: 80));
       expect(find.byKey(const ValueKey('view-ask_ai')), findsNothing);
     },
@@ -1217,7 +1259,7 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.tap(find.text('Back to globe'));
+      await tester.tap(find.byKey(const ValueKey('settings-back')));
       await tester.pumpAndSettle();
       expect(find.byType(AskAiView), findsOneWidget);
       expect(find.text('codex (not available)'), findsOneWidget);
