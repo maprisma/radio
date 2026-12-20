@@ -1166,4 +1166,74 @@ while True:
       });
     });
   });
+
+  group('Linux peer UID binding', () {
+    test('allows same-UID loopback connection via real /proc/net/tcp', () async {
+      if (!Platform.isLinux) return;
+      final net = await fakeNet();
+      final body = fakeAudio(2048);
+      net.up.routes['radio.example /audio.mp3'] = media(body);
+      final r = await relayFor('http://radio.example/audio.mp3');
+      final res = await fetch(r.relay.playUrl);
+      expect(res.status, HttpStatus.ok);
+      expect(res.body, body);
+    });
+
+    test('rejects missing, unreadable, or foreign-UID peer with 403', () async {
+      if (!Platform.isLinux) return;
+      final net = await fakeNet();
+      net.up.routes['radio.example /audio.mp3'] = media(fakeAudio(1024));
+      final tmp = Directory.systemTemp.createTempSync('relay-uid-test-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final fakeProc = File('${tmp.path}/tcp');
+      fakeProc.writeAsStringSync(
+        '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n',
+      );
+      final r = await StreamRelay.start(
+        Uri.parse('http://radio.example/audio.mp3'),
+        procNetTcpPath: fakeProc.path,
+        localUidOverride: 1000,
+      );
+      addTearDown(r.close);
+
+      // Missing row -> 403
+      expect((await fetch(r.playUrl)).status, HttpStatus.forbidden);
+
+      // Foreign UID -> 403 even with valid bearer token
+      final srvHex = StreamRelay.procTcpAddr(InternetAddress.loopbackIPv4, r.port)!;
+      final sock = await Socket.connect(InternetAddress.loopbackIPv4, r.port);
+      addTearDown(sock.destroy);
+      final cliHex = StreamRelay.procTcpAddr(InternetAddress.loopbackIPv4, sock.port)!;
+      fakeProc.writeAsStringSync(
+        '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+        '   0: $cliHex $srvHex 01 00000000:00000000 00:00000000 00000000  1001 0 1 1 0\n',
+      );
+      sock.write('GET ${r.playUrl.path} HTTP/1.1\r\nHost: 127.0.0.1:${r.port}\r\n\r\n');
+      await sock.flush();
+      final resp = utf8.decode(await sock.first);
+      expect(resp, startsWith('HTTP/1.1 403 Forbidden'));
+
+      // Matching UID in fake file -> 200 OK
+      final okSock = await Socket.connect(InternetAddress.loopbackIPv4, r.port);
+      addTearDown(okSock.destroy);
+      final okCliHex = StreamRelay.procTcpAddr(InternetAddress.loopbackIPv4, okSock.port)!;
+      fakeProc.writeAsStringSync(
+        '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+        '   0: $okCliHex $srvHex 01 00000000:00000000 00:00000000 00000000  1000 0 1 1 0\n',
+      );
+      okSock.write('GET ${r.playUrl.path} HTTP/1.1\r\nHost: 127.0.0.1:${r.port}\r\n\r\n');
+      await okSock.flush();
+      final okResp = utf8.decode(await okSock.first, allowMalformed: true);
+      expect(okResp, startsWith('HTTP/1.1 200 OK'));
+
+      // Unreadable /proc/net/tcp -> 403
+      final rMissing = await StreamRelay.start(
+        Uri.parse('http://radio.example/audio.mp3'),
+        procNetTcpPath: '${tmp.path}/does-not-exist',
+        localUidOverride: 1000,
+      );
+      addTearDown(rMissing.close);
+      expect((await fetch(rMissing.playUrl)).status, HttpStatus.forbidden);
+    });
+  });
 }

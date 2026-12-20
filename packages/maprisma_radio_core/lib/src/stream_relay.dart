@@ -1100,9 +1100,6 @@ typedef StreamRelayStarter = Future<StreamRelay> Function(Uri upstream, void Fun
 
 /// Per-play local HTTP relay (see the library comment above).
 class StreamRelay {
-  StreamRelay._(this._server, this._token, this._client, this._onRefused, this.peekTimeout, this.maxConnections)
-    : port = _server.port;
-
   /// Binds 127.0.0.1 on a random port; [upstream] must be a safe http(s) URL.
   static Future<StreamRelay> start(
     Uri upstream, {
@@ -1110,6 +1107,8 @@ class StreamRelay {
     void Function(String message)? onRefused,
     Duration peekTimeout = const Duration(seconds: 10),
     int maxConnections = 8,
+    String procNetTcpPath = '/proc/net/tcp',
+    int? localUidOverride,
   }) async {
     if (!isSafeStreamUrl(upstream.toString())) throw const RelayRefusal(relayMsgBlocked, 'unsafe URL');
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -1125,11 +1124,24 @@ class StreamRelay {
       onRefused,
       peekTimeout,
       maxConnections,
+      procNetTcpPath,
+      localUidOverride ?? (Platform.isLinux ? _readLinuxSelfUid() : null),
     );
     relay._root = relay._register(upstream, _ResKind.root);
     server.listen(relay._onRequest, onError: (_) {});
     return relay;
   }
+
+  StreamRelay._(
+    this._server,
+    this._token,
+    this._client,
+    this._onRefused,
+    this.peekTimeout,
+    this.maxConnections,
+    this._procNetTcpPath,
+    this._localUid,
+  ) : port = _server.port;
 
   final HttpServer _server;
   final String _token;
@@ -1137,6 +1149,8 @@ class StreamRelay {
   final void Function(String message)? _onRefused;
   final Duration peekTimeout;
   final int maxConnections;
+  final String _procNetTcpPath;
+  final int? _localUid;
   final Map<String, _Resource> _resources = {};
   final Map<String, String> _byUrl = {};
   late final _Resource _root;
@@ -1194,11 +1208,101 @@ class StreamRelay {
     }
   }
 
+  static int? _readLinuxSelfUid() {
+    try {
+      final lines = File('/proc/self/status').readAsLinesSync();
+      for (final line in lines) {
+        if (line.startsWith('Uid:')) {
+          final parts = line.split(RegExp(r'\s+'));
+          // Uid: real effective saved fs -> kernel sk_uid matches effective/fs UID.
+          if (parts.length >= 3) return int.tryParse(parts[2]);
+        }
+      }
+    } on Object {
+      return null;
+    }
+    return null;
+  }
+
+  static String? procTcpAddr(InternetAddress addr, int port) {
+    final raw = addr.rawAddress;
+    if (raw.length != 4 || port < 0 || port > 65535) return null;
+    final val = ByteData.sublistView(raw).getUint32(0, Endian.host);
+    final ipHex = val.toRadixString(16).toUpperCase().padLeft(8, '0');
+    final portHex = port.toRadixString(16).toUpperCase().padLeft(4, '0');
+    return '$ipHex:$portHex';
+  }
+
+  static String? _procTcp6V4MappedAddr(InternetAddress addr, int port) {
+    final raw = addr.rawAddress;
+    if (raw.length != 4 || port < 0 || port > 65535) return null;
+    final val = ByteData.sublistView(raw).getUint32(0, Endian.host);
+    final mappedWord = ByteData.sublistView(Uint8List.fromList([0, 0, 0xff, 0xff])).getUint32(0, Endian.host);
+    final ipHex = '0000000000000000${mappedWord.toRadixString(16).toUpperCase().padLeft(8, '0')}${val.toRadixString(16).toUpperCase().padLeft(8, '0')}';
+    final portHex = port.toRadixString(16).toUpperCase().padLeft(4, '0');
+    return '$ipHex:$portHex';
+  }
+
+  static int? _scanProcTcp(String path, String wantLocal, String wantRemote) {
+    try {
+      final lines = File(path).readAsLinesSync();
+      for (var i = 1; i < lines.length; i++) {
+        final parts = lines[i].trim().split(RegExp(r'\s+'));
+        if (parts.length < 8) continue;
+        if (parts[1] == wantLocal && parts[2] == wantRemote && parts[3] != '06') {
+          return int.tryParse(parts[7]);
+        }
+      }
+    } on Object {
+      return null;
+    }
+    return null;
+  }
+
+  static int? linuxPeerUid({
+    required InternetAddress remoteAddress,
+    required int remotePort,
+    required int localPort,
+    String procNetTcpPath = '/proc/net/tcp',
+  }) {
+    if (remoteAddress.address != '127.0.0.1') return null;
+    final wantLocal = procTcpAddr(remoteAddress, remotePort);
+    final wantRemote = procTcpAddr(InternetAddress.loopbackIPv4, localPort);
+    if (wantLocal == null || wantRemote == null) return null;
+    final uid = _scanProcTcp(procNetTcpPath, wantLocal, wantRemote);
+    if (uid != null || procNetTcpPath != '/proc/net/tcp') return uid;
+    final wantLocal6 = _procTcp6V4MappedAddr(remoteAddress, remotePort);
+    final wantRemote6 = _procTcp6V4MappedAddr(InternetAddress.loopbackIPv4, localPort);
+    if (wantLocal6 != null && wantRemote6 != null) {
+      return _scanProcTcp('/proc/net/tcp6', wantLocal6, wantRemote6);
+    }
+    return null;
+  }
+
+  bool _isPeerAllowed(HttpRequest req) {
+    if (!Platform.isLinux) return true;
+    final localUid = _localUid;
+    final info = req.connectionInfo;
+    if (localUid == null || info == null) return false;
+    final peerUid = linuxPeerUid(
+      remoteAddress: info.remoteAddress,
+      remotePort: info.remotePort,
+      localPort: info.localPort,
+      procNetTcpPath: _procNetTcpPath,
+    );
+    return peerUid != null && peerUid == localUid;
+  }
+
   Future<void> _onRequest(HttpRequest req) async {
     final res = req.response;
     try {
       if (_closed) {
         res.statusCode = HttpStatus.serviceUnavailable;
+        await res.close();
+        return;
+      }
+      if (!_isPeerAllowed(req)) {
+        res.statusCode = HttpStatus.forbidden;
         await res.close();
         return;
       }
