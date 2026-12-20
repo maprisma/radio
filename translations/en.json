@@ -665,5 +665,7 @@
   "{0} stations loaded · {1}": "{0} stations loaded · {1}",
   "{0} stations on globe": "{0} stations on globe",
   "{0} stations · {1}": "{0} stations · {1}",
-  "{0}: stations {1}/{2}…": "{0}: stations {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: stations {1}/{2}…",
+  "Audio player (mpv or ffmpeg) is not installed": "Audio player (mpv or ffmpeg) is not installed",
+  "Could not start ffmpeg": "Could not start ffmpeg"
 }

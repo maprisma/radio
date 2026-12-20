@@ -723,5 +723,7 @@
   "{0} stations on globe": "{0} zenders op de globe",
   "{0} stations · {1}": "{0} zenders · {1}",
   "{0} unfinished": "{0} bezig",
-  "{0}: stations {1}/{2}…": "{0}: zenders {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: zenders {1}/{2}…",
+  "Audio player (mpv or ffmpeg) is not installed": "Audiospeler (mpv of ffmpeg) is niet geïnstalleerd",
+  "Could not start ffmpeg": "Kan ffmpeg niet starten"
 }

@@ -723,5 +723,7 @@
   "{0} stations on globe": "{0} Sender auf dem Globus",
   "{0} stations · {1}": "{0} Sender · {1}",
   "{0} unfinished": "{0} offen",
-  "{0}: stations {1}/{2}…": "{0}: Sender {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: Sender {1}/{2}…",
+  "Audio player (mpv or ffmpeg) is not installed": "Audio-Player (mpv oder ffmpeg) ist nicht installiert",
+  "Could not start ffmpeg": "ffmpeg konnte nicht gestartet werden"
 }

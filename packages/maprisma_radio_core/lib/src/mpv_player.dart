@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:maprisma_core_kit/files.dart';
@@ -418,6 +419,56 @@ Map<String, String> mpvEnvironment(Map<String, String> base) => {
     if (!e.key.toLowerCase().endsWith('_proxy')) e.key: e.value,
 };
 
+/// ffmpeg's command line for the stock-Linux fallback: no remote URL, same lavf lockdown as mpv,
+/// outputting raw 48 kHz stereo s16le PCM to stdout.
+List<String> ffmpegArguments({
+  required String relayUrl,
+  required String proxyUrl,
+  double startAtSec = 0.0,
+  bool realtime = false,
+}) => [
+  '-hide_banner',
+  '-nostdin',
+  '-loglevel',
+  'info',
+  '-vn',
+  '-sn',
+  '-dn',
+  if (realtime) '-re',
+  '-protocol_whitelist',
+  'http,tcp,crypto',
+  '-format_whitelist',
+  mpvFormatWhitelist,
+  '-max_redirects',
+  '0',
+  '-http_proxy',
+  proxyUrl,
+  '-user-agent',
+  relayUserAgent,
+  '-reconnect',
+  '1',
+  '-reconnect_streamed',
+  '1',
+  '-reconnect_delay_max',
+  '5',
+  '-reconnect_on_network_error',
+  '1',
+  if (startAtSec > 1.0) ...['-ss', startAtSec.toStringAsFixed(1)],
+  '-i',
+  relayUrl,
+  '-f',
+  's16le',
+  '-ac',
+  '2',
+  '-ar',
+  '48000',
+  'pipe:1',
+];
+
+final RegExp _ffDurationRe = RegExp(r'Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)');
+final RegExp _ffAudioRe = RegExp(r'Audio:\s*([A-Za-z0-9_+-]+).*?(\d+)\s*kb/s');
+final RegExp _ffStreamTitleRe = RegExp(r'^\s*StreamTitle\s*:\s*(.+)$');
+
 /// Longest mpv IPC line accepted (stream metadata arrives through it); longer lines are dropped.
 const int maxMpvIpcLineBytes = 256 * 1024;
 
@@ -473,6 +524,7 @@ class MpvRadioPlayer implements RadioPlayer {
   MpvRadioPlayer({
     required this.socketPath,
     this.mpvExecutable,
+    this.ffmpegExecutable,
     double initialVolume = 80.0,
     Future<bool> Function(String url)? streamHostCheck,
     StreamRelayStarter? relayStarter,
@@ -484,6 +536,7 @@ class MpvRadioPlayer implements RadioPlayer {
 
   final String socketPath;
   final String? mpvExecutable;
+  final String? ffmpegExecutable;
 
   /// Early check of the station host (a quick, clear error); the guard itself is the relay,
   /// which checks every connection, redirect, playlist entry and HLS URI.
@@ -506,6 +559,11 @@ class MpvRadioPlayer implements RadioPlayer {
   Process? _process;
   _MpvIpc? _socket;
   StreamSubscription<String>? _socketSub;
+  Process? _ffProcess;
+  Process? _sinkProcess;
+  StreamSubscription<List<int>>? _ffOutSub;
+  StreamSubscription<String>? _ffErrSub;
+  int _ffGen = 0;
   Future<bool>? _starting;
   Timer? _reconnectTimer;
   Timer? _connectTimeoutTimer;
@@ -970,6 +1028,11 @@ class MpvRadioPlayer implements RadioPlayer {
     if (r != null) unawaited(r.close().catchError((Object _) {}));
   }
 
+  void _stopAudio() {
+    _sendCommand(['stop']);
+    unawaited(_teardownFfmpeg());
+  }
+
   /// The relay refused the stream for good (private address, unsupported manifest …).
   void _onRelayRefused(int gen, String message) {
     if (_disposed || _generation != gen || !_wantPlaying) return;
@@ -979,7 +1042,7 @@ class MpvRadioPlayer implements RadioPlayer {
     _connectTimeoutTimer?.cancel();
     _reconnectAttempts = 0;
     _onDemandFileLoaded = false;
-    _sendCommand(['stop']);
+    _stopAudio();
     _closeRelay();
     _emit(_snapshot.copyWith(status: PlaybackStatus.error, errorMessage: message));
   }
@@ -991,7 +1054,7 @@ class MpvRadioPlayer implements RadioPlayer {
       _wantPlaying = false;
       _generation++;
       _connectTimeoutTimer?.cancel();
-      _sendCommand(['stop']);
+      _stopAudio();
       _closeRelay();
       _emit(
         _snapshot.copyWith(status: PlaybackStatus.error, errorMessage: reason),
@@ -1024,7 +1087,7 @@ class MpvRadioPlayer implements RadioPlayer {
       _wantPlaying = false;
       _hasIcyMetadata = false;
       _generation++;
-      _sendCommand(['stop']);
+      _stopAudio();
       _closeRelay();
       _emit(
         _snapshot.copyWith(
@@ -1086,7 +1149,7 @@ class MpvRadioPlayer implements RadioPlayer {
       _onDemandFileLoaded = false;
       _pendingSeekSec = 0.0;
       _generation++;
-      _sendCommand(['stop']);
+      _stopAudio();
       _closeRelay();
       _emit(
         _snapshot.copyWith(
@@ -1139,8 +1202,18 @@ class MpvRadioPlayer implements RadioPlayer {
     if (!seconds.isFinite) return;
     final maxDur = _snapshot.durationSec;
     final target = maxDur > 0
-        ? seconds.clamp(0.0, maxDur).toDouble()
+        ? seconds.clamp(0.0, math.max(0.0, maxDur - 0.05)).toDouble()
         : seconds.clamp(0.0, maxMediaSeconds).toDouble();
+    if (_ffProcess != null ||
+        (_socket == null && _usingFfmpegBackend() && _snapshot.contribution != null)) {
+      if (_snapshot.isActive && _snapshot.contribution == null) return;
+      _pendingSeekSec = target;
+      _emit(_snapshot.copyWith(positionSec: target));
+      if (_snapshot.isActive && _snapshot.contribution != null) {
+        await playContribution(_snapshot.contribution!, startAtSec: target);
+      }
+      return;
+    }
     if (_onDemandFileLoaded) {
       _sendCommand(['seek', target, 'absolute']);
     } else {
@@ -1160,7 +1233,7 @@ class MpvRadioPlayer implements RadioPlayer {
     if (_disposed || _generation != gen || !_wantPlaying) return;
     if (!public) {
       _wantPlaying = false;
-      _sendCommand(['stop']); // never leave the previous station playing behind the error
+      _stopAudio(); // never leave the previous station playing behind the error
       _closeRelay();
       _emit(
         _snapshot.copyWith(
@@ -1177,7 +1250,7 @@ class MpvRadioPlayer implements RadioPlayer {
     } on Object catch (e) {
       if (_disposed || _generation != gen || !_wantPlaying) return;
       _wantPlaying = false;
-      _sendCommand(['stop']);
+      _stopAudio();
       _closeRelay();
       _emit(_snapshot.copyWith(
         status: PlaybackStatus.error,
@@ -1195,6 +1268,11 @@ class MpvRadioPlayer implements RadioPlayer {
       if (previous != null && !identical(previous, relay)) {
         unawaited(previous.close().catchError((Object _) {}));
       }
+    }
+
+    if (_usingFfmpegBackend()) {
+      await _loadStationFfmpeg(station, gen, relay, closePrevious);
+      return;
     }
 
     final ready = await _ensureStarted();
@@ -1232,7 +1310,11 @@ class MpvRadioPlayer implements RadioPlayer {
     _connectTimeoutTimer?.cancel();
     _reconnectAttempts = 0;
     _hasIcyMetadata = false;
-    if (_snapshot.isOnDemand && _onDemandFileLoaded) {
+    if (_ffProcess != null) {
+      _onDemandFileLoaded = false;
+      await _teardownFfmpeg();
+      _closeRelay();
+    } else if (_snapshot.isOnDemand && _onDemandFileLoaded) {
       _sendCommand(['set_property', 'pause', true]);
     } else {
       _onDemandFileLoaded = false;
@@ -1281,6 +1363,7 @@ class MpvRadioPlayer implements RadioPlayer {
     _hasIcyMetadata = false;
     _sendCommand(['stop']);
     _sendCommand(['set_property', 'pause', false]);
+    await _teardownFfmpeg();
     _closeRelay();
     _emit(
       _snapshot.copyWith(
@@ -1310,6 +1393,7 @@ class MpvRadioPlayer implements RadioPlayer {
   }
 
   Future<void> _teardownProcess() async {
+    await _teardownFfmpeg();
     final sub = _socketSub;
     _socketSub = null;
     try {
@@ -1353,6 +1437,348 @@ class MpvRadioPlayer implements RadioPlayer {
         File(socketPath).deleteSync();
       } on Object {
         // Ignore cleanup errors.
+      }
+    }
+  }
+
+  static List<String>? audioSinkCommand() {
+    final pw = whichCommand('pw-play');
+    if (pw != null && pw.isNotEmpty) {
+      return [pw, '--raw', '--rate=48000', '--channels=2', '--format=s16', '-'];
+    }
+    final aplay = whichCommand('aplay');
+    if (aplay != null && aplay.isNotEmpty) {
+      return [aplay, '-q', '-f', 'S16_LE', '-r', '48000', '-c', '2', '-t', 'raw', '-'];
+    }
+    final ffplay = whichCommand('ffplay');
+    if (ffplay != null && ffplay.isNotEmpty) {
+      return [
+        ffplay,
+        '-hide_banner',
+        '-loglevel',
+        'quiet',
+        '-nodisp',
+        '-vn',
+        '-autoexit',
+        '-f',
+        's16le',
+        '-sample_rate',
+        '48000',
+        '-ch_layout',
+        'stereo',
+        '-i',
+        '-',
+      ];
+    }
+    return null;
+  }
+
+  static Uint8List scaleS16le(Uint8List chunk, double volume, bool muted) {
+    if (muted || volume <= 0) {
+      return Uint8List(chunk.length);
+    }
+    if (volume >= 100) {
+      return chunk;
+    }
+    final evenLen = chunk.length & ~1;
+    if (evenLen <= 0) return chunk;
+    final out = Uint8List.fromList(chunk);
+    final bd = ByteData.sublistView(out, 0, evenLen);
+    final gain = math.pow(volume / 100.0, 1.5).toDouble();
+    for (var i = 0; i < evenLen; i += 2) {
+      final sample = bd.getInt16(i, Endian.little);
+      final scaled = (sample * gain).round().clamp(-32768, 32767);
+      bd.setInt16(i, scaled, Endian.little);
+    }
+    return out;
+  }
+
+  bool _usingFfmpegBackend() {
+    if (mpvExecutable != null && mpvExecutable!.isNotEmpty) return false;
+    if (whichCommand('mpv') != null) return false;
+    final ff = ffmpegExecutable ?? whichCommand('ffmpeg');
+    return ff != null && ff.isNotEmpty;
+  }
+
+  Future<void> _teardownFfmpeg() async {
+    _ffGen++;
+    final outSub = _ffOutSub;
+    _ffOutSub = null;
+    await outSub?.cancel();
+    final errSub = _ffErrSub;
+    _ffErrSub = null;
+    await errSub?.cancel();
+
+    final ffProc = _ffProcess;
+    _ffProcess = null;
+    final sinkProc = _sinkProcess;
+    _sinkProcess = null;
+
+    if (sinkProc != null) {
+      try {
+        await sinkProc.stdin.close().timeout(const Duration(milliseconds: 200));
+      } on Object {
+        // Ignore close errors.
+      }
+      sinkProc.kill(ProcessSignal.sigterm);
+      try {
+        await sinkProc.exitCode.timeout(const Duration(milliseconds: 400));
+      } on Object {
+        sinkProc.kill(ProcessSignal.sigkill);
+      }
+    }
+    if (ffProc != null) {
+      ffProc.kill(ProcessSignal.sigterm);
+      try {
+        await ffProc.exitCode.timeout(const Duration(milliseconds: 400));
+      } on Object {
+        ffProc.kill(ProcessSignal.sigkill);
+      }
+    }
+  }
+
+  Future<void> _loadStationFfmpeg(
+    RadioStation station,
+    int gen,
+    StreamRelay relay,
+    void Function() closePrevious,
+  ) async {
+    final ffExe = ffmpegExecutable ?? whichCommand('ffmpeg');
+    final sinkCmd = audioSinkCommand();
+    if (ffExe == null || ffExe.isEmpty || sinkCmd == null) {
+      closePrevious();
+      if (identical(_relay, relay)) _closeRelay();
+      _wantPlaying = false;
+      _emit(
+        _snapshot.copyWith(
+          status: PlaybackStatus.error,
+          errorMessage: /*i18n*/ 'Audio player (mpv or ffmpeg) is not installed',
+        ),
+      );
+      return;
+    }
+
+    await _teardownFfmpeg();
+    if (_disposed || _generation != gen || !_wantPlaying) {
+      closePrevious();
+      if (identical(_relay, relay)) _closeRelay();
+      return;
+    }
+
+    final ffGen = _ffGen;
+    final startAtSec = (_snapshot.isOnDemand && _pendingSeekSec > 1.0) ? _pendingSeekSec : 0.0;
+    final env = mpvEnvironment(Platform.environment);
+    final ffArgs = ffmpegArguments(
+      relayUrl: relay.playUrl.toString(),
+      proxyUrl: 'http://127.0.0.1:${relay.playUrl.port}',
+      startAtSec: startAtSec,
+      realtime: _snapshot.isOnDemand,
+    );
+
+    final Process ffProc;
+    Process? sinkProc;
+    try {
+      sinkProc = await Process.start(
+        sinkCmd.first,
+        sinkCmd.sublist(1),
+        environment: env,
+        includeParentEnvironment: false,
+      );
+      ffProc = await Process.start(
+        ffExe,
+        ffArgs,
+        environment: env,
+        includeParentEnvironment: false,
+      );
+    } on Object {
+      sinkProc?.kill(ProcessSignal.sigterm);
+      closePrevious();
+      if (identical(_relay, relay)) _closeRelay();
+      _wantPlaying = false;
+      _emit(
+        _snapshot.copyWith(
+          status: PlaybackStatus.error,
+          errorMessage: /*i18n*/ 'Could not start ffmpeg',
+        ),
+      );
+      return;
+    }
+
+    final sink = sinkProc;
+    if (_disposed || _generation != gen || !_wantPlaying || _ffGen != ffGen) {
+      ffProc.kill(ProcessSignal.sigterm);
+      sink.kill(ProcessSignal.sigterm);
+      closePrevious();
+      if (identical(_relay, relay)) _closeRelay();
+      return;
+    }
+
+    _ffProcess = ffProc;
+    _sinkProcess = sink;
+    unawaited(sink.stdin.done.catchError((Object _) {}));
+    unawaited(
+      sink.exitCode.then((_) {
+        if (!identical(_sinkProcess, sink)) return;
+        _sinkProcess = null;
+        if (!_disposed && _generation == gen && _ffGen == ffGen && _wantPlaying) {
+          unawaited(_teardownFfmpeg());
+          _scheduleReconnect();
+        }
+      }),
+    );
+    closePrevious();
+
+    _connectTimeoutTimer?.cancel();
+    _connectTimeoutTimer = Timer(const Duration(seconds: 16), () {
+      if (_disposed || _generation != gen || _ffGen != ffGen || !_wantPlaying) return;
+      if (_snapshot.status == PlaybackStatus.connecting ||
+          _snapshot.status == PlaybackStatus.buffering) {
+        unawaited(_teardownFfmpeg());
+        _scheduleReconnect(reason: 'Connection timed out');
+      }
+    });
+
+    _ffErrSub = ffProc.stderr
+        .transform(const BoundedLineSplitter(maxMpvIpcLineBytes))
+        .listen(
+          (line) => _handleFfmpegStderrLine(line, gen, ffGen),
+          onError: (Object _) {},
+        );
+
+    var wasLoaded = false;
+    var bytesWritten = 0;
+    var pending = <int>[];
+    var lastPosEmitMs = 0;
+
+    _ffOutSub = ffProc.stdout.listen(
+      (chunk) async {
+        if (_disposed || _generation != gen || _ffGen != ffGen || !_wantPlaying) {
+          return;
+        }
+        final data = pending.isEmpty ? Uint8List.fromList(chunk) : Uint8List.fromList([...pending, ...chunk]);
+        final rem = data.length % 4;
+        final alignedLen = data.length - rem;
+        pending = rem > 0 ? data.sublist(alignedLen) : <int>[];
+        if (alignedLen <= 0) return;
+
+        final frameBytes = Uint8List.sublistView(data, 0, alignedLen);
+        if (!wasLoaded) {
+          wasLoaded = true;
+          _onDemandFileLoaded = _snapshot.isOnDemand;
+          _reconnectAttempts = 0;
+          _connectTimeoutTimer?.cancel();
+          _emit(_snapshot.copyWith(status: PlaybackStatus.playing, clearError: true));
+        }
+
+        final scaled = scaleS16le(frameBytes, _snapshot.volume, _snapshot.muted);
+        final sub = _ffOutSub;
+        sub?.pause();
+        try {
+          sink.stdin.add(scaled);
+          await sink.stdin.flush();
+        } on Object {
+          // Sink closed; exit/done handler will clean up.
+          return;
+        } finally {
+          if (identical(_ffOutSub, sub)) {
+            sub?.resume();
+          }
+        }
+        if (_disposed || _generation != gen || _ffGen != ffGen || !_wantPlaying) {
+          return;
+        }
+        bytesWritten += alignedLen;
+        if (_snapshot.isOnDemand) {
+          final pos = (startAtSec + bytesWritten / (48000.0 * 4.0)).clamp(0.0, maxMediaSeconds).toDouble();
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (pos.toInt() != _snapshot.positionSec.toInt() || (nowMs - lastPosEmitMs) >= 500) {
+            lastPosEmitMs = nowMs;
+            _emit(_snapshot.copyWith(positionSec: pos));
+          }
+        }
+      },
+      onError: (Object _) {
+        if (_disposed || _generation != gen || _ffGen != ffGen) return;
+        unawaited(_teardownFfmpeg());
+        if (_wantPlaying) {
+          _scheduleReconnect();
+        }
+      },
+      onDone: () async {
+        try {
+          await sink.stdin.close().timeout(const Duration(milliseconds: 200));
+        } on Object {
+          // Ignore close errors.
+        }
+        final rc = await ffProc.exitCode.catchError((_) => -1);
+        if (identical(_ffProcess, ffProc)) _ffProcess = null;
+        if (identical(_sinkProcess, sink)) _sinkProcess = null;
+        if (_disposed || _generation != gen || _ffGen != ffGen) return;
+        _onDemandFileLoaded = false;
+        final atEnd = _snapshot.durationSec > 0 && _snapshot.positionSec >= _snapshot.durationSec - 1.0;
+        if (rc == 0 && _snapshot.isOnDemand && _wantPlaying && (wasLoaded || atEnd || startAtSec > 0.0)) {
+          final dur = _snapshot.durationSec;
+          final pos = _snapshot.positionSec;
+          final prematureDrop = wasLoaded && dur > 30.0 && pos > 0.0 && (dur - pos) > 15.0;
+          if (prematureDrop) {
+            _pendingSeekSec = pos;
+            _scheduleReconnect();
+          } else {
+            _wantPlaying = false;
+            _pendingSeekSec = 0.0;
+            _reconnectTimer?.cancel();
+            _connectTimeoutTimer?.cancel();
+            _closeRelay();
+            final contrib = _snapshot.contribution;
+            _emit(
+              _snapshot.copyWith(
+                status: PlaybackStatus.stopped,
+                positionSec: dur > 0 ? dur : pos,
+                clearError: true,
+              ),
+            );
+            if (contrib != null && !_eofController.isClosed) {
+              _eofController.add(contrib);
+            }
+          }
+        } else if (_wantPlaying && _relay != null) {
+          if (_snapshot.isOnDemand && _snapshot.positionSec > 1.0) {
+            _pendingSeekSec = _snapshot.positionSec;
+          }
+          _scheduleReconnect();
+        }
+      },
+    );
+  }
+
+  void _handleFfmpegStderrLine(String line, int gen, int ffGen) {
+    if (_disposed || _generation != gen || _ffGen != ffGen) return;
+    final durM = _ffDurationRe.firstMatch(line);
+    if (durM != null && _snapshot.isOnDemand) {
+      final h = int.tryParse(durM.group(1) ?? '') ?? 0;
+      final m = int.tryParse(durM.group(2) ?? '') ?? 0;
+      final s = double.tryParse(durM.group(3) ?? '') ?? 0.0;
+      final dur = clampMediaSeconds(h * 3600 + m * 60 + s);
+      if (dur != null && dur > 0 && (dur - _snapshot.durationSec).abs() >= 0.5) {
+        _emit(_snapshot.copyWith(durationSec: dur));
+      }
+    }
+    final audM = _ffAudioRe.firstMatch(line);
+    if (audM != null) {
+      final codec = cleanLabelText(audM.group(1) ?? '', maxLength: 16).toUpperCase();
+      final kbps = (int.tryParse(audM.group(2) ?? '') ?? 0).clamp(0, 100000);
+      if (codec != _snapshot.liveCodec || kbps != _snapshot.liveBitrate) {
+        _emit(_snapshot.copyWith(liveCodec: codec, liveBitrate: kbps));
+      }
+    }
+    final stM = _ffStreamTitleRe.firstMatch(line);
+    if (stM != null && !_snapshot.isOnDemand) {
+      final title = cleanStreamTitle(stM.group(1) ?? '');
+      if (title.isNotEmpty) {
+        _hasIcyMetadata = true;
+        if (title != _snapshot.streamTitle) {
+          _emit(_snapshot.copyWith(streamTitle: title));
+        }
       }
     }
   }
