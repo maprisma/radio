@@ -768,5 +768,7 @@
   "Shortcut key {0}": "Sneltoets {0}",
   "Show episodes": "Afleveringen tonen",
   "Volume": "Volume",
-  "{0} left": "nog {0}"
+  "{0} left": "nog {0}",
+  "Could not load this podcast feed.": "Deze podcastfeed kon niet worden geladen.",
+  "Could not search podcasts right now.": "Kan nu geen podcasts zoeken."
 }

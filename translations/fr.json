@@ -768,5 +768,7 @@
   "Shortcut key {0}": "Raccourci {0}",
   "Show episodes": "Afficher les épisodes",
   "Volume": "Volume",
-  "{0} left": "{0} restant"
+  "{0} left": "{0} restant",
+  "Could not load this podcast feed.": "Impossible de charger ce flux de podcast.",
+  "Could not search podcasts right now.": "Impossible de rechercher des podcasts pour le moment."
 }

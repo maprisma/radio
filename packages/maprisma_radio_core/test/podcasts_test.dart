@@ -415,5 +415,96 @@ Great science podcasts to try!
       expect(found.modelPaths.length, 1);
       expect(found.modelNames, contains('ggml-large-v3-turbo.bin'));
     });
+
+    test('PodcastShow and PodcastProgress reject hostile numbers and symlinks', () {
+      final show = PodcastShow.fromJson({
+        'title': 'Hostile Feed',
+        'feedUrl': 'https://example.org/feed.xml',
+        'lat': true,
+        'lon': double.infinity,
+        'episodeCount': double.nan,
+      });
+      expect(show, isNotNull);
+      expect(show!.lat, isNull);
+      expect(show.lon, isNull);
+      expect(show.episodeCount, 0);
+
+      final show2 = PodcastShow.fromJson({
+        'title': 'Hostile Feed 2',
+        'feedUrl': 'https://example.org/feed2.xml',
+        'lat': '50.0',
+        'lon': 'bad',
+        'episodeCount': true,
+      });
+      expect(show2, isNotNull);
+      expect(show2!.lat, isNull);
+      expect(show2.lon, isNull);
+      expect(show2.episodeCount, 0);
+
+      final prog = PodcastProgress.fromJson({
+        'key': 'ep-hostile',
+        'positionSec': double.nan,
+        'durationSec': double.infinity,
+        'updatedAtIso': '2026-12-21T12:00:00Z',
+      });
+      expect(prog, isNotNull);
+      expect(prog!.positionSec, 0.0);
+      expect(prog.durationSec, 0.0);
+      expect(prog.toJson()['positionSec'], 0.0);
+      expect(prog.toJson().containsKey('durationSec'), isFalse);
+
+      final prog2 = PodcastProgress.fromJson({
+        'key': 'ep-hostile-2',
+        'positionSec': true,
+        'durationSec': '120',
+        'updatedAtIso': '2026-12-21T12:00:00Z',
+      });
+      expect(prog2, isNotNull);
+      expect(prog2!.positionSec, 0.0);
+      expect(prog2.durationSec, 0.0);
+
+      final tmp = Directory.systemTemp.createTempSync('radio_podcast_sec_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final realFile = p.join(tmp.path, 'real.json');
+      final store = PodcastStore(realFile);
+      final ep = const AudioContribution(
+        id: 'ep-1',
+        title: 'Episode 1',
+        broadcaster: 'Show',
+        showTitle: 'Show',
+        durationSec: 600,
+        audioUrl: 'https://example.org/ep1.mp3',
+        providerId: 'podcast_rss',
+      );
+      expect(store.recordProgress(ep, double.nan), isFalse);
+      expect(store.recordProgress(ep, double.infinity), isFalse);
+      expect(store.recordProgress(ep, -10.0), isFalse);
+      expect(store.recordProgress(ep, 0.0), isFalse);
+      expect(
+        store.recordProgress(ep, 45.0, durationSec: double.infinity),
+        isTrue,
+      );
+      final pod = const PodcastShow(
+        id: 'show-test',
+        title: 'Safe Show',
+        feedUrl: 'https://example.org/safe.xml',
+      );
+      expect(store.subscribe(pod), isTrue);
+
+      final linkPath = p.join(tmp.path, 'link.json');
+      var linked = false;
+      try {
+        Link(linkPath).createSync(realFile);
+        linked = true;
+      } on FileSystemException {
+        linked = false;
+      }
+      if (linked) {
+        final symStore = PodcastStore(linkPath);
+        symStore.load();
+        expect(symStore.subscriptions, isEmpty);
+        expect(symStore.resumableEntries, isEmpty);
+      }
+    });
   });
 }

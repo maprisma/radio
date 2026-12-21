@@ -710,5 +710,7 @@
   "Shortcut key {0}": "Shortcut key {0}",
   "Show episodes": "Show episodes",
   "Volume": "Volume",
-  "{0} left": "{0} left"
+  "{0} left": "{0} left",
+  "Could not load this podcast feed.": "Could not load this podcast feed.",
+  "Could not search podcasts right now.": "Could not search podcasts right now."
 }

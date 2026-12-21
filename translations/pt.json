@@ -768,5 +768,7 @@
   "Shortcut key {0}": "Atalho {0}",
   "Show episodes": "Mostrar episódios",
   "Volume": "Volume",
-  "{0} left": "{0} restantes"
+  "{0} left": "{0} restantes",
+  "Could not load this podcast feed.": "Não foi possível carregar este feed de podcast.",
+  "Could not search podcasts right now.": "Não foi possível pesquisar podcasts agora."
 }

@@ -19,6 +19,26 @@ const Duration podcastFeedCacheTtl = Duration(minutes: 10);
 String _shortHash(String input) =>
     sha256.convert(utf8.encode(input)).toString().substring(0, 16);
 
+double _finiteDouble(Object? raw, {double fallback = 0.0}) {
+  if (raw is bool || raw is! num) return fallback;
+  final d = raw.toDouble();
+  return d.isFinite ? d : fallback;
+}
+
+double? _nullableFiniteDouble(Object? raw) {
+  if (raw is bool || raw is! num) return null;
+  final d = raw.toDouble();
+  return d.isFinite ? d : null;
+}
+
+int _safeInt(Object? raw, {int fallback = 0, int min = 0}) {
+  if (raw is bool || raw is! num) return fallback;
+  final d = raw.toDouble();
+  if (!d.isFinite) return fallback;
+  final i = d.toInt();
+  return i < min ? min : i;
+}
+
 String _capText(String? value, int maxLen) {
   if (value == null) return '';
   final collapsed = value
@@ -212,8 +232,8 @@ class PodcastShow {
           if (_capText(g?.toString(), 40).isNotEmpty)
             _capText(g?.toString(), 40),
     ];
-    final lat = _validLat((raw['lat'] as num?)?.toDouble());
-    final lon = _validLon((raw['lon'] as num?)?.toDouble());
+    final lat = _validLat(_nullableFiniteDouble(raw['lat']));
+    final lon = _validLon(_nullableFiniteDouble(raw['lon']));
     return PodcastShow(
       id: idForFeed(feedUrl),
       title: title,
@@ -224,7 +244,7 @@ class PodcastShow {
       websiteUrl: _validMediaUrl(raw['websiteUrl']?.toString()),
       language: _capText(raw['language']?.toString(), 16).toLowerCase(),
       genres: genres,
-      episodeCount: (raw['episodeCount'] as num?)?.toInt() ?? 0,
+      episodeCount: _safeInt(raw['episodeCount']),
       countryCode: _validCountry(raw['countryCode']?.toString()),
       locationLabel: _capText(raw['locationLabel']?.toString(), 80),
       lat: (lat != null && lon != null) ? lat : null,
@@ -310,29 +330,33 @@ class PodcastProgress {
     );
   }
 
-  Map<String, Object?> toJson() => {
-    'key': key,
-    'positionSec': double.parse(positionSec.toStringAsFixed(1)),
-    if (durationSec > 0)
-      'durationSec': double.parse(durationSec.toStringAsFixed(1)),
-    if (completed) 'completed': true,
-    'updatedAtIso': updatedAtIso,
-    if (contributionId.isNotEmpty) 'contributionId': contributionId,
-    if (title.isNotEmpty) 'title': title,
-    if (broadcaster.isNotEmpty) 'broadcaster': broadcaster,
-    if (showTitle.isNotEmpty) 'showTitle': showTitle,
-    if (audioUrl.isNotEmpty) 'audioUrl': audioUrl,
-    if (coverUrl.isNotEmpty) 'coverUrl': coverUrl,
-    if (webUrl.isNotEmpty) 'webUrl': webUrl,
-    if (providerId.isNotEmpty) 'providerId': providerId,
-  };
+  Map<String, Object?> toJson() {
+    final safePos = positionSec.isFinite && positionSec >= 0 ? positionSec : 0.0;
+    final safeDur = durationSec.isFinite && durationSec > 0 ? durationSec : 0.0;
+    return {
+      'key': key,
+      'positionSec': double.parse(safePos.toStringAsFixed(1)),
+      if (safeDur > 0)
+        'durationSec': double.parse(safeDur.toStringAsFixed(1)),
+      if (completed) 'completed': true,
+      'updatedAtIso': updatedAtIso,
+      if (contributionId.isNotEmpty) 'contributionId': contributionId,
+      if (title.isNotEmpty) 'title': title,
+      if (broadcaster.isNotEmpty) 'broadcaster': broadcaster,
+      if (showTitle.isNotEmpty) 'showTitle': showTitle,
+      if (audioUrl.isNotEmpty) 'audioUrl': audioUrl,
+      if (coverUrl.isNotEmpty) 'coverUrl': coverUrl,
+      if (webUrl.isNotEmpty) 'webUrl': webUrl,
+      if (providerId.isNotEmpty) 'providerId': providerId,
+    };
+  }
 
   static PodcastProgress? fromJson(Object? raw) {
     if (raw is! Map) return null;
     final key = _capText(raw['key']?.toString(), 120);
     if (key.isEmpty) return null;
-    final pos = (raw['positionSec'] as num?)?.toDouble() ?? 0.0;
-    final dur = (raw['durationSec'] as num?)?.toDouble() ?? 0.0;
+    final pos = _finiteDouble(raw['positionSec']);
+    final dur = _finiteDouble(raw['durationSec']);
     final updated = _capText(raw['updatedAtIso']?.toString(), 40);
     return PodcastProgress(
       key: key,
@@ -463,7 +487,7 @@ class PodcastClient {
           websiteUrl: _validMediaUrl(raw['collectionViewUrl']?.toString()),
           language: language.trim().toLowerCase(),
           genres: genres,
-          episodeCount: (raw['trackCount'] as num?)?.toInt() ?? 0,
+          episodeCount: _safeInt(raw['trackCount']),
         ).bounded(),
       );
     }
@@ -828,7 +852,10 @@ class PodcastStore {
     _subscriptions.clear();
     _progress.clear();
     final f = File(filePath);
-    if (!f.existsSync()) return;
+    if (FileSystemEntity.typeSync(filePath, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return;
+    }
     try {
       final stat = f.statSync();
       if (stat.size > maxPodcastStoreBytes) return;
@@ -898,11 +925,11 @@ class PodcastStore {
     double positionSec, {
     double durationSec = 0,
   }) {
-    if (positionSec <= 0) return false;
+    if (!positionSec.isFinite || positionSec <= 0) return false;
     final key = podcastProgressKey(contribution);
-    final dur = durationSec > 0
+    final dur = durationSec.isFinite && durationSec > 0
         ? durationSec
-        : contribution.durationSec.toDouble();
+        : (contribution.durationSec > 0 ? contribution.durationSec.toDouble() : 0.0);
     final clampedPos = dur > 0 ? positionSec.clamp(0.0, dur) : positionSec;
     final isYouTube = contribution.providerId == 'youtube_audio';
     final ytWatchUrl = isYouTube
@@ -939,9 +966,9 @@ class PodcastStore {
 
   bool markCompleted(AudioContribution contribution, {double durationSec = 0}) {
     final key = podcastProgressKey(contribution);
-    final dur = durationSec > 0
+    final dur = durationSec.isFinite && durationSec > 0
         ? durationSec
-        : contribution.durationSec.toDouble();
+        : (contribution.durationSec > 0 ? contribution.durationSec.toDouble() : 0.0);
     _progress[key] = PodcastProgress(
       key: key,
       positionSec: dur,

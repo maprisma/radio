@@ -768,5 +768,7 @@
   "Shortcut key {0}": "Tastenkürzel {0}",
   "Show episodes": "Folgen anzeigen",
   "Volume": "Lautstärke",
-  "{0} left": "noch {0}"
+  "{0} left": "noch {0}",
+  "Could not load this podcast feed.": "Dieser Podcast-Feed konnte nicht geladen werden.",
+  "Could not search podcasts right now.": "Podcasts konnten gerade nicht durchsucht werden."
 }

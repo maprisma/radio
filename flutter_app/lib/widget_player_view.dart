@@ -116,12 +116,21 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
 
   void _onSearchChanged(String value) {
     setState(() => _query = value);
-    widget.model.setSearchQuery(value);
+    widget.model.setSearchQuery(value, triggerRemote: false);
+    if (value.trim().isEmpty) {
+      widget.model.setPodcastQuery('');
+    } else {
+      widget.model.clearPodcastSearchResults();
+    }
   }
 
   void _onSearchSubmitted(String value) {
     final trimmed = value.trim();
     if (trimmed.isEmpty) return;
+    if (trimmed != widget.model.podcastQuery.trim()) {
+      widget.model.clearPodcastSearchResults();
+    }
+    widget.model.setSearchQuery(trimmed, triggerRemote: false);
     unawaited(widget.model.submitSearch());
     widget.model.setPodcastQuery(trimmed, immediate: true);
   }
@@ -129,7 +138,8 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
   void _clearSearch() {
     _searchCtrl.clear();
     setState(() => _query = '');
-    widget.model.setSearchQuery('');
+    widget.model.setSearchQuery('', triggerRemote: false);
+    widget.model.setPodcastQuery('');
     widget.searchFocusNode?.requestFocus();
   }
 
@@ -1500,6 +1510,9 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
       key: const ValueKey('widget-search'),
       controller: _searchCtrl,
       focusNode: widget.searchFocusNode,
+      maxLength: 160,
+      buildCounter: (_, {required currentLength, required isFocused, maxLength}) =>
+          null,
       onChanged: _onSearchChanged,
       onSubmitted: _onSearchSubmitted,
       textInputAction: TextInputAction.search,

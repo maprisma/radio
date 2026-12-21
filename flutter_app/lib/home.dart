@@ -104,6 +104,7 @@ class RadioHomeState extends State<RadioHome> {
         (defaultView == null && widget.settings['start_small_view'] == true)) {
       _smallView = true;
     }
+    widget.model.setWidgetViewActive(_widgetView);
     if (widget.settings['drawer_open'] == true) {
       _rightPanel = _RightPanelMode.stations;
     }
@@ -144,6 +145,7 @@ class RadioHomeState extends State<RadioHome> {
     HardwareKeyboard.instance.removeHandler(_onKey);
     widget.model.onAutoStepStation = null;
     widget.model.removeListener(_onModelChanged);
+    widget.model.setWidgetViewActive(false);
     _globeController.dispose();
     _osmController.dispose();
     _searchController.dispose();
@@ -191,6 +193,7 @@ class RadioHomeState extends State<RadioHome> {
       }
     });
     if (restoreWidget) {
+      widget.model.setWidgetViewActive(true);
       widget.onViewModeChanged?.call('widget');
     }
   }
@@ -225,6 +228,7 @@ class RadioHomeState extends State<RadioHome> {
       _searchController.clear();
       widget.model.setSearchQuery('');
       if (_widgetView) {
+        widget.model.setPodcastQuery('');
         _widgetSearchFocus.unfocus();
       }
       return;
@@ -267,6 +271,7 @@ class RadioHomeState extends State<RadioHome> {
         _smallView = false;
       }
     });
+    widget.model.setWidgetViewActive(_widgetView);
     widget.onViewModeChanged?.call(nextMode);
   }
 
@@ -302,6 +307,7 @@ class RadioHomeState extends State<RadioHome> {
       _showSettings = true;
     });
     if (fromWidget) {
+      widget.model.setWidgetViewActive(false);
       widget.onViewModeChanged?.call('full');
     }
   }
@@ -367,6 +373,7 @@ class RadioHomeState extends State<RadioHome> {
         }
       }
     });
+    widget.model.setWidgetViewActive(false);
     widget.model.setActiveView(view.id);
     widget.onSetting('last_view', view.id);
     if (!view.isGlobe && !view.isNonMap) {
@@ -629,6 +636,7 @@ class RadioHomeState extends State<RadioHome> {
     final maxOsmZ = skin.maxZoom.toDouble();
 
     if (logical == LogicalKeyboardKey.f1 || event.character == '?') {
+      widget.model.setWidgetViewActive(false);
       setState(() {
         _smallView = false;
         _widgetView = false;
@@ -980,6 +988,7 @@ class RadioHomeState extends State<RadioHome> {
       _showSchedule = true;
     });
     if (fromWidget) {
+      widget.model.setWidgetViewActive(false);
       widget.onViewModeChanged?.call('full');
     }
   }
@@ -1131,6 +1140,7 @@ class RadioHomeState extends State<RadioHome> {
   }
 
   void _flyOnly(RadioStation station) {
+    widget.model.setWidgetViewActive(false);
     setState(() {
       _smallView = false;
       _widgetView = false;

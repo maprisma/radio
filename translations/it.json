@@ -768,5 +768,7 @@
   "Shortcut key {0}": "Scorciatoia {0}",
   "Show episodes": "Mostra episodi",
   "Volume": "Volume",
-  "{0} left": "{0} rimanenti"
+  "{0} left": "{0} rimanenti",
+  "Could not load this podcast feed.": "Impossibile caricare questo feed podcast.",
+  "Could not search podcasts right now.": "Impossibile cercare podcast in questo momento."
 }

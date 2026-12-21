@@ -208,6 +208,8 @@ class RadioModel extends ChangeNotifier {
   CatalogSource _catalogSource = CatalogSource.seed;
   bool _loadingCatalog = false;
   bool _remoteSearching = false;
+  int _remoteSearchSeq = 0;
+  bool _widgetViewActive = false;
   String? _catalogError;
   bool _disposed = false;
 
@@ -845,17 +847,34 @@ class RadioModel extends ChangeNotifier {
     }
   }
 
+  void setWidgetViewActive(bool active) {
+    _widgetViewActive = active;
+    if (active) {
+      _remoteSearchDebounce?.cancel();
+      _remoteSearchSeq++;
+      if (_remoteSearching) {
+        _remoteSearching = false;
+        notifyListeners();
+      }
+    }
+  }
+
   void setSearchQuery(String query, {bool triggerRemote = true}) {
     if (_filter.query == query) return;
     _filter = _filter.copyWith(query: query);
     _selectedCluster = null;
     _remoteExtra = const [];
+    _remoteSearchDebounce?.cancel();
+    _remoteSearchSeq++;
+    _remoteSearching = false;
     _applyFilter();
     notifyListeners();
 
-    _remoteSearchDebounce?.cancel();
     final trimmed = query.trim();
-    if (triggerRemote && services.autoLoadCatalog && trimmed.length >= 3) {
+    if (triggerRemote &&
+        !_widgetViewActive &&
+        services.autoLoadCatalog &&
+        trimmed.length >= 3) {
       _remoteSearchDebounce = Timer(
         const Duration(milliseconds: 450),
         () => unawaited(_runRemoteSearch(trimmed)),
@@ -873,6 +892,7 @@ class RadioModel extends ChangeNotifier {
 
   Future<void> _runRemoteSearch(String query) async {
     if (_disposed) return;
+    final seq = ++_remoteSearchSeq;
     _remoteSearching = true;
     notifyListeners();
     try {
@@ -880,13 +900,15 @@ class RadioModel extends ChangeNotifier {
           ? null
           : _filter.category.id;
       final remote = await services.client.searchRemote(query, tag: tag);
-      if (_disposed || _filter.query.trim() != query) return;
+      if (_disposed || seq != _remoteSearchSeq || _filter.query.trim() != query) {
+        return;
+      }
       _remoteExtra = remote;
       _applyFilter();
     } on Object {
       // Local search results remain visible even if offline.
     } finally {
-      if (!_disposed) {
+      if (!_disposed && seq == _remoteSearchSeq) {
         _remoteSearching = false;
         notifyListeners();
       }
@@ -1016,6 +1038,8 @@ class RadioModel extends ChangeNotifier {
 
   /// Loads [show]'s feed and plays its latest unfinished episode (or latest episode).
   Future<void> playFavoritePodcast(PodcastShow show) async {
+    final seq = ++_podcastFeedSeq;
+    _podcastFeedLoading = false;
     _loadingPodcastShowId = show.id;
     _podcastFeedError = null;
     notifyListeners();
@@ -1024,7 +1048,7 @@ class RadioModel extends ChangeNotifier {
         show.feedUrl,
         fallbackShow: show,
       );
-      if (_disposed) return;
+      if (_disposed || seq != _podcastFeedSeq) return;
       if (result.episodes.isEmpty) {
         _podcastFeedError = tr('No episodes found in this feed.');
         return;
@@ -1038,11 +1062,11 @@ class RadioModel extends ChangeNotifier {
         }
       }
       await playContribution(resumable ?? result.episodes.first);
-    } catch (e) {
-      if (_disposed) return;
-      _podcastFeedError = e.toString();
+    } catch (_) {
+      if (_disposed || seq != _podcastFeedSeq) return;
+      _podcastFeedError = tr('Could not load this podcast feed.');
     } finally {
-      if (!_disposed && _loadingPodcastShowId == show.id) {
+      if (!_disposed && seq == _podcastFeedSeq && _loadingPodcastShowId == show.id) {
         _loadingPodcastShowId = null;
         notifyListeners();
       }
@@ -1317,6 +1341,21 @@ class RadioModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  void clearPodcastSearchResults() {
+    if (!_podcastSearching &&
+        _podcastShowResults.isEmpty &&
+        _podcastEpisodeResults.isEmpty &&
+        _podcastError == null) {
+      return;
+    }
+    _podcastSearchSeq++;
+    _podcastSearching = false;
+    _podcastShowResults = const [];
+    _podcastEpisodeResults = const [];
+    _podcastError = null;
+    notifyListeners();
+  }
+
   bool isPodcastSubscribed(String showId) => _podcasts.isSubscribed(showId);
 
   PodcastProgress? podcastProgressFor(AudioContribution c) =>
@@ -1482,10 +1521,10 @@ class RadioModel extends ChangeNotifier {
       }
       _podcastSearching = false;
       notifyListeners();
-    } catch (e) {
+    } catch (_) {
       if (_disposed || seq != _podcastSearchSeq) return;
       _podcastSearching = false;
-      _podcastError = e.toString();
+      _podcastError = tr('Could not search podcasts right now.');
       notifyListeners();
     }
   }
@@ -1495,6 +1534,7 @@ class RadioModel extends ChangeNotifier {
     bool forceRefresh = false,
   }) async {
     final seq = ++_podcastFeedSeq;
+    _loadingPodcastShowId = null;
     _selectedPodcastShow = show;
     _podcastFeedLoading = true;
     _podcastFeedError = null;
@@ -1513,16 +1553,17 @@ class RadioModel extends ChangeNotifier {
         _podcasts.subscribe(result.show);
       }
       notifyListeners();
-    } catch (e) {
+    } catch (_) {
       if (_disposed || seq != _podcastFeedSeq) return;
       _podcastFeedLoading = false;
-      _podcastFeedError = e.toString();
+      _podcastFeedError = tr('Could not load this podcast feed.');
       notifyListeners();
     }
   }
 
   Future<void> openPodcastFeedUrl(String feedUrl) async {
     final seq = ++_podcastFeedSeq;
+    _loadingPodcastShowId = null;
     _podcastFeedLoading = true;
     _podcastFeedError = null;
     notifyListeners();
@@ -1536,10 +1577,10 @@ class RadioModel extends ChangeNotifier {
       _selectedPodcastEpisodes = result.episodes;
       _podcastFeedLoading = false;
       notifyListeners();
-    } catch (e) {
+    } catch (_) {
       if (_disposed || seq != _podcastFeedSeq) return;
       _podcastFeedLoading = false;
-      _podcastFeedError = e.toString();
+      _podcastFeedError = tr('Could not load this podcast feed.');
       notifyListeners();
     }
   }

@@ -768,5 +768,7 @@
   "Shortcut key {0}": "Skrót {0}",
   "Show episodes": "Pokaż odcinki",
   "Volume": "Głośność",
-  "{0} left": "pozostało {0}"
+  "{0} left": "pozostało {0}",
+  "Could not load this podcast feed.": "Nie udało się załadować tego kanału podcastu.",
+  "Could not search podcasts right now.": "Nie można teraz wyszukiwać podcastów."
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -13,9 +14,30 @@ import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:path/path.dart' as p;
 
 class _FakePodcastClient extends PodcastClient {
-  _FakePodcastClient({this.episodes = const []});
+  _FakePodcastClient({
+    this.episodes = const [],
+    this.searchShowResults = const [],
+    this.onLoadFeed,
+  });
 
   final List<AudioContribution> episodes;
+  final List<PodcastShow> searchShowResults;
+  final Future<PodcastFeedResult> Function(
+    String feedUrl,
+    PodcastShow? fallbackShow,
+  )?
+  onLoadFeed;
+  final List<String> searchCalls = [];
+
+  @override
+  Future<List<PodcastShow>> searchShows(
+    String query, {
+    String language = '',
+    int limit = 20,
+  }) async {
+    searchCalls.add(query);
+    return searchShowResults;
+  }
 
   @override
   Future<PodcastFeedResult> loadFeed(
@@ -23,6 +45,7 @@ class _FakePodcastClient extends PodcastClient {
     PodcastShow? fallbackShow,
     bool forceRefresh = false,
   }) async {
+    if (onLoadFeed != null) return onLoadFeed!(feedUrl, fallbackShow);
     return PodcastFeedResult(
       show:
           fallbackShow ??
@@ -33,6 +56,30 @@ class _FakePodcastClient extends PodcastClient {
           ),
       episodes: episodes,
     );
+  }
+}
+
+class _FakeRadioBrowserClient extends RadioBrowserClient {
+  _FakeRadioBrowserClient({
+    required super.cacheFilePath,
+    this.remoteHits = const [],
+  });
+
+  final List<RadioStation> remoteHits;
+  final List<String> searchCalls = [];
+
+  @override
+  Future<List<RadioStation>> fetchWorldCatalog({int geoLimit = 4500}) async =>
+      buildSeedStations();
+
+  @override
+  Future<List<RadioStation>> searchRemote(
+    String query, {
+    String? tag,
+    int limit = 60,
+  }) async {
+    searchCalls.add(query);
+    return remoteHits;
   }
 }
 
@@ -50,6 +97,8 @@ void main() {
     ScheduleStore? schedules,
     PodcastStore? podcastStore,
     FakeRadioPlayer? player,
+    RadioBrowserClient? client,
+    bool autoLoadCatalog = false,
   }) {
     final s = RadioServices(
       paths: paths,
@@ -57,13 +106,14 @@ void main() {
       favorites: FavoritesStore(paths.favoritesFile),
       lastStation: LastStationStore(paths.lastStationFile),
       playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
-      client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
+      client: client ?? RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
       player: player ?? FakeRadioPlayer(),
       podcasts: podcasts,
       podcastStore: podcastStore,
       schedules: schedules,
+      askAi: FakeRadioAskRunner(),
       readLook: () async => const {},
-      autoLoadCatalog: false,
+      autoLoadCatalog: autoLoadCatalog,
     );
     s.favorites
       ..add(dlf)
@@ -486,6 +536,135 @@ void main() {
         tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
       );
       await pumpUi(tester);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'WidgetPlayerView keeps typing local until submit, cancels Full-view debounce, and hides raw podcast errors',
+    (tester) async {
+      final remoteStation = RadioStation(
+        uuid: 'remote-1',
+        name: 'Remote Unmatched FM',
+        streamUrl: 'https://example.org/remote.mp3',
+        homepage: '',
+        tags: const ['news'],
+        country: 'DE',
+        countryCode: 'DE',
+        state: '',
+        language: 'german',
+        codec: 'MP3',
+        bitrate: 128,
+        votes: 10,
+      );
+      final pod1 = PodcastShow(
+        id: PodcastShow.idForFeed('https://example.org/pod1.xml'),
+        title: 'Pod One',
+        feedUrl: 'https://example.org/pod1.xml',
+      );
+      final pod2 = PodcastShow(
+        id: PodcastShow.idForFeed('https://example.org/pod2.xml'),
+        title: 'Pod Two',
+        feedUrl: 'https://example.org/pod2.xml',
+      );
+      final remotePod = PodcastShow(
+        id: PodcastShow.idForFeed('https://example.org/unmatched.xml'),
+        title: 'Unmatched Podcast',
+        feedUrl: 'https://example.org/unmatched.xml',
+      );
+      final pod1Completer = Completer<PodcastFeedResult>();
+      final fakeClient = _FakeRadioBrowserClient(
+        cacheFilePath: paths.stationsCacheFile,
+        remoteHits: [remoteStation],
+      );
+      final fakePodcasts = _FakePodcastClient(
+        searchShowResults: [remotePod],
+        onLoadFeed: (url, fallback) {
+          if (url == pod1.feedUrl) return pod1Completer.future;
+          return Future<PodcastFeedResult>.error(
+            const SocketException('secret internal host'),
+          );
+        },
+      );
+      final custom = buildServices(
+        client: fakeClient,
+        podcasts: fakePodcasts,
+        autoLoadCatalog: true,
+      );
+      custom.favorites
+        ..addPodcast(pod1)
+        ..addPodcast(pod2);
+
+      // Start in Full view and schedule a debounce timer before switching to Widget view
+      await pumpApp(tester, size: const Size(1280, 820), customServices: custom);
+      await tester.enterText(
+        find.byType(TextField).first,
+        'pending_full_query',
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Widget player'));
+      await pumpUi(tester);
+      // Wait well past the 450 ms debounce window
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(fakeClient.searchCalls, isEmpty);
+      expect(fakePodcasts.searchCalls, isEmpty);
+
+      // Typing in Widget Player stays strictly local even past the 450 ms debounce
+      await tester.enterText(
+        find.byKey(const ValueKey('widget-search')),
+        'Jazz',
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(fakeClient.searchCalls, isEmpty);
+      expect(fakePodcasts.searchCalls, isEmpty);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('widget-search')),
+        'zzzz_unmatched_query',
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(fakeClient.searchCalls, isEmpty);
+      expect(fakePodcasts.searchCalls, isEmpty);
+
+      // Explicit submit triggers both online searches
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await pumpUi(tester);
+      expect(fakeClient.searchCalls, ['zzzz_unmatched_query']);
+      expect(fakePodcasts.searchCalls, ['zzzz_unmatched_query']);
+      expect(find.text('Unmatched Podcast'), findsOneWidget);
+
+      // Subsequent typing clears stale podcast results with zero extra online calls
+      await tester.enterText(
+        find.byKey(const ValueKey('widget-search')),
+        'changed_local_only',
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Unmatched Podcast'), findsNothing);
+      expect(fakeClient.searchCalls, ['zzzz_unmatched_query']);
+      expect(fakePodcasts.searchCalls, ['zzzz_unmatched_query']);
+
+      // Clear search to return to favorites and verify feed supersede + generic error
+      await tester.enterText(find.byKey(const ValueKey('widget-search')), '');
+      await pumpUi(tester);
+
+      // Start playFavoritePodcast(pod1) (hangs), then supersede with openPodcastShow(pod2) (fails)
+      await tester.tap(find.byKey(ValueKey('widget-podcast-${pod1.id}')));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.ensureVisible(
+        find.byKey(ValueKey('widget-podcast-expand-${pod2.id}')),
+      );
+      await tester.tap(find.byKey(ValueKey('widget-podcast-expand-${pod2.id}')));
+      await pumpUi(tester);
+
+      expect(find.text('Could not load this podcast feed.'), findsOneWidget);
+      expect(find.textContaining('secret internal host'), findsNothing);
+
+      // Completing superseded pod1 call must not crash or leave an error/spinner
+      pod1Completer.complete(
+        PodcastFeedResult(show: pod1, episodes: const []),
+      );
+      await pumpUi(tester);
+      expect(find.text('Could not load this podcast feed.'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
