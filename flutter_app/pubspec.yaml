@@ -1,7 +1,7 @@
 name: maprisma_radio
-description: Maprisma Radio — stream international radio stations on an interactive 3D Earth globe.
+description: Maprisma Audio Atlas (formerly Maprisma Radio) — world radio, compact Widget Player with inline schedules & podcasts, topic pools, and live translation on a 3D Earth globe.
 publish_to: 'none'
-version: 0.11.1+46
+version: 0.12.0+47
 
 environment:
   sdk: ^3.13.5

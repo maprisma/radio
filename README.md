@@ -1,9 +1,25 @@
 # Maprisma Audio Atlas
 
-**World Radio, Podcasts, Topic Knowledge Pools & Live Translation on an interactive 3D Earth globe** — formerly *Maprisma Radio*, built for Linux and Windows desktops in the Maprisma app family.
+**World Radio, Compact Widget Player, Podcasts, Topic Knowledge Pools & Live Translation on an interactive 3D Earth globe** — formerly *Maprisma Radio*, built for Linux and Windows desktops in the Maprisma app family.
+
+## Screenshots
+
+| Explore 3D Earth Globe | Compact Widget Player (Schedules & Podcasts) |
+| :---: | :---: |
+| ![Explore 3D Earth Globe](docs/screenshots/radio-atlas-globe.webp) | ![Compact Widget Player](docs/screenshots/radio-atlas-widget.webp) |
+
+| Library (Favorites & Continue Listening) | Topic Knowledge Pools & Session Planner |
+| :---: | :---: |
+| ![Library](docs/screenshots/radio-atlas-library.webp) | ![Knowledge Pools](docs/screenshots/radio-atlas-pools.webp) |
 
 ## Features
 
+- **Compact Widget Player (`v0.12.0`)**: Single-column day-to-day player reachable from the navigation rail, `--widget` CLI flag, or **Settings → Default view** (`full | widget | small`). Dynamically lowers minimum window size (`340×420` Linux & Windows) and includes:
+  - Pulsing live beacon, 4-bar equalizer, tactile play/favorite micro-animations (full reduced-motion compliance), scroll-wheel volume (±5%, unmuting when scrolling up), drag-safe podcast seek bar, muted volume unmute-on-drag, Stop enabled while paused, sleep timer chip, and click-to-copy track.
+  - **Inline Schedule Controls**: header alarm pill, next-schedule strip with countdown and `+N` badge, collapsible inline drawer (enable switches, **Pause all / Resume**, **Add**, **Manage**), and per-station schedule badges.
+  - **Full Podcast Support**: **Continue listening** resumable episodes, favorites & deduplicated subscriptions, active show highlight & equalizer, loading spinner, dismissible error banner with translated messages, and inline expandable RSS episode drawer with Up Next toggle.
+  - **Local-First Search & Shortcuts**: typing filters local favorites/stations immediately and sends online radio/podcast queries only after explicit **Enter** submit; `Ctrl+F`/`/`, two-step `Esc` (leave field → clear search → minimize on Windows / hide on Linux), `Space`, arrows, `M`, `1–9`.
+  - **Hardened Podcast Storage & Windows Parity**: rejects hostile non-finite/bool/string JSON numbers and symlinks on `podcasts.json`, plus DPI-scaled Windows runner (`WM_GETMINMAXINFO`, dynamic `min_size`, clean `WM_CLOSE` quit).
 - **Responsive Navigation Rail & Workspace Shell (`v0.11.0`)**: Clean left sidebar switching between **Explore** (`Ctrl+1`), **Library** (`Ctrl+2`), **Topics** (`Ctrl+3`), **Podcasts** (`Ctrl+4`), **Pools** (`Ctrl+5`), **Schedule** (`Ctrl+6`), and **Ask AI** (`Ctrl+0`), automatically collapsing to an icon rail (`640–959px`) or compact top strip (`<640px`).
 - **Explore Radio (`3D Globe / 2D Map / List`)**: Contextual toolbar with mode switcher, **Region** dropdown, global search, **Map options** popover (skin, borders, auto-rotate, Day/Night terminator, podcast studio hubs), and Explore-only genre chips.
   - **Non-Interrupting Station Preview Card**: Clicking a single-station beacon opens a preview card without cutting off what you're listening to; double-click or click **Play** to tune in.

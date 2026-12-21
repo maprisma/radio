@@ -16,6 +16,18 @@ bool _reduceMotionOf(BuildContext context) =>
     MediaQuery.disableAnimationsOf(context) ||
     MediaQuery.accessibleNavigationOf(context);
 
+Widget _maybeAnimatedSize({
+  required bool reduceMotion,
+  required Duration duration,
+  required Widget child,
+}) => reduceMotion
+    ? child
+    : AnimatedSize(
+        duration: duration,
+        curve: Curves.easeOutCubic,
+        child: child,
+      );
+
 /// Compact, day-to-day Widget Player layout:
 /// - Translucent-friendly Now Playing hero card with tactile micro-animations,
 ///   scroll-wheel volume, drag-safe podcast seek, and favorite toggle
@@ -333,11 +345,9 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
                   child: _buildFilterChips(context, scheme),
                 ),
               ],
-              AnimatedSize(
-                duration: reduceMotion
-                    ? Duration.zero
-                    : const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
+              _maybeAnimatedSize(
+                reduceMotion: reduceMotion,
+                duration: const Duration(milliseconds: 180),
                 child: model.podcastFeedError != null
                     ? Padding(
                         padding: const EdgeInsets.only(top: 8),
@@ -1268,9 +1278,9 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
               ),
             ),
           ),
-          AnimatedSize(
+          _maybeAnimatedSize(
+            reduceMotion: reduceMotion,
             duration: animDuration,
-            curve: Curves.easeOutCubic,
             child: _schedulesExpanded
                 ? Container(
                     key: const ValueKey('widget-schedule-drawer'),
@@ -2349,9 +2359,9 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
           ),
           onTap: () => unawaited(model.playFavoritePodcast(show)),
         ),
-        AnimatedSize(
+        _maybeAnimatedSize(
+          reduceMotion: reduceMotion,
           duration: animDuration,
-          curve: Curves.easeOutCubic,
           child: expanded
               ? Container(
                   key: ValueKey('widget-podcast-episodes-${show.id}'),

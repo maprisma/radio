@@ -4,15 +4,25 @@
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
   <name>Maprisma Audio Atlas</name>
-  <summary>World radio, podcasts, topic knowledge pools, optional YouTube audio &amp; live translation on an interactive 3D Earth globe</summary>
+  <summary>World radio, compact Widget Player with inline schedules &amp; podcasts, topic pools, optional YouTube audio &amp; live translation on an interactive 3D Earth globe</summary>
   <developer id="com.maprisma">
     <name>Uwe Bruckhaus</name>
   </developer>
   <description>
-    <p>Maprisma Audio Atlas (formerly Maprisma Radio) brings together live world radio, podcast discovery and RSS subscriptions, violet podcast studio hubs on a 3D Earth globe and 2D continent maps, Topic Knowledge Pools with a timed listening planner, optional audio-only YouTube channels via Atom feeds and yt-dlp, and opt-in Live &amp; Podcast Translation powered by shared local Whisper models and selectable local LLMs or AI agents.</p>
+    <p>Maprisma Audio Atlas (formerly Maprisma Radio) brings together live world radio, a compact day-to-day Widget Player with inline schedule controls and full podcast support, RSS subscriptions, violet podcast studio hubs on a 3D Earth globe and 2D continent maps, Topic Knowledge Pools with a timed listening planner, optional audio-only YouTube channels via Atom feeds and yt-dlp, and opt-in Live &amp; Podcast Translation powered by shared local Whisper models and selectable local LLMs or AI agents.</p>
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.12.0" date="2026-12-21">
+      <description>
+        <p>Added the compact day-to-day Widget Player view (reachable from the navigation rail, --widget CLI flag, or Settings → Default view) with pulsing live beacon, 4-bar equalizer, reduced-motion-safe animations (fixing RenderAnimatedSize assertions when animations are disabled), scroll-wheel volume, drag-safe seek bar, muted unmute-on-drag, sleep timer chip, click-to-copy track, inline schedule indicator pill &amp; collapsible drawer, per-station schedule badges, full podcast support (Continue listening, favorites, subscriptions, loading/error states, expandable RSS episodes), explicit-submit online search (typing stays local until Enter), hardened hostile-number &amp; symlink podcast store handling, translated generic podcast errors, and Windows runner parity (dynamic min_size, DPI scaling, clean window close).</p>
+      </description>
+    </release>
+    <release version="0.11.1" date="2026-12-20">
+      <description>
+        <p>Bind loopback StreamRelay access to the current OS user on Linux and add ffmpeg + pw-play/aplay/ffplay playback fallback when mpv is absent.</p>
+      </description>
+    </release>
     <release version="0.11.0" date="2026-12-19">
       <description>
         <p>Major usability redesign with a responsive Navigation Rail (Explore, Library, Topics, Podcasts, Pools, Schedule, Ask AI), Explore 3D Globe / 2D Map / List modes with Region dropdown and Map options popover, non-interrupting station preview cards with double-click playback, Library with Continue Listening, a dedicated reorderable Up Next queue with merge-safe Clear Undo, Knowledge Pool session preview, persistent Now Playing bar and LiveCaptionStrip across every workspace including Mini-player, MPRIS on-demand queue navigation, and Linux/Windows release parity.</p>

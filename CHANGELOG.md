@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.12.0 — 2026-12-21
+
+- **Compact Widget Player:** single-column day-to-day player reachable from the navigation rail, `--widget` CLI flag, or **Settings → Default view** (`full | widget | small`). Dynamically lowers minimum window size (`340×420` Linux & Windows) with hero card, pulsing live beacon, 4-bar equalizer, reduced-motion-safe animations (fixing `RenderAnimatedSize` assertions when animations are disabled), scroll-wheel volume (±5%), drag-safe seek slider, muted volume unmute-on-drag, Stop enabled while paused, sleep timer chip, and click-to-copy track.
+- **Inline Schedule Controls:** header alarm pill, next-schedule strip with countdown and `+N` badge, collapsible inline drawer (enable switches, **Pause all / Resume**, **Add**, **Manage**), and per-station schedule badges.
+- **Podcast Support in Widget Player:** **Continue listening** resumable episodes, favorite & deduplicated subscribed shows, active highlight & equalizer, loading spinner, dismissible error banner, and inline expandable RSS episode drawer with Up Next toggle.
+- **Security & UX Hardening (backported from Audio Atlas `v0.9.1`/`v0.9.2`):** keep Widget Player typing strictly local until explicit Enter submit (cancelling pending Full-view debounce timers on entering Widget view), bound widget search input to 160 chars, clear stale podcast results on edit/Escape, reject hostile non-finite/bool/string numbers and symlinked `podcasts.json`, fix `playFavoritePodcast`/`openPodcastShow`/`openPodcastFeedUrl` spinner & sequence races, and replace raw exception strings with translated generic errors across all 8 languages.
+- **Windows Runner Parity:** dynamic `min_size`, DPI-scaled resizing, `WM_GETMINMAXINFO`, `WM_CLOSE` handling, `Esc` minimize, clean `X` quit, and guarded `SIGTERM` handling.
+- **Docs & Screenshots:** added Widget Player showcase screenshot (`docs/screenshots/radio-atlas-widget.webp`) and updated README/metainfo descriptions.
+
+## 0.11.1 — 2026-12-20
+
+- **Loopback Relay & Playback Fallback:** bind loopback `StreamRelay` access to the current OS user on Linux, and add `ffmpeg` + `pw-play`/`aplay`/`ffplay` playback fallback when `mpv` is absent.
+
+## 0.11.0 — 2026-12-19
+
+- **Redesigned Audio Atlas GUI:** responsive Navigation Rail (`Explore`, `Library`, `Topics`, `Podcasts`, `Pools`, `Schedule`, `Ask AI`), Explore 3D Globe / 2D Map / List modes, non-interrupting station preview cards, Library with Continue Listening, reorderable Up Next queue with merge-safe Clear Undo, Knowledge Pool session preview, persistent Now Playing bar & `LiveCaptionStrip`, and Windows release workflow.
+
 ## 0.10.3 — 2026-12-11
 
 - **In-app Updater:** read the installed app version dynamically from `data/flutter_assets/version.json` instead of a hardcoded version string so the header update indicator never drifts from the installed release.
