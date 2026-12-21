@@ -11,6 +11,7 @@ const Set<String> _stringSettings = {
   'skin',
   'map_skin',
   'last_view',
+  'default_view',
   'ai_share_favorites_helper',
   'translation_source_lang',
   'translation_target_lang',

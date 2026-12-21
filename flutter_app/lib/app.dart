@@ -106,7 +106,11 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   late final esc = EscFallback(
     onClose: () {
       home.currentState?.resetForClose();
-      unawaited(window.hide());
+      if (Platform.isWindows) {
+        unawaited(window.call('minimize').catchError((_) {}));
+      } else {
+        unawaited(window.hide());
+      }
     },
     sidePage: () => home.currentState?.hasSidePage ?? false,
     onBack: () => home.currentState?.back(),
@@ -195,9 +199,10 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
       onCloseRequest: () async {
         await _windowSize.flush();
         home.currentState?.resetForClose();
-        // Keep playing smoothly in the background when the window is closed while a station
-        // is playing; only quit cleanly once playback is stopped in the app.
-        if (model.playback.isActive) {
+        // Keep playing smoothly in the background on Linux when the window is closed while
+        // a station is playing (the tray can reopen it). On Windows there is no tray icon yet,
+        // so always quit cleanly and dispose child audio processes.
+        if (!Platform.isWindows && model.playback.isActive) {
           await window.hide();
           return;
         }
@@ -246,7 +251,21 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
           model.settleScheduleTimer(atQuit: true).then((_) => window.close()),
         );
       } else {
-        unawaited(model.handleControlCommand(coldControl));
+        final lower = coldControl.trim().toLowerCase();
+        if (lower.startsWith('play-fav:') ||
+            lower.startsWith('play-podcast:')) {
+          unawaited(
+            model.handleControlCommand(coldControl).then((_) {
+              if (!model.playback.isActive && !_everShown) {
+                return model
+                    .settleScheduleTimer(atQuit: true)
+                    .then((_) => window.close());
+              }
+            }),
+          );
+        } else {
+          unawaited(model.handleControlCommand(coldControl));
+        }
       }
     } else if (widget.words.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback(
@@ -433,6 +452,19 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
 
   void _titlebar() => unawaited(_titlebarSync.sync());
 
+  Future<void> _syncWindowMinSize(String mode) async {
+    try {
+      await window.call(
+        'min_size',
+        mode == 'widget' ? const [340, 420] : const [600, 540],
+      );
+    } on MissingPluginException {
+      // Older runner or test fake without min_size support.
+    } on PlatformException {
+      // Ignore unsupported window hints on this platform.
+    }
+  }
+
   void _secondStart(List<String> words) {
     _everShown = true;
     if (!_windowVisible) setState(() => _windowVisible = true);
@@ -542,6 +574,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
         onSetting: setSetting,
         windowVisible: _windowVisible,
         updater: _updates.updater,
+        onViewModeChanged: (mode) => unawaited(_syncWindowMinSize(mode)),
       ),
     );
   }

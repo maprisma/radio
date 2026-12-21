@@ -355,6 +355,12 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
     final transHelper = normalizeAiHelperSetting(settings['translation_helper_id']);
     final f12 = settings['screenshot_key'] != false;
     final startSmallView = settings['start_small_view'] == true;
+    final rawDefaultView = settings['default_view'] as String?;
+    final defaultView = (rawDefaultView == 'widget' ||
+            rawDefaultView == 'small' ||
+            rawDefaultView == 'full')
+        ? rawDefaultView!
+        : (startSmallView ? 'small' : 'full');
     final hideMap = settings['hide_map'] == true;
 
     final rawAiEnabled = settings['ai_enabled'];
@@ -526,6 +532,23 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                     value: f12,
                     onChanged: (v) => onSetting('screenshot_key', v),
                   ),
+                  SettingsChoice<String>(
+                    key: const ValueKey('settings-default-view'),
+                    title: tr('Default view'),
+                    description: tr(
+                      'Choose whether to open the full workspace, the compact Widget player, or the mini-player',
+                    ),
+                    value: defaultView,
+                    choices: [
+                      ('full', tr('Full app')),
+                      ('widget', tr('Widget player')),
+                      ('small', tr('Mini-player')),
+                    ],
+                    onChanged: (v) {
+                      onSetting('default_view', v);
+                      onSetting('start_small_view', v == 'small');
+                    },
+                  ),
                   SettingsToggle(
                     key: const ValueKey('settings-start-small-view'),
                     title: tr('Start in small view'),
@@ -533,7 +556,10 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                       'Open as a compact mini-player without the map, view tabs, or genre bar',
                     ),
                     value: startSmallView,
-                    onChanged: (v) => onSetting('start_small_view', v),
+                    onChanged: (v) {
+                      onSetting('start_small_view', v);
+                      onSetting('default_view', v ? 'small' : 'full');
+                    },
                   ),
                   SettingsToggle(
                     key: const ValueKey('settings-hide-map'),

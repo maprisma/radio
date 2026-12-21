@@ -135,9 +135,13 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
     final scheme = theme.colorScheme;
     final radii = cornerSizes(context);
     final favorites = widget.model.filteredFavorites;
-    final total = widget.model.favorites.length;
     final groups = widget.model.favoriteGroups;
     final activeGroup = widget.model.favoritesGroup;
+    final favPodcasts = activeGroup.isEmpty
+        ? widget.model.filteredFavoritePodcasts
+        : const <PodcastShow>[];
+    final total =
+        widget.model.favorites.length + widget.model.favoritePodcasts.length;
     final history = widget.model.history;
     final songs = widget.model.songLog;
     final queue = widget.model.topicQueue;
@@ -617,7 +621,7 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                         ))
                 : total == 0
                 ? _EmptyFavorites(scheme: scheme, theme: theme)
-                : favorites.isEmpty
+                : (favorites.isEmpty && favPodcasts.isEmpty)
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.all(20),
@@ -630,39 +634,178 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                       ),
                     ),
                   )
-                : filtered
-                ? ListView.builder(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    itemCount: favorites.length,
-                    itemBuilder: (ctx, i) => _FavoriteTile(
-                      key: ValueKey('fav-search-${favorites[i].uuid}'),
-                      station: favorites[i],
-                      slotIndex: widget.model.favorites.indexWhere(
-                        (s) => s.uuid == favorites[i].uuid,
-                      ),
-                      isPlaying: isPlaying && activeUuid == favorites[i].uuid,
-                      showDragHandle: false,
-                      onTap: () => widget.onPlayAndFly(favorites[i]),
-                      menu: widget.menu,
-                    ),
-                  )
-                : ReorderableListView.builder(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    buildDefaultDragHandles: false,
-                    itemCount: favorites.length,
-                    onReorderItem: (from, to) => widget.model.reorderFavorites(
-                      from,
-                      to > from ? to + 1 : to,
-                    ),
-                    itemBuilder: (ctx, i) => _FavoriteTile(
-                      key: ValueKey('fav-${favorites[i].uuid}'),
-                      station: favorites[i],
-                      slotIndex: i,
-                      isPlaying: isPlaying && activeUuid == favorites[i].uuid,
-                      showDragHandle: true,
-                      onTap: () => widget.onPlayAndFly(favorites[i]),
-                      menu: widget.menu,
-                    ),
+                : Column(
+                    children: [
+                      if (favorites.isNotEmpty)
+                        Expanded(
+                          child: filtered
+                              ? ListView.builder(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 6,
+                                  ),
+                                  itemCount: favorites.length,
+                                  itemBuilder: (ctx, i) => _FavoriteTile(
+                                    key: ValueKey(
+                                      'fav-search-${favorites[i].uuid}',
+                                    ),
+                                    station: favorites[i],
+                                    slotIndex: widget.model.favorites
+                                        .indexWhere(
+                                          (s) => s.uuid == favorites[i].uuid,
+                                        ),
+                                    isPlaying:
+                                        isPlaying &&
+                                        activeUuid == favorites[i].uuid,
+                                    showDragHandle: false,
+                                    onTap: () =>
+                                        widget.onPlayAndFly(favorites[i]),
+                                    menu: widget.menu,
+                                  ),
+                                )
+                              : ReorderableListView.builder(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 6,
+                                  ),
+                                  buildDefaultDragHandles: false,
+                                  itemCount: favorites.length,
+                                  onReorderItem: (from, to) =>
+                                      widget.model.reorderFavorites(
+                                        from,
+                                        to > from ? to + 1 : to,
+                                      ),
+                                  itemBuilder: (ctx, i) => _FavoriteTile(
+                                    key: ValueKey('fav-${favorites[i].uuid}'),
+                                    station: favorites[i],
+                                    slotIndex: i,
+                                    isPlaying:
+                                        isPlaying &&
+                                        activeUuid == favorites[i].uuid,
+                                    showDragHandle: true,
+                                    onTap: () =>
+                                        widget.onPlayAndFly(favorites[i]),
+                                    menu: widget.menu,
+                                  ),
+                                ),
+                        ),
+                      if (favPodcasts.isNotEmpty) ...[
+                        if (favorites.isNotEmpty)
+                          Divider(height: 1, color: scheme.outlineVariant),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.podcasts_rounded,
+                                size: 14,
+                                color: scheme.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                tr('Podcasts'),
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Expanded(
+                          flex: favorites.isEmpty ? 1 : 0,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: favorites.isEmpty ? 10000 : 180,
+                            ),
+                            child: ListView.builder(
+                              shrinkWrap: favorites.isNotEmpty,
+                              padding: const EdgeInsets.only(bottom: 6),
+                              itemCount: favPodcasts.length,
+                              itemBuilder: (ctx, i) {
+                                final show = favPodcasts[i];
+                                return ListTile(
+                                  key: ValueKey('fav-podcast-${show.id}'),
+                                  dense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 1,
+                                  ),
+                                  leading: CircleAvatar(
+                                    radius: 14,
+                                    backgroundColor:
+                                        scheme.surfaceContainerHighest,
+                                    child: Icon(
+                                      Icons.podcasts_rounded,
+                                      size: 16,
+                                      color: scheme.primary,
+                                    ),
+                                  ),
+                                  title: Text(
+                                    show.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  subtitle: show.author.isNotEmpty
+                                      ? Text(
+                                          show.author,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.labelSmall
+                                              ?.copyWith(
+                                                color: scheme.onSurfaceVariant,
+                                              ),
+                                        )
+                                      : null,
+                                  trailing: IconButton(
+                                    tooltip: tr('Remove from favorites'),
+                                    visualDensity: VisualDensity.compact,
+                                    icon: Icon(
+                                      Icons.star_rounded,
+                                      size: 17,
+                                      color: scheme.primary,
+                                    ),
+                                    onPressed: () {
+                                      final removed = widget.model
+                                          .removeFavoritePodcast(show.id);
+                                      if (removed != null) {
+                                        final messenger =
+                                            ScaffoldMessenger.maybeOf(context);
+                                        messenger
+                                          ?..hideCurrentSnackBar()
+                                          ..showSnackBar(
+                                            SnackBar(
+                                              duration: const Duration(
+                                                seconds: 5,
+                                              ),
+                                              content: Text(
+                                                trf('Removed {0}', [
+                                                  removed.$2.title,
+                                                ]),
+                                              ),
+                                              action: SnackBarAction(
+                                                label: tr('Undo'),
+                                                onPressed: () => widget.model
+                                                    .restoreFavoritePodcast(
+                                                      removed.$1,
+                                                      removed.$2,
+                                                    ),
+                                              ),
+                                            ),
+                                          );
+                                      }
+                                    },
+                                  ),
+                                  onTap: () => widget.model
+                                      .playFavoritePodcast(show),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
           ),
 

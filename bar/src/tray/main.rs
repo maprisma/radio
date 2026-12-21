@@ -2,7 +2,10 @@
 use radio_bar::i18n::tr;
 use radio_bar::paths::Paths;
 use radio_bar::programs::Programs;
-use radio_bar::state::{self, Look, PlaybackState, PlaybackStatus, ScheduleReader, ScheduleSummary};
+use radio_bar::state::{
+    self, FavoriteEntry, FavoriteKind, FavoritesReader, Look, PlaybackState, PlaybackStatus,
+    ScheduleReader, ScheduleSummary,
+};
 use radio_bar::{SNI_ID, TRAY_NAME, toggle};
 use maprisma_kit_tray::{Event, MenuItem, Tray};
 use std::{error::Error, time::Duration};
@@ -11,9 +14,12 @@ use std::{error::Error, time::Duration};
 enum Action {
     Toggle,
     Open,
+    OpenWidget,
+    OpenFull,
     Play,
     Pause,
     Stop,
+    PlayFavorite(usize),
     Settings,
     Schedule,
     Quit,
@@ -41,7 +47,12 @@ impl Item {
     }
 }
 
-fn menu(shown: bool, playback: &PlaybackState, schedule: &ScheduleSummary) -> Item {
+fn menu(
+    shown: bool,
+    playback: &PlaybackState,
+    schedule: &ScheduleSummary,
+    favorites: &[FavoriteEntry],
+) -> Item {
     let item = |id, label: String, enabled, action| Item {
         id,
         label,
@@ -75,6 +86,28 @@ fn menu(shown: bool, playback: &PlaybackState, schedule: &ScheduleSummary) -> It
     children.push(item(10, tr("Play"), can_play, Some(Action::Play)));
     children.push(item(11, tr("Pause"), can_pause, Some(Action::Pause)));
     children.push(item(12, tr("Stop"), can_stop, Some(Action::Stop)));
+    if !favorites.is_empty() {
+        let fav_children = favorites
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let safe = state::clean_label(&f.label);
+                let label = match f.kind {
+                    FavoriteKind::Station => safe,
+                    FavoriteKind::Podcast => format!("🎙 {safe}"),
+                };
+                item(1000 + i as i32, label, true, Some(Action::PlayFavorite(i)))
+            })
+            .collect();
+        children.push(Item {
+            id: 16,
+            label: tr("Favorites"),
+            enabled: true,
+            separator: false,
+            children: fav_children,
+            action: None,
+        });
+    }
     children.push(sep(13));
     if let Some((epoch, station)) = &schedule.next {
         // the station name is one clean line from the app's file (plain text, as above)
@@ -90,6 +123,8 @@ fn menu(shown: bool, playback: &PlaybackState, schedule: &ScheduleSummary) -> It
     } else {
         children.push(item(1, tr("Open Maprisma Radio"), true, Some(Action::Open)));
     }
+    children.push(item(17, tr("Open Widget Player"), true, Some(Action::OpenWidget)));
+    children.push(item(18, tr("Open Full App"), true, Some(Action::OpenFull)));
     children.push(item(4, tr("Settings…"), true, Some(Action::Settings)));
     children.push(sep(5));
     children.push(item(6, tr("Quit tray"), true, Some(Action::Quit)));
@@ -102,17 +137,18 @@ fn menu_of(item: &Item) -> MenuItem {
     entry.enabled(item.enabled).children(item.children.iter().map(menu_of).collect())
 }
 
-/// What the tray shows: the window, the playback and the schedule.
+/// What the tray shows: the window, the playback, the schedule, and favorites.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Shown {
     shown: bool,
     playback: PlaybackState,
     schedule: ScheduleSummary,
+    favorites: Vec<FavoriteEntry>,
 }
 
 impl Shown {
     fn menu(&self) -> Item {
-        menu(self.shown, &self.playback, &self.schedule)
+        menu(self.shown, &self.playback, &self.schedule, &self.favorites)
     }
 }
 
@@ -177,10 +213,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let programs = Programs::session();
     let proc = std::path::Path::new("/proc");
     let mut schedules = ScheduleReader::default();
+    let mut fav_reader = FavoritesReader::default();
     let mut now = Shown {
         shown: state::shown(&paths, proc),
         playback: state::playback(&paths, proc),
         schedule: schedules.summary(&paths, state::now_epoch()),
+        favorites: fav_reader.entries(&paths).to_vec(),
     };
     // One tray per session: a second one ends here. It registers with the watcher now and
     // whenever one (re)appears (Plasma or the shell restarted).
@@ -204,16 +242,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     radio_bar::i18n::set_language(&paths.language());
                 }
                 let schedule = schedules.summary(&paths, state::now_epoch());
-                now = Shown { shown: reader.shown(&paths, proc), playback: reader.playback(&paths, proc), schedule };
+                let favorites = fav_reader.entries(&paths).to_vec();
+                now = Shown { shown: reader.shown(&paths, proc), playback: reader.playback(&paths, proc), schedule, favorites };
                 refresh(&tray, &now).await?;
             }
             Some(event) = events.recv() => {
                 match action_of(event, &now) {
                     Some(Action::Toggle) => toggle::click_session(),
                     Some(Action::Open) => start(programs.open()),
+                    Some(Action::OpenWidget) => start(programs.open_widget()),
+                    Some(Action::OpenFull) => start(programs.open_full()),
                     Some(Action::Play) => start(programs.play()),
                     Some(Action::Pause) => start(programs.pause()),
                     Some(Action::Stop) => start(programs.stop()),
+                    Some(Action::PlayFavorite(idx)) => {
+                        if let Some(fav) = now.favorites.get(idx) {
+                            match fav.kind {
+                                FavoriteKind::Station => start(programs.play_favorite(&fav.id)),
+                                FavoriteKind::Podcast => start(programs.play_podcast(&fav.id)),
+                            }
+                        }
+                    }
                     Some(Action::Settings) => start(programs.settings()),
                     Some(Action::Schedule) => start(programs.schedule()),
                     Some(Action::Quit) => return Ok(()),
@@ -235,9 +284,9 @@ mod tests {
     fn menu_stopped_without_station() {
         let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         radio_bar::i18n::set_language("en");
-        let m = menu(false, &PlaybackState::default(), &ScheduleSummary::default());
+        let m = menu(false, &PlaybackState::default(), &ScheduleSummary::default(), &[]);
         let ids: Vec<i32> = m.children.iter().map(|c| c.id).collect();
-        assert_eq!(ids, [10, 11, 12, 13, 15, 1, 4, 5, 6]);
+        assert_eq!(ids, [10, 11, 12, 13, 15, 1, 17, 18, 4, 5, 6]);
         assert_eq!(m.find(15).unwrap().action, Some(Action::Schedule));
         assert!(m.find(14).is_none());
         assert!(m.find(9).is_none());
@@ -258,7 +307,7 @@ mod tests {
             title: None,
             has_station: true,
         };
-        let m = menu(true, &pb, &ScheduleSummary::default());
+        let m = menu(true, &pb, &ScheduleSummary::default(), &[]);
         assert!(m.find(9).is_none());
         assert!(m.find(10).unwrap().enabled);
         assert!(!m.find(11).unwrap().enabled);
@@ -278,9 +327,9 @@ mod tests {
             title: Some("Song".into()),
             has_station: true,
         };
-        let m = menu(false, &playing, &ScheduleSummary::default());
+        let m = menu(false, &playing, &ScheduleSummary::default(), &[]);
         let ids: Vec<i32> = m.children.iter().map(|c| c.id).collect();
-        assert_eq!(ids, [9, 10, 11, 12, 13, 15, 1, 4, 5, 6]);
+        assert_eq!(ids, [9, 10, 11, 12, 13, 15, 1, 17, 18, 4, 5, 6]);
         let header = m.find(9).unwrap();
         assert_eq!(header.label, "♫ Radio Paradise");
         assert!(!header.enabled);
@@ -296,7 +345,7 @@ mod tests {
             station: Some(format!("Bad\u{0}_FM\n\u{85}{}", "x".repeat(400))),
             ..playing.clone()
         };
-        let label = menu(false, &hostile, &ScheduleSummary::default()).find(9).unwrap().label.clone();
+        let label = menu(false, &hostile, &ScheduleSummary::default(), &[]).find(9).unwrap().label.clone();
         assert!(label.starts_with("♫ Bad _FM x"), "plain text, the tray escapes '_': {label}");
         assert!(!label.chars().any(char::is_control));
         assert!(label.chars().count() <= 2 + state::MAX_LABEL_CHARS + 1);
@@ -307,7 +356,7 @@ mod tests {
             title: None,
             has_station: true,
         };
-        let m_paused = menu(false, &paused, &ScheduleSummary::default());
+        let m_paused = menu(false, &paused, &ScheduleSummary::default(), &[]);
         assert_eq!(m_paused.find(9).unwrap().label, "⏸ Radio Paradise");
         assert!(!m_paused.find(9).unwrap().enabled);
         assert!(m_paused.find(10).unwrap().enabled);
@@ -316,9 +365,9 @@ mod tests {
         assert_ne!(m, m_paused);
 
         let waiting = ScheduleSummary { pending: 2, next: Some((1_796_212_800, "Evil_FM\n".into())) };
-        let m_sched = menu(false, &PlaybackState::default(), &waiting);
+        let m_sched = menu(false, &PlaybackState::default(), &waiting, &[]);
         let ids: Vec<i32> = m_sched.children.iter().map(|c| c.id).collect();
-        assert_eq!(ids, [10, 11, 12, 13, 14, 15, 1, 4, 5, 6]);
+        assert_eq!(ids, [10, 11, 12, 13, 14, 15, 1, 17, 18, 4, 5, 6]);
         let info = m_sched.find(14).unwrap();
         assert!(!info.enabled);
         assert_eq!(info.action, None);
@@ -326,7 +375,7 @@ mod tests {
         assert!(info.label.ends_with(" · Evil_FM (+1)"), "{}", info.label);
 
         radio_bar::i18n::set_language("de");
-        let m_de = menu(false, &PlaybackState::default(), &ScheduleSummary::default());
+        let m_de = menu(false, &PlaybackState::default(), &ScheduleSummary::default(), &[]);
         assert_eq!(m_de.find(1).unwrap().label, "Maprisma Radio öffnen");
         assert_eq!(m_de.find(10).unwrap().label, "Abspielen");
         assert_eq!(m_de.find(11).unwrap().label, "Pausieren");
@@ -340,7 +389,10 @@ mod tests {
         use maprisma_kit_tray::Kind;
         let playing = PlaybackState { status: PlaybackStatus::Playing, station: Some("FIP".into()), title: None, has_station: true };
         let waiting = ScheduleSummary { pending: 1, next: Some((1_796_212_800, "FIP".into())) };
-        for now in [Shown::default(), Shown { shown: true, playback: playing, schedule: waiting }] {
+        for now in [
+            Shown::default(),
+            Shown { shown: true, playback: playing, schedule: waiting, favorites: vec![] },
+        ] {
             let ours = now.menu();
             let shown = menu_of(&ours);
             assert_eq!(shown.id, 0);
@@ -360,7 +412,7 @@ mod tests {
         let playing = Shown {
             shown: true,
             playback: PlaybackState { status: PlaybackStatus::Playing, station: Some("FIP".into()), title: None, has_station: true },
-            schedule: ScheduleSummary::default(),
+            ..Shown::default()
         };
         assert_eq!(action_of(Event::Activate { x: 0, y: 0 }, &stopped), Some(Action::Toggle));
         assert_eq!(action_of(Event::SecondaryActivate { x: 0, y: 0 }, &stopped), Some(Action::Open));
@@ -403,7 +455,7 @@ mod tests {
                 for has_station in [false, true] {
                     for schedule in &schedules {
                         let playback = PlaybackState { status, station: has_station.then(|| "FIP".into()), title: None, has_station };
-                        for c in &menu(shown, &playback, schedule).children {
+                        for c in &menu(shown, &playback, schedule, &[]).children {
                             let before = seen.insert(c.id, c.action);
                             assert!(before.is_none() || before == Some(c.action), "id {} means {:?} and {:?}", c.id, before, c.action);
                         }
@@ -428,6 +480,7 @@ mod tests {
             shown: true,
             playback: PlaybackState { status: PlaybackStatus::Playing, station: Some("<b>FIP</b>".into()), title: None, has_station: true },
             schedule: ScheduleSummary::default(),
+            favorites: vec![],
         };
         let l = look(&playing);
         assert_eq!(l.icon_name, state::icon(state::look_with(&playing.playback, &playing.schedule)));
@@ -441,5 +494,24 @@ mod tests {
         assert_eq!(l.tooltip_body, state::tooltip_markup_safe(&expected));
         assert!(l.tooltip_body.contains("&lt;i&gt;Evil_FM&lt;/i&gt;"), "{}", l.tooltip_body);
         assert!(l.tooltip_body.ends_with("(+1)"), "{}", l.tooltip_body);
+    }
+
+    #[test]
+    fn menu_includes_favorites_submenu_and_view_options() {
+        let _guard = LANG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        radio_bar::i18n::set_language("en");
+        let favs = vec![
+            FavoriteEntry { kind: FavoriteKind::Station, id: "u1".into(), label: "FIP".into() },
+            FavoriteEntry { kind: FavoriteKind::Podcast, id: "p1".into(), label: "Daily Tech".into() },
+        ];
+        let m = menu(false, &PlaybackState::default(), &ScheduleSummary::default(), &favs);
+        let fav_menu = m.find(16).expect("favorites submenu");
+        assert_eq!(fav_menu.children.len(), 2);
+        assert_eq!(fav_menu.children[0].label, "FIP");
+        assert_eq!(fav_menu.children[0].action, Some(Action::PlayFavorite(0)));
+        assert_eq!(fav_menu.children[1].label, "🎙 Daily Tech");
+        assert_eq!(fav_menu.children[1].action, Some(Action::PlayFavorite(1)));
+        assert_eq!(m.find(17).unwrap().action, Some(Action::OpenWidget));
+        assert_eq!(m.find(18).unwrap().action, Some(Action::OpenFull));
     }
 }

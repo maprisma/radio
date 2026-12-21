@@ -26,12 +26,17 @@ Future<void> main(List<String> args) async {
     );
   }
 
-  ProcessSignal.sigterm.watch().listen(handleSignal);
+  if (!Platform.isWindows) {
+    ProcessSignal.sigterm.watch().listen(handleSignal);
+  }
   ProcessSignal.sigint.watch().listen(handleSignal);
 
   final settings = services.settings.read();
   configureLanguage(settings['language'] as String?);
   privateFilesMessageFormatter = trf;
+  if (settings['default_view'] == 'widget') {
+    await appWindow.call('min_size', const [340, 420]).catchError((_) {});
+  }
   unawaited(WindowSizeController.restore(appWindow, settings['window_size']));
   final look = await readDesktopLook(
     desktop: detectDesktop(Platform.environment, 'MAPRISMA_RADIO_DESKTOP'),

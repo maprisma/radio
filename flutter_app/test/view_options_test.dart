@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,30 @@ import 'package:maprisma_radio/settings_store.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:path/path.dart' as p;
 
+class _FakePodcastClient extends PodcastClient {
+  _FakePodcastClient({this.episodes = const []});
+
+  final List<AudioContribution> episodes;
+
+  @override
+  Future<PodcastFeedResult> loadFeed(
+    String feedUrl, {
+    PodcastShow? fallbackShow,
+    bool forceRefresh = false,
+  }) async {
+    return PodcastFeedResult(
+      show:
+          fallbackShow ??
+          PodcastShow(
+            id: PodcastShow.idForFeed(feedUrl),
+            title: 'Mock Show',
+            feedUrl: feedUrl,
+          ),
+      episodes: episodes,
+    );
+  }
+}
+
 void main() {
   late Directory tmp;
   late RadioPaths paths;
@@ -20,7 +45,12 @@ void main() {
     (s) => s.uuid == 'seed-swissjazz-ch',
   );
 
-  RadioServices buildServices() {
+  RadioServices buildServices({
+    PodcastClient? podcasts,
+    ScheduleStore? schedules,
+    PodcastStore? podcastStore,
+    FakeRadioPlayer? player,
+  }) {
     final s = RadioServices(
       paths: paths,
       settings: SettingsStore(paths.settingsFile),
@@ -28,7 +58,10 @@ void main() {
       lastStation: LastStationStore(paths.lastStationFile),
       playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
       client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
-      player: FakeRadioPlayer(),
+      player: player ?? FakeRadioPlayer(),
+      podcasts: podcasts,
+      podcastStore: podcastStore,
+      schedules: schedules,
       readLook: () async => const {},
       autoLoadCatalog: false,
     );
@@ -177,4 +210,283 @@ void main() {
     await pumpUi(tester);
     expect(find.byType(EarthGlobe), findsNothing);
   });
+
+  testWidgets(
+    'default_view widget opens WidgetPlayerView with favorites and search',
+    (tester) async {
+      final pod = PodcastShow(
+        id: PodcastShow.idForFeed('https://example.org/pod.xml'),
+        title: 'Tech Briefing',
+        feedUrl: 'https://example.org/pod.xml',
+        author: 'Tech Desk',
+      );
+      services.favorites.addPodcast(pod);
+      services.settings.set('default_view', 'widget');
+
+      await pumpApp(tester, size: const Size(440, 620));
+
+      expect(find.byKey(const ValueKey('widget-player-view')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('widget-now-playing-card')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('widget-search')), findsOneWidget);
+      expect(find.byKey(ValueKey('widget-station-${dlf.uuid}')), findsOneWidget);
+      expect(find.byKey(ValueKey('widget-podcast-${pod.id}')), findsOneWidget);
+
+      // Search filters favorites (including station in directory: no duplicate keys)
+      await tester.enterText(
+        find.byKey(const ValueKey('widget-search')),
+        'Deutschlandfunk',
+      );
+      await pumpUi(tester);
+      expect(find.byKey(ValueKey('widget-station-${dlf.uuid}')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('widget-search')),
+        'Tech',
+      );
+      await pumpUi(tester);
+      expect(find.byKey(ValueKey('widget-podcast-${pod.id}')), findsOneWidget);
+
+      // Switch to Full App
+      await tester.tap(find.byKey(const ValueKey('widget-open-full-app')));
+      await pumpUi(tester);
+      expect(find.byKey(const ValueKey('widget-player-view')), findsNothing);
+      expect(find.byType(EarthGlobe), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'WidgetPlayerView indicates defined schedules, toggles inline, and pauses all',
+    (tester) async {
+      final now = 1766300000;
+      const zone = FixedOffsetZone(3600, 'CET');
+      final schedStore = ScheduleStore(
+        paths.schedulesFile,
+        zone: zone,
+        clock: () => now,
+      );
+      final saved = schedStore.add(
+        ScheduleEntry(
+          id: newScheduleId(),
+          station: dlf,
+          rule: ScheduleRule.repeating(
+            ScheduleRepeat.daily,
+            7,
+            30,
+            zone: zone,
+          ),
+          label: 'Morning News',
+        ),
+      );
+      final custom = buildServices(schedules: schedStore);
+      custom.settings.set('default_view', 'widget');
+
+      await pumpApp(tester, size: const Size(440, 680), customServices: custom);
+
+      // Header pill, next-schedule strip, and per-station schedule badge appear
+      expect(find.byKey(const ValueKey('widget-schedules-toggle')), findsOneWidget);
+      expect(find.byKey(const ValueKey('widget-schedule-strip')), findsOneWidget);
+      expect(
+        find.byKey(ValueKey('widget-station-schedule-${dlf.uuid}')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Morning News'), findsWidgets);
+
+      // Expand inline schedule drawer and toggle entry off
+      await tester.tap(find.byKey(const ValueKey('widget-schedule-strip')));
+      await pumpUi(tester);
+      expect(find.byKey(const ValueKey('widget-schedule-drawer')), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(ValueKey('widget-schedule-switch-${saved.id}')),
+      );
+      await pumpUi(tester);
+      expect(schedStore.read().entries.first.enabled, isFalse);
+
+      // Pause all schedules and verify paused label
+      await tester.tap(find.byKey(const ValueKey('widget-schedule-pause-all')));
+      await pumpUi(tester);
+      expect(schedStore.read().paused, isTrue);
+      expect(find.text('Schedules paused'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'WidgetPlayerView supports podcasts: continue listening, episodes, seek, stop when paused',
+    (tester) async {
+      final feedUrl = 'https://example.org/tech.xml';
+      final pod = PodcastShow(
+        id: PodcastShow.idForFeed(feedUrl),
+        title: 'Tech Briefing',
+        feedUrl: feedUrl,
+        author: 'Tech Desk',
+      );
+      final ep1 = AudioContribution(
+        id: 'ep-1',
+        title: 'Episode 1: Audio Widgets',
+        broadcaster: 'Tech Desk',
+        showTitle: 'Tech Briefing',
+        durationSec: 1200,
+        audioUrl: 'https://example.org/ep1.mp3',
+        providerId: 'podcast_rss',
+      );
+      final podStore = PodcastStore(paths.podcastsFile);
+      podStore.recordProgress(ep1, 300, durationSec: 1200);
+      final fakePlayer = FakeRadioPlayer();
+      final custom = buildServices(
+        podcasts: _FakePodcastClient(episodes: [ep1]),
+        podcastStore: podStore,
+        player: fakePlayer,
+      );
+      custom.favorites.addPodcast(pod);
+      custom.settings.set('default_view', 'widget');
+
+      await pumpApp(tester, size: const Size(440, 720), customServices: custom);
+
+      // Continue listening section shows resumable episode
+      expect(find.text('Continue listening'), findsOneWidget);
+      expect(
+        find.byKey(ValueKey('widget-continue-${podcastProgressKey(ep1)}')),
+        findsOneWidget,
+      );
+
+      // Expand inline episodes drawer for favorite podcast
+      await tester.tap(find.byKey(ValueKey('widget-podcast-expand-${pod.id}')));
+      await pumpUi(tester);
+      expect(
+        find.byKey(ValueKey('widget-podcast-episodes-${pod.id}')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('widget-episode-ep-1')), findsOneWidget);
+
+      // Simulate paused on-demand playback: Stop button stays enabled & seek slider renders
+      fakePlayer.emitForTest(
+        PlaybackSnapshot(
+          status: PlaybackStatus.paused,
+          isOnDemand: true,
+          contribution: ep1,
+          positionSec: 300,
+          durationSec: 1200,
+          volume: 60,
+          muted: true,
+        ),
+      );
+      await pumpUi(tester);
+
+      final stopBtn = tester.widget<IconButton>(
+        find.byKey(const ValueKey('widget-stop')),
+      );
+      expect(stopBtn.onPressed, isNotNull);
+      expect(find.byKey(const ValueKey('widget-seek-slider')), findsOneWidget);
+
+      // Dragging volume slider while muted unmutes and sets volume
+      final volSlider = find.byKey(const ValueKey('widget-volume-slider'));
+      final volCenter = tester.getCenter(volSlider);
+      await tester.dragFrom(volCenter, const Offset(40, 0));
+      await pumpUi(tester);
+      expect(fakePlayer.snapshot.muted, isFalse);
+
+      // Scroll wheel over hero card steps volume
+      final volBefore = fakePlayer.snapshot.volume;
+      final heroCenter = tester.getCenter(
+        find.byKey(const ValueKey('widget-now-playing-card')),
+      );
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: heroCenter,
+          scrollDelta: const Offset(0, -100),
+        ),
+      );
+      await pumpUi(tester);
+      expect(fakePlayer.snapshot.volume, greaterThanOrEqualTo(volBefore));
+
+      // Verify drag-safe seek slider seeks on drag end
+      final seekSlider = find.byKey(const ValueKey('widget-seek-slider'));
+      await tester.drag(seekSlider, const Offset(60, 0));
+      await pumpUi(tester);
+      expect(fakePlayer.snapshot.positionSec, greaterThan(300));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'WidgetPlayerView keyboard focus, Esc search clear, Settings/Schedule return, and short/narrow layouts',
+    (tester) async {
+      final custom = buildServices();
+      custom.settings.set('default_view', 'widget');
+      await pumpApp(tester, size: const Size(440, 660), customServices: custom);
+
+      // Ctrl+F focuses widget search
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await pumpUi(tester);
+
+      final tf = tester.widget<TextField>(
+        find.byKey(const ValueKey('widget-search')),
+      );
+      expect(tf.focusNode?.hasFocus, isTrue);
+
+      // Typing & pressing Escape once leaves the text field, second Escape clears search
+      await tester.enterText(
+        find.byKey(const ValueKey('widget-search')),
+        'Jazz',
+      );
+      await pumpUi(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await pumpUi(tester);
+      expect(tf.focusNode?.hasFocus, isFalse);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('widget-search')))
+            .controller
+            ?.text,
+        'Jazz',
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await pumpUi(tester);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('widget-search')))
+            .controller
+            ?.text,
+        isEmpty,
+      );
+
+      // Open Settings from widget view -> Back returns to WidgetPlayerView
+      await tester.tap(find.byKey(const ValueKey('widget-open-settings')));
+      await pumpUi(tester);
+      expect(find.byKey(const ValueKey('widget-player-view')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('settings-back')));
+      await pumpUi(tester);
+      expect(find.byKey(const ValueKey('widget-player-view')), findsOneWidget);
+
+      // Narrow, short, and scaled layout sanity + labeled tap targets
+      tester.view.physicalSize = const Size(310, 300);
+      await pumpUi(tester);
+      expect(tester.takeException(), isNull);
+
+      tester.view.physicalSize = const Size(380, 640);
+      await pumpUi(tester);
+      await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+      expect(tester.takeException(), isNull);
+
+      // Scaled text + reduced motion check
+      tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await pumpUi(tester);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

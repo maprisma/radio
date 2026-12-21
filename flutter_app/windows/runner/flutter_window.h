@@ -34,6 +34,12 @@ class FlutterWindow : public Win32Window {
   // Channel for Maprisma window/titlebar controls.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       window_channel_;
+
+  int min_width_ = 600;
+  int min_height_ = 540;
+  bool guard_ = false;
+  bool busy_ = false;
+  bool closing_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

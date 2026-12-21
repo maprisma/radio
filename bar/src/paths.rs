@@ -50,6 +50,11 @@ impl Paths {
         self.config.join("schedules.json")
     }
 
+    /// The app's favorite stations and podcasts.
+    pub fn favorites_file(&self) -> PathBuf {
+        self.config.join("favorites.json")
+    }
+
     pub fn language(&self) -> String {
         language_in(&self.settings(), MAX_SETTINGS_BYTES)
     }

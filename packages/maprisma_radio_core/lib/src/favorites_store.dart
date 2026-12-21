@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:maprisma_core_kit/files.dart';
 
 import 'categories.dart';
+import 'podcasts.dart';
 import 'station.dart';
 
 /// Imports stop here; the favorites file stays far below its read cap.
@@ -18,23 +19,37 @@ class FavoritesStore {
 
   final String filePath;
   final List<RadioStation> _items = [];
+  final List<PodcastShow> _podcasts = [];
 
   List<RadioStation> get items => List.unmodifiable(_items);
+  List<PodcastShow> get podcasts => List.unmodifiable(_podcasts);
   int get length => _items.length;
-  bool get isEmpty => _items.isEmpty;
+  int get podcastLength => _podcasts.length;
+  bool get isEmpty => _items.isEmpty && _podcasts.isEmpty;
 
   bool contains(String uuid) => _items.any((s) => s.uuid == uuid);
 
+  bool containsPodcast(String showId) => _podcasts.any((p) => p.id == showId);
+
   int indexOf(String uuid) => _items.indexWhere((s) => s.uuid == uuid);
+
+  int indexOfPodcast(String showId) =>
+      _podcasts.indexWhere((p) => p.id == showId);
 
   RadioStation? byUuid(String uuid) {
     final idx = indexOf(uuid);
     return idx < 0 ? null : _items[idx];
   }
 
+  PodcastShow? podcastById(String showId) {
+    final idx = indexOfPodcast(showId);
+    return idx < 0 ? null : _podcasts[idx];
+  }
+
   /// Loads favorites from disk. Safe on missing/corrupt files.
   List<RadioStation> load() {
     _items.clear();
+    _podcasts.clear();
     try {
       final raw = readRegularNoFollow(filePath, maxBytes: 4 * 1024 * 1024);
       if (raw.trim().isEmpty) return items;
@@ -57,6 +72,22 @@ class FavoritesStore {
           }
         }
       }
+      final podList = decoded is Map ? decoded['podcasts'] : null;
+      if (podList is List) {
+        final seenPods = <String>{};
+        for (final entry in podList) {
+          if (_podcasts.length >= maxFavorites) break;
+          final PodcastShow? show;
+          try {
+            show = PodcastShow.fromJson(entry);
+          } on Object {
+            continue;
+          }
+          if (show != null && seenPods.add(show.id)) {
+            _podcasts.add(show);
+          }
+        }
+      }
     } on Object {
       // Keep empty list on unreadable or corrupt file.
     }
@@ -73,6 +104,8 @@ class FavoritesStore {
       final payload = jsonEncode({
         'version': 1,
         'favorites': [for (final s in _items) s.toJson()],
+        if (_podcasts.isNotEmpty)
+          'podcasts': [for (final p in _podcasts) p.toJson()],
       });
       withFileLock('$filePath.lock', () {
         atomicPrivateWrite(filePath, payload);
@@ -198,6 +231,65 @@ class FavoritesStore {
     return [
       for (final s in _items)
         if (tokens.every((t) => s.searchIndex.contains(t))) s,
+    ];
+  }
+
+  /// Adds a podcast [show] to favorites if not present. Returns true if added.
+  bool addPodcast(PodcastShow show) {
+    final clean = show.bounded();
+    if (clean.title.isEmpty ||
+        clean.feedUrl.isEmpty ||
+        containsPodcast(clean.id) ||
+        _podcasts.length >= maxFavorites) {
+      return false;
+    }
+    _podcasts.add(clean);
+    save();
+    return true;
+  }
+
+  /// Removes a favorite podcast by [showId]. Returns `(index, show)` for Undo, or null.
+  (int index, PodcastShow show)? removePodcast(String showId) {
+    final idx = indexOfPodcast(showId);
+    if (idx < 0) return null;
+    final removed = _podcasts.removeAt(idx);
+    save();
+    return (idx, removed);
+  }
+
+  /// Restores [show] at [index] (clamped), used for Undo after removal.
+  void restorePodcastAt(int index, PodcastShow show) {
+    if (containsPodcast(show.id) || _podcasts.length >= maxFavorites) return;
+    final clamped = index.clamp(0, _podcasts.length);
+    _podcasts.insert(clamped, show);
+    save();
+  }
+
+  /// Toggles favorite podcast membership. Returns `true` if now favorited.
+  bool togglePodcast(PodcastShow show) {
+    if (containsPodcast(show.id)) {
+      removePodcast(show.id);
+      return false;
+    }
+    return addPodcast(show);
+  }
+
+  /// Filters favorite podcasts by a free-text query (matches title, author, genres).
+  List<PodcastShow> searchPodcasts(String query) {
+    final normalized = normalizeSearchText(query);
+    if (normalized.isEmpty) return podcasts;
+    final tokens = normalized
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    return [
+      for (final p in _podcasts)
+        if (tokens.every(
+          (t) => normalizeSearchText(
+            '${p.title} ${p.author} ${p.genres.join(' ')}',
+          ).contains(t),
+        ))
+          p,
     ];
   }
 }

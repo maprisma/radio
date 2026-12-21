@@ -28,6 +28,8 @@ struct _MyApplication {
   gboolean closing;
   gboolean starting;
   gboolean hide_on_first_frame;
+  gint min_width;
+  gint min_height;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -69,13 +71,34 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     if (window != nullptr) gtk_widget_hide(GTK_WIDGET(window));
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (g_strcmp0(name, "size") == 0) {
+    MyApplication* self = MY_APPLICATION(user_data);
     GtkWindow* window = main_window(g_application_get_default());
     if (window != nullptr && args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_LIST &&
         fl_value_get_length(args) == 2 &&
         fl_value_get_type(fl_value_get_list_value(args, 0)) == FL_VALUE_TYPE_INT &&
         fl_value_get_type(fl_value_get_list_value(args, 1)) == FL_VALUE_TYPE_INT) {
       maprisma_resize_clamped(window, (gint)fl_value_get_int(fl_value_get_list_value(args, 0)),
-                              (gint)fl_value_get_int(fl_value_get_list_value(args, 1)), kMinWidth, kMinHeight);
+                              (gint)fl_value_get_int(fl_value_get_list_value(args, 1)),
+                              self->min_width, self->min_height);
+    }
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(name, "min_size") == 0) {
+    MyApplication* self = MY_APPLICATION(user_data);
+    GtkWindow* window = main_window(g_application_get_default());
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_LIST &&
+        fl_value_get_length(args) == 2 &&
+        fl_value_get_type(fl_value_get_list_value(args, 0)) == FL_VALUE_TYPE_INT &&
+        fl_value_get_type(fl_value_get_list_value(args, 1)) == FL_VALUE_TYPE_INT) {
+      const gint next_w = MAX(300, (gint)fl_value_get_int(fl_value_get_list_value(args, 0)));
+      const gint next_h = MAX(320, (gint)fl_value_get_int(fl_value_get_list_value(args, 1)));
+      self->min_width = next_w;
+      self->min_height = next_h;
+      if (window != nullptr) {
+        GdkGeometry hints = {};
+        hints.min_width = self->min_width;
+        hints.min_height = self->min_height;
+        gtk_window_set_geometry_hints(window, nullptr, &hints, GDK_HINT_MIN_SIZE);
+      }
     }
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (g_strcmp0(name, "busy") == 0) {
@@ -211,8 +234,8 @@ static void my_application_activate(GApplication* application) {
 
   // Enforce a sensible minimum size without any upper bound so the window resizes freely.
   GdkGeometry hints = {};
-  hints.min_width = kMinWidth;
-  hints.min_height = kMinHeight;
+  hints.min_width = self->min_width;
+  hints.min_height = self->min_height;
   gtk_window_set_geometry_hints(window, nullptr, &hints, GDK_HINT_MIN_SIZE);
 
   g_signal_connect(window, "delete-event", G_CALLBACK(delete_event_cb), self);
@@ -301,7 +324,12 @@ static gboolean my_application_local_command_line(GApplication* application,
   // schedule dispatcher (the app quits again at once when nothing is due). This process
   // stays in the foreground, so it lives inside the systemd service.
   if (control != nullptr) {
-    if (g_strcmp0(control, "play") != 0 && g_strcmp0(control, "run-scheduled") != 0) {
+    const gboolean allowed_cold =
+        g_strcmp0(control, "play") == 0 ||
+        g_strcmp0(control, "run-scheduled") == 0 ||
+        g_str_has_prefix(control, "play-fav:") ||
+        g_str_has_prefix(control, "play-podcast:");
+    if (!allowed_cold) {
       *exit_status = 0;
       return TRUE;
     }
@@ -387,7 +415,10 @@ static void my_application_class_init(MyApplicationClass* klass) {
   G_OBJECT_CLASS(klass)->dispose = my_application_dispose;
 }
 
-static void my_application_init(MyApplication* self) {}
+static void my_application_init(MyApplication* self) {
+  self->min_width = kMinWidth;
+  self->min_height = kMinHeight;
+}
 
 MyApplication* my_application_new() {
   g_set_prgname(APPLICATION_ID);

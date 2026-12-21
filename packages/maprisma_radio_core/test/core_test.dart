@@ -1125,5 +1125,32 @@ NumberOfEntries=3
       expect(lookupSongUrl('https://attacker.tld', 'test'), isEmpty);
       expect(lookupSongUrl('spotify', '   '), isEmpty);
     });
+
+    test('FavoritesStore persists and searches favorite podcasts', () {
+      final tmp = Directory.systemTemp.createTempSync('radio-fav-pod-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final favPath = '${tmp.path}/favorites.json';
+      final store = FavoritesStore(favPath);
+      final show = PodcastShow(
+        id: PodcastShow.idForFeed('https://example.org/feed.xml'),
+        title: 'Science Weekly',
+        feedUrl: 'https://example.org/feed.xml',
+        author: 'Example Radio',
+      );
+      expect(store.addPodcast(show), isTrue);
+      expect(store.containsPodcast(show.id), isTrue);
+      expect(store.searchPodcasts('science').length, 1);
+      expect(store.searchPodcasts('jazz'), isEmpty);
+
+      final reloaded = FavoritesStore(favPath)..load();
+      expect(reloaded.podcasts.length, 1);
+      expect(reloaded.podcasts.first.title, 'Science Weekly');
+
+      final removed = reloaded.removePodcast(show.id);
+      expect(removed, isNotNull);
+      expect(reloaded.podcasts, isEmpty);
+      reloaded.restorePodcastAt(removed!.$1, removed.$2);
+      expect(reloaded.podcasts.length, 1);
+    });
   });
 }

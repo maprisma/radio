@@ -6,6 +6,8 @@ use std::path::Path;
 
 const MAX_PLAYBACK_BYTES: u64 = 4096;
 const MAX_LAST_STATION_BYTES: u64 = 8192;
+const MAX_FAVORITES_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_MENU_FAVORITES: usize = 40;
 /// `schedules.json` cap (the app writes at most this much).
 pub const MAX_SCHEDULES_BYTES: u64 = 256 * 1024;
 /// At most this many entries are looked at (the app keeps 100).
@@ -210,6 +212,90 @@ impl ScheduleReader {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FavoriteKind {
+    Station,
+    Podcast,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FavoriteEntry {
+    pub kind: FavoriteKind,
+    pub id: String,
+    pub label: String,
+}
+
+fn clean_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 160 || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Parses favorite stations and podcasts from `favorites.json`.
+pub fn parse_favorites(text: &str) -> Vec<FavoriteEntry> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return vec![] };
+    let mut out = Vec::new();
+    let stations = value.get("favorites").and_then(|v| v.as_array()).or_else(|| value.as_array());
+    if let Some(arr) = stations {
+        for entry in arr {
+            if out.len() >= MAX_MENU_FAVORITES {
+                break;
+            }
+            let Some(obj) = entry.as_object() else { continue };
+            let Some(id) = obj.get("uuid").and_then(|v| v.as_str()).and_then(clean_id) else { continue };
+            let label = ["customName", "custom_name", "name"]
+                .iter()
+                .filter_map(|k| obj.get(*k).and_then(|v| v.as_str()))
+                .map(clean_label)
+                .find(|n| !n.is_empty());
+            if let Some(label) = label {
+                out.push(FavoriteEntry { kind: FavoriteKind::Station, id, label });
+            }
+        }
+    }
+    if let Some(pods) = value.get("podcasts").and_then(|v| v.as_array()) {
+        for entry in pods {
+            if out.len() >= MAX_MENU_FAVORITES {
+                break;
+            }
+            let Some(obj) = entry.as_object() else { continue };
+            let Some(id) = obj.get("id").and_then(|v| v.as_str()).and_then(clean_id) else { continue };
+            let Some(label) = obj.get("title").and_then(|v| v.as_str()).map(clean_label).filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            out.push(FavoriteEntry { kind: FavoriteKind::Podcast, id, label });
+        }
+    }
+    out
+}
+
+#[derive(Default)]
+pub struct FavoritesReader {
+    key: Option<(u64, u64, i64, i64)>,
+    entries: Vec<FavoriteEntry>,
+}
+
+impl FavoritesReader {
+    pub fn entries(&mut self, paths: &Paths) -> &[FavoriteEntry] {
+        use std::os::unix::fs::MetadataExt;
+        let file = paths.favorites_file();
+        let key = std::fs::symlink_metadata(&file)
+            .ok()
+            .filter(|m| m.file_type().is_file())
+            .map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec()));
+        if key != self.key {
+            self.entries = match key {
+                Some(_) => read_regular_file(&file, MAX_FAVORITES_BYTES).map(|t| parse_favorites(&t)).unwrap_or_default(),
+                None => vec![],
+            };
+            self.key = key;
+        }
+        &self.entries
+    }
+}
+
 /// Seconds since the epoch.
 pub fn now_epoch() -> i64 {
     std::time::SystemTime::now()
@@ -285,6 +371,9 @@ pub const TEXTS: &[&str] = &[
     "Click to hide Maprisma Radio",
     "Open Maprisma Radio",
     "Hide Maprisma Radio",
+    "Open Widget Player",
+    "Open Full App",
+    "Favorites",
     "Play",
     "Pause",
     "Stop",

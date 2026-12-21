@@ -233,6 +233,7 @@ class RadioModel extends ChangeNotifier {
   int get scanSecondsLeft => _scanSecondsLeft;
 
   List<RadioStation> get favorites => _favorites.items;
+  List<PodcastShow> get favoritePodcasts => _favorites.podcasts;
   List<String> get favoriteGroups => _favorites.groups;
   List<RadioStation> get filteredFavorites {
     final base = _favorites.search(_favoritesQuery);
@@ -240,9 +241,13 @@ class RadioModel extends ChangeNotifier {
     return [for (final s in base) if (s.group == _favoritesGroup) s];
   }
 
+  List<PodcastShow> get filteredFavoritePodcasts =>
+      _favorites.searchPodcasts(_favoritesQuery);
+
   List<HistoryEntry> get history => _history.items;
   List<SongLogEntry> get songLog => _songLog.items;
   bool isFavorite(String uuid) => _favorites.contains(uuid);
+  bool isPodcastFavorite(String showId) => _favorites.containsPodcast(showId);
 
   // --- Topic Search & Queue getters ---
   String get topicQuery => _topicQuery;
@@ -992,6 +997,58 @@ class RadioModel extends ChangeNotifier {
     return added;
   }
 
+  bool toggleFavoritePodcast(PodcastShow show) {
+    final added = _favorites.togglePodcast(show);
+    notifyListeners();
+    return added;
+  }
+
+  (int index, PodcastShow show)? removeFavoritePodcast(String showId) {
+    final removed = _favorites.removePodcast(showId);
+    if (removed != null) notifyListeners();
+    return removed;
+  }
+
+  void restoreFavoritePodcast(int index, PodcastShow show) {
+    _favorites.restorePodcastAt(index, show);
+    notifyListeners();
+  }
+
+  /// Loads [show]'s feed and plays its latest unfinished episode (or latest episode).
+  Future<void> playFavoritePodcast(PodcastShow show) async {
+    _loadingPodcastShowId = show.id;
+    _podcastFeedError = null;
+    notifyListeners();
+    try {
+      final result = await services.podcasts.loadFeed(
+        show.feedUrl,
+        fallbackShow: show,
+      );
+      if (_disposed) return;
+      if (result.episodes.isEmpty) {
+        _podcastFeedError = tr('No episodes found in this feed.');
+        return;
+      }
+      AudioContribution? resumable;
+      for (final ep in result.episodes) {
+        final prog = _podcasts.progressFor(ep);
+        if (prog != null && prog.canResume) {
+          resumable = ep;
+          break;
+        }
+      }
+      await playContribution(resumable ?? result.episodes.first);
+    } catch (e) {
+      if (_disposed) return;
+      _podcastFeedError = e.toString();
+    } finally {
+      if (!_disposed && _loadingPodcastShowId == show.id) {
+        _loadingPodcastShowId = null;
+        notifyListeners();
+      }
+    }
+  }
+
   (int index, RadioStation station)? removeFavorite(String uuid) {
     final removed = _favorites.remove(uuid);
     if (removed != null) notifyListeners();
@@ -1235,6 +1292,7 @@ class RadioModel extends ChangeNotifier {
   PodcastShow? _selectedPodcastShow;
   List<AudioContribution> _selectedPodcastEpisodes = const [];
   bool _podcastFeedLoading = false;
+  String? _loadingPodcastShowId;
   String? _podcastFeedError;
   int _podcastSearchSeq = 0;
   int _podcastFeedSeq = 0;
@@ -1249,8 +1307,15 @@ class RadioModel extends ChangeNotifier {
   PodcastShow? get selectedPodcastShow => _selectedPodcastShow;
   List<AudioContribution> get selectedPodcastEpisodes => _selectedPodcastEpisodes;
   bool get podcastFeedLoading => _podcastFeedLoading;
+  String? get loadingPodcastShowId => _loadingPodcastShowId;
   String? get podcastFeedError => _podcastFeedError;
   List<PodcastShow> get podcastSubscriptions => _podcasts.subscriptions;
+
+  void clearPodcastFeedError() {
+    if (_podcastFeedError == null) return;
+    _podcastFeedError = null;
+    notifyListeners();
+  }
 
   bool isPodcastSubscribed(String showId) => _podcasts.isSubscribed(showId);
 
@@ -2763,10 +2828,28 @@ class RadioModel extends ChangeNotifier {
     }
   }
 
-  /// Handles `--control play|pause|stop|run-scheduled` sent silently from the bar icon
-  /// menu or the schedule timer.
+  /// Handles `--control play|pause|stop|run-scheduled|play-fav:<uuid>|play-podcast:<id>`
+  /// sent silently from the bar icon menu or the schedule timer.
   Future<void> handleControlCommand(String command) async {
-    switch (command.trim().toLowerCase()) {
+    final trimmed = command.trim();
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('play-fav:')) {
+      final uuid = trimmed.substring('play-fav:'.length).trim();
+      final station = _favorites.byUuid(uuid);
+      if (station != null) {
+        await playStation(station);
+      }
+      return;
+    }
+    if (lower.startsWith('play-podcast:')) {
+      final showId = trimmed.substring('play-podcast:'.length).trim();
+      final show = _favorites.podcastById(showId);
+      if (show != null) {
+        await playFavoritePodcast(show);
+      }
+      return;
+    }
+    switch (lower) {
       case 'run-scheduled':
         await runScheduled();
       case 'play':

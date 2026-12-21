@@ -490,6 +490,7 @@ class _PodcastsViewState extends State<PodcastsView> {
     final scheme = Theme.of(context).colorScheme;
     final selected = model.selectedPodcastShow?.id == show.id;
     final subscribed = model.isPodcastSubscribed(show.id);
+    final favorited = model.isPodcastFavorite(show.id);
 
     return ListTile(
       key: ValueKey('podcast-show-${show.id}'),
@@ -512,21 +513,40 @@ class _PodcastsViewState extends State<PodcastsView> {
       subtitle: show.author.isNotEmpty
           ? Text(show.author, maxLines: 1, overflow: TextOverflow.ellipsis)
           : null,
-      trailing: IconButton(
-        key: ValueKey('podcast-sub-${show.id}'),
-        tooltip: subscribed ? tr('Unsubscribe') : tr('Subscribe'),
-        icon: Icon(
-          subscribed ? Icons.bookmark_rounded : Icons.bookmark_add_outlined,
-          size: 18,
-          color: subscribed ? scheme.primary : scheme.onSurfaceVariant,
-        ),
-        onPressed: () {
-          if (subscribed) {
-            model.unsubscribePodcast(show.id);
-          } else {
-            model.subscribePodcast(show);
-          }
-        },
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            key: ValueKey('podcast-fav-${show.id}'),
+            tooltip: favorited
+                ? tr('Remove from favorites')
+                : tr('Add to favorites'),
+            visualDensity: VisualDensity.compact,
+            icon: Icon(
+              favorited ? Icons.star_rounded : Icons.star_outline_rounded,
+              size: 18,
+              color: favorited ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+            onPressed: () => model.toggleFavoritePodcast(show),
+          ),
+          IconButton(
+            key: ValueKey('podcast-sub-${show.id}'),
+            tooltip: subscribed ? tr('Unsubscribe') : tr('Subscribe'),
+            visualDensity: VisualDensity.compact,
+            icon: Icon(
+              subscribed ? Icons.bookmark_rounded : Icons.bookmark_add_outlined,
+              size: 18,
+              color: subscribed ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+            onPressed: () {
+              if (subscribed) {
+                model.unsubscribePodcast(show.id);
+              } else {
+                model.subscribePodcast(show);
+              }
+            },
+          ),
+        ],
       ),
       onTap: () {
         setState(() {
@@ -622,6 +642,7 @@ class _PodcastsViewState extends State<PodcastsView> {
     }
 
     final subscribed = model.isPodcastSubscribed(show.id);
+    final favorited = model.isPodcastFavorite(show.id);
     final filterLower = _episodeFilter.trim().toLowerCase();
     final episodes = filterLower.isEmpty
         ? model.selectedPodcastEpisodes
@@ -680,6 +701,21 @@ class _PodcastsViewState extends State<PodcastsView> {
                   ),
                 ),
                 const SizedBox(width: 10),
+                IconButton(
+                  key: const ValueKey('podcast-detail-favorite'),
+                  tooltip: favorited
+                      ? tr('Remove from favorites')
+                      : tr('Add to favorites'),
+                  icon: Icon(
+                    favorited
+                        ? Icons.star_rounded
+                        : Icons.star_outline_rounded,
+                    size: 20,
+                    color: favorited ? scheme.primary : scheme.onSurfaceVariant,
+                  ),
+                  onPressed: () => model.toggleFavoritePodcast(show),
+                ),
+                const SizedBox(width: 4),
                 FilledButton.tonalIcon(
                   key: const ValueKey('podcast-detail-subscribe'),
                   onPressed: () {

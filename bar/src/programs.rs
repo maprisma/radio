@@ -37,8 +37,26 @@ impl Programs {
         self.window_with(&[])
     }
 
+    pub fn open_widget(&self) -> Command {
+        self.window_with(&["--view", "widget"])
+    }
+
+    pub fn open_full(&self) -> Command {
+        self.window_with(&["--view", "full"])
+    }
+
     pub fn play(&self) -> Command {
         self.window_with(&["--control", "play"])
+    }
+
+    pub fn play_favorite(&self, uuid: &str) -> Command {
+        let arg = format!("play-fav:{uuid}");
+        self.window_with(&["--control", &arg])
+    }
+
+    pub fn play_podcast(&self, id: &str) -> Command {
+        let arg = format!("play-podcast:{id}");
+        self.window_with(&["--control", &arg])
     }
 
     pub fn pause(&self) -> Command {
@@ -68,7 +86,11 @@ mod tests {
         let args = |c: Command| (c.program.to_string_lossy().into_owned(), c.args.join(" "));
         assert_eq!(args(p.toggle()), ("w".into(), "--toggle".into()));
         assert_eq!(args(p.open()), ("w".into(), String::new()));
+        assert_eq!(args(p.open_widget()), ("w".into(), "--view widget".into()));
+        assert_eq!(args(p.open_full()), ("w".into(), "--view full".into()));
         assert_eq!(args(p.play()), ("w".into(), "--control play".into()));
+        assert_eq!(args(p.play_favorite("u1")), ("w".into(), "--control play-fav:u1".into()));
+        assert_eq!(args(p.play_podcast("p1")), ("w".into(), "--control play-podcast:p1".into()));
         assert_eq!(args(p.pause()), ("w".into(), "--control pause".into()));
         assert_eq!(args(p.stop()), ("w".into(), "--control stop".into()));
         assert_eq!(args(p.settings()), ("w".into(), "--page settings".into()));
