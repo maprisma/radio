@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
 import 'ai_destination.dart';
+import 'playlist_builder_dialog.dart';
+import 'playlists_panel.dart';
 import 'programme_answer_card.dart';
 import 'radio_model.dart';
 import 'streaming/streaming_view.dart';
@@ -176,10 +178,11 @@ class _AskAiViewState extends State<AskAiView> {
       tr('Daily news and tech briefing podcasts'),
     ],
     RadioAiCategory.playlists => [
-      tr('Create a Morning Mix playlist with science news and calm jazz'),
-      tr('Sort my playlist so podcast episodes play first'),
-      tr('Add two space podcast episodes to my existing playlist'),
-      tr('Suggest ways to organize my saved playlists'),
+      tr('Create a playlist "Evening Classics" with Pink Floyd, Dire Straits and Queen'),
+      tr('Show me jazz and blues tracks to choose from for a new playlist'),
+      tr('Add five space podcast episodes to my existing playlist'),
+      tr('Sort my playlist by artist A–Z'),
+      tr('Duplicate my Morning Mix playlist as Weekend'),
     ],
     RadioAiCategory.stations => [
       tr('Calm late-night jazz and lo-fi stations in HD'),
@@ -1212,15 +1215,109 @@ class _AnswerCardState extends State<_AnswerCard> {
     }
   }
 
+  Future<AudioPlaylist?> _pickTargetPlaylist(String hint) async {
+    final matches = hint.isNotEmpty
+        ? widget.model.findPlaylistsByName(hint)
+        : widget.model.audioPlaylists;
+    if (matches.length == 1) return matches.first;
+    final candidates = matches.length > 1 ? matches : widget.model.audioPlaylists;
+    if (candidates.isEmpty) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(trf('Playlist "{0}" not found.', [hint]))),
+      );
+      return null;
+    }
+    return showDialog<AudioPlaylist>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text(tr('Select playlist')),
+        children: [
+          for (final pl in candidates)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(ctx).pop(pl),
+              child: Text('${pl.name} (${pl.items.length})'),
+            ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _applyPlaylistAction(int idx, RadioAiPlaylistAction action) async {
     if (_applying.contains(idx)) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+
+    // Interactive Preview -> Select -> Name -> Save builder for create & addItems.
+    if (action.kind == RadioAiPlaylistActionKind.create ||
+        action.kind == RadioAiPlaylistActionKind.addItems) {
+      final res = await showPlaylistBuilderDialog(
+        context,
+        widget.model,
+        initialAction: action,
+        onUndone: () {
+          if (mounted) setState(() => _applied.remove(idx));
+        },
+      );
+      if (res != null && res.ok && mounted) {
+        setState(() => _applied.add(idx));
+      }
+      return;
+    }
+
+    if (action.kind == RadioAiPlaylistActionKind.undo) {
+      final u = widget.model.undoLastPlaylistCommand();
+      if (mounted && u.ok) setState(() => _applied.add(idx));
+      messenger?.showSnackBar(
+        SnackBar(content: Text(u.ok ? tr('Undone.') : tr(u.message))),
+      );
+      return;
+    }
+
+    final pl = await _pickTargetPlaylist(action.targetPlaylist);
+    if (pl == null || !mounted) return;
+
+    void finish(PlaylistCommandResult res, String okText) {
+      if (!mounted) return;
+      setState(() {
+        _applying.remove(idx);
+        if (res.ok) _applied.add(idx);
+      });
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(res.ok ? okText : tr(res.message)),
+          action: res.ok && res.undoToken != null
+              ? SnackBarAction(
+                  label: tr('Undo'),
+                  onPressed: () {
+                    final u = widget.model.undoPlaylistToken(res.undoToken!);
+                    if (u.ok) {
+                      if (mounted) setState(() => _applied.remove(idx));
+                    } else {
+                      messenger.showSnackBar(
+                        SnackBar(content: Text(tr(u.message))),
+                      );
+                    }
+                  },
+                )
+              : null,
+        ),
+      );
+    }
+
     if (action.kind == RadioAiPlaylistActionKind.delete ||
-        action.kind == RadioAiPlaylistActionKind.removeItems) {
+        action.kind == RadioAiPlaylistActionKind.clear) {
+      final isDelete = action.kind == RadioAiPlaylistActionKind.delete;
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text(tr('Confirm playlist change')),
-          content: Text(action.label),
+          content: Text(
+            isDelete
+                ? trf('Delete "{0}" ({1} items)?', [pl.name, pl.items.length])
+                : trf('Remove all {0} items from "{1}"?', [
+                    pl.items.length,
+                    pl.name,
+                  ]),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(false),
@@ -1228,35 +1325,218 @@ class _AnswerCardState extends State<_AnswerCard> {
             ),
             FilledButton(
               onPressed: () => Navigator.of(ctx).pop(true),
-              child: Text(tr('Apply')),
+              child: Text(isDelete ? tr('Delete') : tr('Clear')),
             ),
           ],
         ),
       );
       if (confirmed != true || !mounted) return;
+      setState(() => _applying.add(idx));
+      final res = isDelete
+          ? widget.model.executePlaylistDelete(
+              pl.id,
+              expectedRevision: pl.revision,
+            )
+          : widget.model.executePlaylistClear(
+              pl.id,
+              expectedRevision: pl.revision,
+            );
+      finish(
+        res,
+        isDelete
+            ? trf('Deleted "{0}"', [pl.name])
+            : trf('Cleared "{0}"', [pl.name]),
+      );
+      return;
     }
-    setState(() => _applying.add(idx));
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    final res = await widget.model.applyAiPlaylistAction(action);
-    if (!mounted) return;
-    setState(() {
-      _applying.remove(idx);
-      if (res.ok) _applied.add(idx);
-    });
-    messenger?.showSnackBar(
-      SnackBar(
-        content: Text(res.message),
-        action: res.undo != null
-            ? SnackBarAction(
-                label: tr('Undo'),
-                onPressed: () {
-                  res.undo!();
-                  if (mounted) setState(() => _applied.remove(idx));
-                },
-              )
-            : null,
-      ),
-    );
+
+    if (action.kind == RadioAiPlaylistActionKind.removeItems) {
+      final needles = {
+        for (final t in action.itemTitles) t.trim().toLowerCase(),
+      }..remove('');
+      final checked = {
+        for (final e in pl.items)
+          if (needles.contains(e.title.trim().toLowerCase())) e.id,
+      };
+      if (checked.isEmpty && needles.isNotEmpty) {
+        messenger?.showSnackBar(
+          SnackBar(content: Text(tr('No matching items found to remove.'))),
+        );
+        return;
+      }
+      final picked = await showDialog<Set<String>>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDlg) => AlertDialog(
+            title: Text(tr('Remove selected items')),
+            content: SizedBox(
+              width: 380,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 320),
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final e in pl.items)
+                      CheckboxListTile(
+                        dense: true,
+                        value: checked.contains(e.id),
+                        onChanged: (v) => setDlg(() {
+                          if (v == true) {
+                            checked.add(e.id);
+                          } else {
+                            checked.remove(e.id);
+                          }
+                        }),
+                        title: Text(e.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text(e.subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: Text(tr('Cancel')),
+              ),
+              FilledButton(
+                onPressed: checked.isEmpty
+                    ? null
+                    : () => Navigator.of(ctx).pop(Set<String>.from(checked)),
+                child: Text(tr('Remove')),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (picked == null || picked.isEmpty || !mounted) return;
+      setState(() => _applying.add(idx));
+      final res = widget.model.executePlaylistRemoveByIds(
+        pl.id,
+        picked,
+        expectedRevision: pl.revision,
+      );
+      finish(
+        res,
+        trf('Removed {0} items from "{1}"', [res.affectedCount, pl.name]),
+      );
+      return;
+    }
+
+    if (action.kind == RadioAiPlaylistActionKind.rename ||
+        action.kind == RadioAiPlaylistActionKind.duplicate) {
+      final isRename = action.kind == RadioAiPlaylistActionKind.rename;
+      final chosen = await promptPlaylistNameDialog(
+        context,
+        title: isRename ? tr('Rename playlist') : tr('Duplicate playlist'),
+        initial: action.newName.isNotEmpty
+            ? action.newName
+            : (isRename ? pl.name : '${pl.name} (Copy)'),
+        confirmLabel: isRename ? tr('Save') : tr('Duplicate'),
+      );
+      if (chosen == null || chosen.isEmpty || !mounted) return;
+      setState(() => _applying.add(idx));
+      final res = isRename
+          ? widget.model.executePlaylistRename(pl.id, chosen)
+          : widget.model.executePlaylistDuplicate(pl.id, chosen);
+      finish(
+        res,
+        isRename
+            ? trf('Renamed "{0}" to "{1}"', [pl.name, chosen])
+            : trf('Duplicated "{0}" as "{1}"', [pl.name, chosen]),
+      );
+      return;
+    }
+
+    if (action.kind == RadioAiPlaylistActionKind.reorder) {
+      setState(() => _applying.add(idx));
+      final res = (action.fromIndex != null && action.toIndex != null)
+          ? widget.model.executePlaylistMove(
+              pl.id,
+              action.fromIndex! - 1,
+              action.toIndex! - 1,
+            )
+          : (action.order != null
+                ? widget.model.executePlaylistSort(pl.id, action.order!)
+                : const PlaylistCommandResult(
+                    ok: false,
+                    message: 'Could not update playlist.',
+                  ));
+      finish(res, trf('Sorted "{0}"', [pl.name]));
+      return;
+    }
+
+    if (action.kind == RadioAiPlaylistActionKind.play) {
+      final ok = await widget.model.playPlaylist(pl.id);
+      if (mounted && ok) setState(() => _applied.add(idx));
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(
+            ok ? trf('Playing "{0}"', [pl.name]) : tr('Could not start playback.'),
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (action.kind == RadioAiPlaylistActionKind.sendToSpotifyQueue) {
+      final summary = widget.model.spotifyQueueSummary(pl.id);
+      if (summary.eligibleTotal == 0) {
+        messenger?.showSnackBar(
+          SnackBar(
+            content: Text(tr('No Spotify tracks or episodes in this playlist.')),
+          ),
+        );
+        return;
+      }
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(tr('Send to Spotify Queue')),
+          content: Text(
+            [
+              trf('{0} Spotify items ready to queue.', [summary.batchCount]),
+              if (summary.eligibleTotal > 25)
+                trf('First 25 of {0} eligible items will be sent.', [
+                  summary.eligibleTotal,
+                ]),
+              if (summary.skipped > 0)
+                trf('{0} non-Spotify items will be skipped.', [summary.skipped]),
+            ].join('\n'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(tr('Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(tr('Queue on Spotify')),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+      setState(() => _applying.add(idx));
+      final qres = await widget.model.sendPlaylistToSpotifyQueue(pl.id);
+      if (!mounted) return;
+      setState(() {
+        _applying.remove(idx);
+        if (!qres.failed && qres.queued > 0) _applied.add(idx);
+      });
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(
+            qres.failed
+                ? trf('Queued {0} of {1} items on Spotify.', [
+                    qres.queued,
+                    qres.total,
+                  ])
+                : trf('Queued {0} items on Spotify.', [qres.queued]),
+          ),
+        ),
+      );
+    }
   }
 
   @override
@@ -1487,14 +1767,24 @@ class _AnswerCardState extends State<_AnswerCard> {
                                 Icons.playlist_add_rounded,
                               RadioAiPlaylistActionKind.rename =>
                                 Icons.edit_outlined,
+                              RadioAiPlaylistActionKind.duplicate =>
+                                Icons.copy_rounded,
                               RadioAiPlaylistActionKind.delete =>
                                 Icons.delete_outline_rounded,
+                              RadioAiPlaylistActionKind.clear =>
+                                Icons.clear_all_rounded,
                               RadioAiPlaylistActionKind.addItems =>
                                 Icons.add_to_queue_rounded,
                               RadioAiPlaylistActionKind.removeItems =>
                                 Icons.playlist_remove_rounded,
                               RadioAiPlaylistActionKind.reorder =>
                                 Icons.sort_rounded,
+                              RadioAiPlaylistActionKind.play =>
+                                Icons.play_arrow_rounded,
+                              RadioAiPlaylistActionKind.sendToSpotifyQueue =>
+                                Icons.queue_music_rounded,
+                              RadioAiPlaylistActionKind.undo =>
+                                Icons.undo_rounded,
                             },
                             size: 18,
                             color: scheme.primary,
@@ -1534,7 +1824,14 @@ class _AnswerCardState extends State<_AnswerCard> {
                                 : Text(
                                     _applied.contains(i)
                                         ? tr('Applied')
-                                        : tr('Apply'),
+                                        : (answer.playlistActions[i].kind ==
+                                                  RadioAiPlaylistActionKind.create
+                                              ? tr('Review & Build')
+                                              : (answer.playlistActions[i].kind ==
+                                                        RadioAiPlaylistActionKind
+                                                            .addItems
+                                                    ? tr('Review & Add')
+                                                    : tr('Apply'))),
                                   ),
                           ),
                         ],

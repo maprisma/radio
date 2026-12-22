@@ -4,9 +4,12 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_radio/playlist_builder_dialog.dart';
+import 'package:maprisma_radio/playlists_panel.dart';
 import 'package:maprisma_radio/radio_model.dart';
 import 'package:maprisma_radio/services.dart';
 import 'package:maprisma_radio/settings_store.dart';
+import 'package:maprisma_radio/streaming/apple_music_client.dart';
 import 'package:maprisma_radio/streaming/spotify_client.dart';
 import 'package:maprisma_radio/widget_background.dart';
 import 'package:maprisma_radio/widget_player_view.dart';
@@ -511,6 +514,429 @@ void main() {
           expect(tester.takeException(), isNull);
         }
       }
+    });
+  });
+
+  group('Track search, public iTunes catalog & Playlist Builder UI', () {
+    test('SpotifyClient.searchTracks clamps limit<=10 and falls back from structured query', () async {
+      final authStore = StreamingAuthStore(p.join(tempDir.path, 'sp_auth.json'));
+      authStore.save(
+        const StreamingAuthData(
+          spotifyClientId: 'cid',
+          spotifyAccessToken: 'tok',
+          spotifyExpiresAt: 4102444800,
+        ),
+      );
+      final queries = <String>[];
+      final limits = <String>[];
+      final client = SpotifyClient(
+        authStore: authStore,
+        http: (method, uri, headers, body) async {
+          queries.add(uri.queryParameters['q'] ?? '');
+          limits.add(uri.queryParameters['limit'] ?? '');
+          if ((uri.queryParameters['q'] ?? '').contains('artist:')) {
+            return StreamingHttpResponse(200, jsonEncode({'tracks': {'items': []}}));
+          }
+          return StreamingHttpResponse(
+            200,
+            jsonEncode({
+              'tracks': {
+                'items': [
+                  {
+                    'uri': 'spotify:track:fb1',
+                    'name': 'Wish You Were Here',
+                    'duration_ms': 334000,
+                    'artists': [{'name': 'Pink Floyd'}],
+                  },
+                ],
+              },
+            }),
+          );
+        },
+      );
+      final items = await client.searchTracks(
+        artist: 'Pink Floyd',
+        title: 'Wish You Were Here',
+        limit: 50,
+      );
+      expect(items.length, 1);
+      expect(items.first.title, 'Wish You Were Here');
+      expect(limits.first, '10');
+      expect(queries.length, 2);
+      expect(queries[0], contains('artist:"Pink Floyd"'));
+      expect(queries[1], 'Pink Floyd Wish You Were Here');
+    });
+
+    test('AppleMusicClient storefront, catalog omits Music-User-Token, public iTunes fallback', () async {
+      expect(AppleMusicClient.defaultStorefront('de-AT'), 'at');
+      expect(AppleMusicClient.defaultStorefront('en-GB'), 'gb');
+      expect(AppleMusicClient.defaultStorefront('pt-BR'), 'br');
+
+      final authStore = StreamingAuthStore(p.join(tempDir.path, 'am_auth.json'));
+      authStore.save(
+        const StreamingAuthData(
+          appleDeveloperToken: 'dev-jwt',
+          appleUserToken: 'user-tok-should-omit',
+        ),
+      );
+      final seenHeaders = <Map<String, String>>[];
+      final seenUris = <Uri>[];
+      final client = AppleMusicClient(
+        authStore: authStore,
+        http: (method, uri, headers, body) async {
+          seenHeaders.add(headers);
+          seenUris.add(uri);
+          if (uri.host == 'api.music.apple.com') {
+            return StreamingHttpResponse(
+              200,
+              jsonEncode({
+                'results': {
+                  'songs': {
+                    'data': [
+                      {
+                        'id': '123',
+                        'attributes': {
+                          'name': 'Money',
+                          'artistName': 'Pink Floyd',
+                          'url': 'https://music.apple.com/de/album/money/123',
+                          'durationInMillis': 382000,
+                        },
+                      },
+                    ],
+                  },
+                },
+              }),
+            );
+          }
+          return StreamingHttpResponse(
+            200,
+            jsonEncode({
+              'results': [
+                {
+                  'trackId': 999,
+                  'trackName': 'Time',
+                  'artistName': 'Pink Floyd',
+                  'trackViewUrl': 'https://music.apple.com/at/album/time/999',
+                  'trackTimeMillis': 413000,
+                },
+              ],
+            }),
+          );
+        },
+      );
+
+      final cat = await client.searchTracks(artist: 'Pink Floyd', storefront: 'de', limit: 25);
+      expect(cat.length, 1);
+      expect(seenUris.first.queryParameters['limit'], '10');
+      expect(seenHeaders.first.containsKey('Music-User-Token'), isFalse);
+
+      final pub = await client.searchPublicItunesTracks(artist: 'Pink Floyd', storefront: 'at');
+      expect(pub.length, 1);
+      expect(pub.first.title, 'Time');
+      expect(pub.first.provider, StreamingProvider.appleMusic);
+      expect(seenUris.last.host, 'itunes.apple.com');
+      expect(seenUris.last.queryParameters['attribute'], 'artistTerm');
+      expect(seenUris.last.queryParameters['country'], 'AT');
+    });
+
+    test('RadioModel.searchPlaylistCandidates round-robins across artists and marks saved duplicates', () async {
+      final paths = RadioPaths(
+        configDir: tempDir.path,
+        cacheDir: tempDir.path,
+        runtimeDir: tempDir.path,
+      );
+      final authStore = StreamingAuthStore(paths.streamingAuthFile);
+      authStore.save(
+        const StreamingAuthData(
+          spotifyClientId: 'cid',
+          spotifyAccessToken: 'tok',
+          spotifyExpiresAt: 4102444800,
+        ),
+      );
+      final spotify = SpotifyClient(
+        authStore: authStore,
+        http: (method, uri, headers, body) async {
+          final q = uri.queryParameters['q'] ?? '';
+          if (q.contains('Artist A')) {
+            return StreamingHttpResponse(
+              200,
+              jsonEncode({
+                'tracks': {
+                  'items': [
+                    {'uri': 'spotify:track:a1', 'name': 'A1', 'duration_ms': 180000, 'artists': [{'name': 'Artist A'}]},
+                    {'uri': 'spotify:track:a2', 'name': 'A2', 'duration_ms': 180000, 'artists': [{'name': 'Artist A'}]},
+                  ],
+                },
+              }),
+            );
+          }
+          return StreamingHttpResponse(
+            200,
+            jsonEncode({
+              'tracks': {
+                'items': [
+                  {'uri': 'spotify:track:b1', 'name': 'B1', 'duration_ms': 180000, 'artists': [{'name': 'Artist B'}]},
+                  {'uri': 'spotify:track:b2', 'name': 'B2', 'duration_ms': 180000, 'artists': [{'name': 'Artist B'}]},
+                ],
+              },
+            }),
+          );
+        },
+      );
+      final model = RadioModel(
+        RadioServices(
+          paths: paths,
+          settings: SettingsStore(paths.settingsFile),
+          favorites: FavoritesStore(paths.favoritesFile),
+          lastStation: LastStationStore(paths.lastStationFile),
+          playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
+          client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
+          player: _FakePlayer(),
+          streamingAuth: authStore,
+          spotify: spotify,
+          readLook: () async => {},
+          autoLoadCatalog: false,
+        ),
+      );
+      final existing = model.createAudioPlaylist('Saved')!;
+      model.addStreamingItemToPlaylist(
+        existing.id,
+        const StreamingItem(
+          id: 'spotify:track:a1',
+          provider: StreamingProvider.spotify,
+          kind: StreamingItemKind.track,
+          title: 'A1',
+          uri: 'spotify:track:a1',
+        ),
+      );
+
+      final res = await model.searchPlaylistCandidates(
+        PlaylistSearchRequest(
+          targetPlaylistId: existing.id,
+          artists: const ['Artist A', 'Artist B'],
+          providers: const ['spotify'],
+          limit: 4,
+        ),
+      );
+      expect(res.candidates.map((c) => c.entry.title).toList(), ['A1', 'B1', 'A2', 'B2']);
+      expect(res.candidates.first.alreadySaved, isTrue);
+      expect(res.candidates[1].alreadySaved, isFalse);
+      model.dispose();
+    });
+
+    testWidgets('PlaylistBuilderDialog does NOT auto-search on open, searches on click, saves atomically & undoes', (
+      tester,
+    ) async {
+      final paths = RadioPaths(
+        configDir: tempDir.path,
+        cacheDir: tempDir.path,
+        runtimeDir: tempDir.path,
+      );
+      var searchCalls = 0;
+      final apple = AppleMusicClient(
+        authStore: StreamingAuthStore(paths.streamingAuthFile),
+        http: (method, uri, headers, body) async {
+          searchCalls++;
+          return StreamingHttpResponse(
+            200,
+            jsonEncode({
+              'results': [
+                {
+                  'trackId': 11,
+                  'trackName': 'Sultans of Swing',
+                  'artistName': 'Dire Straits',
+                  'trackViewUrl': 'https://music.apple.com/us/album/sultans/11',
+                  'trackTimeMillis': 348000,
+                },
+                {
+                  'trackId': 22,
+                  'trackName': 'Bohemian Rhapsody',
+                  'artistName': 'Queen',
+                  'trackViewUrl': 'https://music.apple.com/us/album/bohemian/22',
+                  'trackTimeMillis': 354000,
+                },
+              ],
+            }),
+          );
+        },
+      );
+      final model = RadioModel(
+        RadioServices(
+          paths: paths,
+          settings: SettingsStore(paths.settingsFile),
+          favorites: FavoritesStore(paths.favoritesFile),
+          lastStation: LastStationStore(paths.lastStationFile),
+          playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
+          client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
+          player: _FakePlayer(),
+          appleMusic: apple,
+          readLook: () async => {},
+          autoLoadCatalog: false,
+        ),
+      );
+
+      await tester.binding.setSurfaceSize(const Size(720, 760));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () => showPlaylistBuilderDialog(
+                  ctx,
+                  model,
+                  initialAction: const RadioAiPlaylistAction(
+                    kind: RadioAiPlaylistActionKind.create,
+                    label: 'Build Classics',
+                    name: 'Evening Classics',
+                    artists: ['Dire Straits'],
+                    providers: ['apple_music'],
+                  ),
+                ),
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      // Zero outbound requests on open!
+      expect(searchCalls, 0);
+      expect(find.byKey(const ValueKey('playlist-builder-dialog')), findsOneWidget);
+
+      // Edit name and click Search & Preview
+      await tester.enterText(find.byKey(const ValueKey('builder-playlist-name')), 'Rock Night');
+      await tester.tap(find.byKey(const ValueKey('builder-search-btn')));
+      await tester.pumpAndSettle();
+
+      expect(searchCalls, 1);
+      expect(find.text('Sultans of Swing'), findsOneWidget);
+      expect(find.text('Bohemian Rhapsody'), findsOneWidget);
+
+      // Uncheck second track, then click "Search more" with empty input:
+      // existing selection must be preserved (not cleared/reset).
+      await tester.tap(find.byKey(const ValueKey('builder-result-1')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const ValueKey('builder-search-btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('builder-search-btn')));
+      await tester.pumpAndSettle();
+      expect(searchCalls, 2);
+
+      await tester.tap(find.byKey(const ValueKey('builder-save-btn')));
+      await tester.pumpAndSettle();
+
+      expect(model.audioPlaylists.length, 1);
+      expect(model.audioPlaylists.first.name, 'Rock Night');
+      expect(model.audioPlaylists.first.items.map((e) => e.title).toList(), ['Sultans of Swing']);
+
+      // Undo restores empty state
+      expect(model.undoLastPlaylistCommand().ok, isTrue);
+      expect(model.audioPlaylists, isEmpty);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      model.dispose();
+    });
+
+    testWidgets('PlaylistsPanel sorts, duplicates, multi-select removes, and clears', (
+      tester,
+    ) async {
+      final paths = RadioPaths(
+        configDir: tempDir.path,
+        cacheDir: tempDir.path,
+        runtimeDir: tempDir.path,
+      );
+      final model = RadioModel(
+        RadioServices(
+          paths: paths,
+          settings: SettingsStore(paths.settingsFile),
+          favorites: FavoritesStore(paths.favoritesFile),
+          lastStation: LastStationStore(paths.lastStationFile),
+          playbackPublisher: PlaybackStatePublisher(paths.playbackStateFile),
+          client: RadioBrowserClient(cacheFilePath: paths.stationsCacheFile),
+          player: _FakePlayer(),
+          readLook: () async => {},
+          autoLoadCatalog: false,
+        ),
+      );
+      final pl = model.createAudioPlaylist('Mix')!;
+      model.addStreamingItemToPlaylist(
+        pl.id,
+        const StreamingItem(
+          id: 'spotify:track:z',
+          provider: StreamingProvider.spotify,
+          kind: StreamingItemKind.track,
+          title: 'Zulu',
+          subtitle: 'Betsy',
+          uri: 'spotify:track:z',
+        ),
+      );
+      model.addStreamingItemToPlaylist(
+        pl.id,
+        const StreamingItem(
+          id: 'spotify:track:a',
+          provider: StreamingProvider.spotify,
+          kind: StreamingItemKind.track,
+          title: 'Alpha',
+          subtitle: 'Aaron',
+          uri: 'spotify:track:a',
+        ),
+      );
+
+      await tester.binding.setSurfaceSize(const Size(600, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: PlaylistsPanel(model: model))),
+      );
+      await tester.pumpAndSettle();
+
+      // Open playlist detail
+      await tester.tap(find.byKey(ValueKey('playlist-row-${pl.id}')));
+      await tester.pumpAndSettle();
+
+      // Open Sort menu (verifies IgnorePointer fix) and pick Title A–Z
+      await tester.tap(find.byKey(ValueKey('playlist-sort-menu-${pl.id}')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Title A–Z'));
+      await tester.pumpAndSettle();
+      expect(model.audioPlaylistById(pl.id)!.items.map((e) => e.title).toList(), ['Alpha', 'Zulu']);
+
+      // Multi-select remove first item
+      await tester.tap(find.byKey(ValueKey('playlist-select-mode-${pl.id}')));
+      await tester.pumpAndSettle();
+      final firstEntryId = model.audioPlaylistById(pl.id)!.items.first.id;
+      await tester.tap(find.byKey(ValueKey('pl-entry-$firstEntryId')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey('playlist-remove-selected-${pl.id}')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('playlist-remove-selected-confirm')));
+      await tester.pumpAndSettle();
+      expect(model.audioPlaylistById(pl.id)!.items.map((e) => e.title).toList(), ['Zulu']);
+
+      // Duplicate via More menu
+      await tester.tap(find.byKey(ValueKey('playlist-more-menu-${pl.id}')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Duplicate'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('playlist-name-dialog-confirm')));
+      await tester.pumpAndSettle();
+      expect(model.audioPlaylists.length, 2);
+
+      // Clear via More menu on active duplicated playlist
+      final dupId = model.audioPlaylists.last.id;
+      await tester.tap(find.byKey(ValueKey('playlist-more-menu-$dupId')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Clear playlist'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('playlist-clear-confirm')));
+      await tester.pumpAndSettle();
+      expect(model.audioPlaylistById(dupId)!.items, isEmpty);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      model.dispose();
     });
   });
 }

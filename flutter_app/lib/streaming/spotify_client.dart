@@ -60,11 +60,14 @@ class SpotifyClient {
   SpotifyClient({
     required this.authStore,
     StreamingHttpHandler? http,
+    Future<bool> Function(String uri)? openExternal,
     this.offline = false,
-  }) : _http = http ?? defaultStreamingHttp;
+  }) : _http = http ?? defaultStreamingHttp,
+       _openExternal = openExternal ?? openExternalStreamingUri;
 
   final StreamingAuthStore authStore;
   final StreamingHttpHandler _http;
+  final Future<bool> Function(String uri) _openExternal;
   final bool offline;
 
   static const _authEndpoint = 'https://accounts.spotify.com/authorize';
@@ -82,6 +85,80 @@ class SpotifyClient {
   ];
 
   static final RegExp _spotifyIdRe = RegExp(r'^[A-Za-z0-9]{1,64}$');
+
+  /// Parses a validated `https://open.spotify.com/...` URL or `spotify:<type>:<id>` URI
+  /// into a [StreamingItem] so users can save, schedule, and open Spotify links without signing in.
+  static StreamingItem? parseItemFromUrl(String rawUrl, {String? title}) {
+    final trimmed = rawUrl.trim();
+    if (!isSafeStreamingUri(trimmed)) return null;
+
+    const allowed = {'track', 'album', 'playlist', 'show', 'episode'};
+    String? kindStr;
+    String? itemId;
+
+    if (trimmed.toLowerCase().startsWith('spotify:')) {
+      final parts = trimmed.split(':');
+      if (parts.length == 3 && allowed.contains(parts[1].toLowerCase())) {
+        kindStr = parts[1].toLowerCase();
+        itemId = parts[2].trim();
+      }
+    } else {
+      final Uri parsed;
+      try {
+        parsed = Uri.parse(trimmed);
+      } on FormatException {
+        return null;
+      }
+      if (parsed.scheme.toLowerCase() != 'https') return null;
+      if (parsed.userInfo.isNotEmpty) return null;
+      if (parsed.hasPort) return null;
+      if (parsed.host.toLowerCase() != 'open.spotify.com') return null;
+      List<String> segs;
+      try {
+        segs = parsed.pathSegments.where((s) => s.isNotEmpty).toList();
+      } on FormatException {
+        return null;
+      }
+      final offset =
+          segs.isNotEmpty &&
+                  RegExp(r'^intl-[a-z]{2}(-[a-z]{2})?$', caseSensitive: false)
+                      .hasMatch(segs[0])
+              ? 1
+              : 0;
+      if (segs.length == offset + 2 &&
+          allowed.contains(segs[offset].toLowerCase())) {
+        kindStr = segs[offset].toLowerCase();
+        itemId = segs[offset + 1].trim();
+      }
+    }
+
+    if (kindStr == null ||
+        itemId == null ||
+        !RegExp(r'^[A-Za-z0-9]{15,32}$').hasMatch(itemId)) {
+      return null;
+    }
+
+    final kind = switch (kindStr) {
+      'track' => StreamingItemKind.track,
+      'album' => StreamingItemKind.album,
+      'playlist' => StreamingItemKind.playlist,
+      'show' => StreamingItemKind.show,
+      'episode' => StreamingItemKind.episode,
+      _ => StreamingItemKind.url,
+    };
+    final kindLabel = '${kindStr[0].toUpperCase()}${kindStr.substring(1)}';
+    final cleanTitle = (title ?? '').trim();
+    final canonicalUri = 'spotify:$kindStr:$itemId';
+
+    return StreamingItem(
+      id: canonicalUri,
+      provider: StreamingProvider.spotify,
+      kind: kind,
+      title: cleanTitle.isNotEmpty ? cleanTitle : 'Spotify $kindLabel',
+      subtitle: 'Spotify',
+      uri: canonicalUri,
+    );
+  }
 
   /// Extracts a Spotify resource ID from a bare ID, `spotify:<type>:<id>` URI,
   /// or `https://open.spotify.com/<type>/<id>` URL.
@@ -115,10 +192,12 @@ class SpotifyClient {
       'http://127.0.0.1:$preferredCallbackPort/callback';
 
   int _authGeneration = 0;
+  Future<StreamingAuthData>? _refreshInFlight;
 
   /// Invalidates any in-flight token refresh so it cannot resurrect signed-out credentials.
   void invalidatePendingAuth() {
     _authGeneration++;
+    _refreshInFlight = null;
   }
 
   static String _friendlyStatusMessage(int statusCode, String fallback) =>
@@ -279,7 +358,8 @@ class SpotifyClient {
       return disk.copyWith(
         spotifyClientId: clientId,
         spotifyAccessToken: newAccess,
-        spotifyRefreshToken: newRefresh ?? disk.spotifyRefreshToken,
+        // Never inherit a previous account's refresh token on a fresh sign-in.
+        spotifyRefreshToken: newRefresh ?? '',
         spotifyExpiresAt: nowSec + expiresIn,
       );
     });
@@ -296,8 +376,28 @@ class SpotifyClient {
     return next;
   }
 
-  Future<StreamingAuthData> refreshToken([StreamingAuthData? current]) async {
+  Future<StreamingAuthData> refreshToken([StreamingAuthData? current]) {
+    final existing = _refreshInFlight;
+    if (existing != null) return existing;
     final gen = _authGeneration;
+    late final Future<StreamingAuthData> future;
+    future = () async {
+      try {
+        return await _performRefresh(current, gen);
+      } finally {
+        if (identical(_refreshInFlight, future)) {
+          _refreshInFlight = null;
+        }
+      }
+    }();
+    _refreshInFlight = future;
+    return future;
+  }
+
+  Future<StreamingAuthData> _performRefresh(
+    StreamingAuthData? current,
+    int gen,
+  ) async {
     final auth = current ?? authStore.load();
     if (auth.spotifyRefreshToken.isEmpty || auth.spotifyClientId.isEmpty) {
       throw const SpotifyApiException('No Spotify refresh token available');
@@ -315,6 +415,28 @@ class SpotifyClient {
       ).query,
     );
     if (res.statusCode < 200 || res.statusCode >= 300) {
+      final errBody = tryDecodeJsonMap(res.body);
+      final errCode = errBody?['error'] as String? ?? '';
+      final isRevoked =
+          res.statusCode == 401 ||
+          (res.statusCode == 400 && errCode == 'invalid_grant');
+      if (isRevoked) {
+        authStore.update((disk) {
+          if (disk.spotifyRefreshToken != auth.spotifyRefreshToken ||
+              gen != _authGeneration) {
+            return disk;
+          }
+          return disk.copyWith(
+            spotifyAccessToken: '',
+            spotifyRefreshToken: '',
+            spotifyExpiresAt: 0,
+          );
+        });
+        throw SpotifyApiException(
+          'Spotify session expired. Please sign in again.',
+          statusCode: res.statusCode,
+        );
+      }
       throw SpotifyApiException(
         _friendlyStatusMessage(res.statusCode, 'Token refresh failed'),
         statusCode: res.statusCode,
@@ -507,13 +629,25 @@ class SpotifyClient {
     ];
   }
 
+  /// Last human-readable failure message from [addToQueue], if any.
+  String? lastQueueError;
+
   /// Appends a Spotify track or episode URI to the active Spotify Connect queue
   /// (`POST /v1/me/player/queue`).
   Future<bool> addToQueue(String uri) async {
+    lastQueueError = null;
     final trimmed = uri.trim();
-    if (!isSafeStreamingUri(trimmed)) return false;
+    if (!isSafeStreamingUri(trimmed)) {
+      lastQueueError = 'Invalid Spotify URI.';
+      return false;
+    }
     if (!trimmed.startsWith('spotify:track:') &&
         !trimmed.startsWith('spotify:episode:')) {
+      lastQueueError = 'Only Spotify tracks and episodes can be queued.';
+      return false;
+    }
+    if (!authStore.load().isSpotifyConnected) {
+      lastQueueError = 'Sign in to Spotify first to add items to your queue.';
       return false;
     }
     try {
@@ -522,8 +656,19 @@ class SpotifyClient {
         '/me/player/queue',
         query: {'uri': trimmed},
       );
-      return res.statusCode >= 200 && res.statusCode < 300;
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return true;
+      }
+      lastQueueError = _friendlyStatusMessage(
+        res.statusCode,
+        'Could not add to Spotify queue.',
+      );
+      return false;
+    } on SpotifyApiException catch (e) {
+      lastQueueError = e.message;
+      return false;
     } on Object {
+      lastQueueError = 'Could not add to Spotify queue.';
       return false;
     }
   }
@@ -587,6 +732,69 @@ class SpotifyClient {
     return out;
   }
 
+  static String _sanitizeQueryTerm(String raw) => raw
+      .replaceAll('"', ' ')
+      .replaceAll(RegExp(r'[\x00-\x1f\x7f]'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  /// Track-focused Spotify Web API search (`type=track`, `limit<=10`) supporting
+  /// structured `artist:"..."`, `track:"..."`, `genre:"..."` field filters with
+  /// an automatic plain-text fallback if the structured search returns empty.
+  Future<List<StreamingItem>> searchTracks({
+    String artist = '',
+    String title = '',
+    String genre = '',
+    String query = '',
+    int limit = 10,
+  }) async {
+    final a = _sanitizeQueryTerm(artist);
+    final t = _sanitizeQueryTerm(title);
+    final g = _sanitizeQueryTerm(genre);
+    final q = _sanitizeQueryTerm(query);
+    final parts = <String>[
+      if (a.isNotEmpty) 'artist:"$a"',
+      if (t.isNotEmpty) 'track:"$t"',
+      if (g.isNotEmpty) 'genre:"$g"',
+      if (q.isNotEmpty) q,
+    ];
+    if (parts.isEmpty) return const [];
+    final clampedLimit = limit.clamp(1, 10);
+
+    Future<List<StreamingItem>> runQuery(String expr) async {
+      final res = await _authedRequest(
+        'GET',
+        '/search',
+        query: {
+          'q': expr,
+          'type': 'track',
+          'limit': '$clampedLimit',
+        },
+      );
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw SpotifyApiException(
+          _friendlyStatusMessage(res.statusCode, 'Spotify track search failed'),
+          statusCode: res.statusCode,
+        );
+      }
+      final data = tryDecodeJsonMap(res.body);
+      final tracks = (data?['tracks'] as Map?)?['items'];
+      if (tracks is! List) return const [];
+      return [
+        for (final raw in tracks)
+          ? _parseTrack(raw),
+      ];
+    }
+
+    final structured = parts.join(' ');
+    var out = await runQuery(structured);
+    final plain = [a, t, g, q].where((s) => s.isNotEmpty).join(' ');
+    if (out.isEmpty && plain.isNotEmpty && plain != structured) {
+      out = await runQuery(plain);
+    }
+    return out;
+  }
+
   /// Resumes the current Spotify Connect playback position without restarting the track.
   Future<bool> resume() async {
     try {
@@ -602,6 +810,12 @@ class SpotifyClient {
   Future<StreamingPlayOutcome> playUriWithOutcome(String uri) async {
     final trimmed = uri.trim();
     if (!isSafeStreamingUri(trimmed)) return StreamingPlayOutcome.failed;
+    if (!authStore.load().isSpotifyConnected) {
+      final opened = await _openExternal(spotifyUriToWebUrl(trimmed));
+      return opened
+          ? StreamingPlayOutcome.openedExternal
+          : StreamingPlayOutcome.failed;
+    }
     try {
       final isTrack = trimmed.startsWith('spotify:track:') ||
           trimmed.startsWith('spotify:episode:');
@@ -613,15 +827,15 @@ class SpotifyClient {
       if (res.statusCode >= 200 && res.statusCode < 300) {
         return StreamingPlayOutcome.playing;
       }
-      if (res.statusCode == 404) {
-        final opened = await openExternalStreamingUri(spotifyUriToWebUrl(trimmed));
+      if (res.statusCode == 403 || res.statusCode == 404) {
+        final opened = await _openExternal(spotifyUriToWebUrl(trimmed));
         return opened
             ? StreamingPlayOutcome.openedExternal
             : StreamingPlayOutcome.failed;
       }
       return StreamingPlayOutcome.failed;
     } on Object {
-      final opened = await openExternalStreamingUri(spotifyUriToWebUrl(trimmed));
+      final opened = await _openExternal(spotifyUriToWebUrl(trimmed));
       return opened
           ? StreamingPlayOutcome.openedExternal
           : StreamingPlayOutcome.failed;

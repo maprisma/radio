@@ -231,17 +231,24 @@ ThemeData appTheme(
       menuStyle: menu,
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: scheme.surfaceContainer,
+        fillColor: scheme.surfaceContainerLowest,
         isDense: true,
-        border: field(),
+        border: field(
+          BorderSide(color: scheme.outline.withValues(alpha: 0.45)),
+        ),
+        enabledBorder: field(
+          BorderSide(color: scheme.outline.withValues(alpha: 0.45)),
+        ),
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: scheme.surfaceContainer,
+      fillColor: scheme.surfaceContainerLowest,
       isDense: true,
-      border: field(),
-      enabledBorder: field(),
+      border: field(BorderSide(color: scheme.outline.withValues(alpha: 0.45))),
+      enabledBorder: field(
+        BorderSide(color: scheme.outline.withValues(alpha: 0.45)),
+      ),
       focusedBorder: field(BorderSide(color: scheme.primary, width: 1.5)),
     ),
     snackBarTheme: SnackBarThemeData(

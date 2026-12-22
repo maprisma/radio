@@ -5,10 +5,12 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_radio/ask_ai_view.dart';
+import 'package:maprisma_radio/playlists_panel.dart';
 import 'package:maprisma_radio/radio_model.dart';
 import 'package:maprisma_radio/services.dart';
 import 'package:maprisma_radio/settings_page.dart';
 import 'package:maprisma_radio/settings_store.dart';
+import 'package:maprisma_radio/streaming/apple_music_client.dart';
 import 'package:maprisma_radio/streaming/media_bridge.dart';
 import 'package:maprisma_radio/streaming/spotify_client.dart';
 import 'package:maprisma_radio/streaming/streaming_view.dart';
@@ -171,11 +173,42 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.byKey(const ValueKey('settings-spotify-advanced')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings-spotify-client-id')), findsNothing);
+    expect(find.byKey(const ValueKey('settings-apple-open-web')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings-apple-open-cider')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings-spotify-get-app')), findsOneWidget);
+    expect(find.text('Search ready · External player'), findsOneWidget);
+    expect(find.text('Links only · Not connected'), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings-apple-dev-token')), findsNothing);
+    expect(find.byKey(const ValueKey('settings-mpris-bridge')), findsOneWidget);
+
+    // Expand Spotify advanced setup
+    await tester.tap(find.byKey(const ValueKey('settings-spotify-advanced')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('settings-spotify-client-id')), findsOneWidget);
     expect(find.byKey(const ValueKey('settings-spotify-signin')), findsOneWidget);
+
+    // Spotify Sign in button is disabled while Client ID is empty, then enabled when filled
+    final spBtnEmpty = tester.widget<ButtonStyleButton>(
+      find.byKey(const ValueKey('settings-spotify-signin')),
+    );
+    expect(spBtnEmpty.onPressed, isNull);
+    await tester.enterText(
+      find.byKey(const ValueKey('settings-spotify-client-id')),
+      'my-client-id',
+    );
+    await tester.pumpAndSettle();
+    final spBtnFilled = tester.widget<ButtonStyleButton>(
+      find.byKey(const ValueKey('settings-spotify-signin')),
+    );
+    expect(spBtnFilled.onPressed, isNotNull);
+
+    // Expand Advanced Apple Music tokens
+    await tester.tap(find.byKey(const ValueKey('settings-apple-advanced')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('settings-apple-dev-token')), findsOneWidget);
     expect(find.byKey(const ValueKey('settings-apple-user-token')), findsOneWidget);
-    expect(find.byKey(const ValueKey('settings-mpris-bridge')), findsOneWidget);
 
     await tester.enterText(
       find.byKey(const ValueKey('settings-apple-dev-token')),
@@ -190,8 +223,12 @@ void main() {
 
     expect(model.isAppleMusicConnected, isTrue);
 
-    await tester.ensureVisible(find.byKey(const ValueKey('settings-mpris-bridge')));
-    await tester.tap(find.byKey(const ValueKey('settings-mpris-bridge')));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    final mpris = find.byKey(const ValueKey('settings-mpris-bridge'));
+    await tester.ensureVisible(mpris);
+    await tester.pumpAndSettle();
+    await tester.tap(mpris);
     await tester.pumpAndSettle();
     expect(model.mprisBridgeEnabled, isFalse);
     await tester.pumpWidget(const SizedBox());
@@ -217,6 +254,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.byKey(const ValueKey('amazon-url-field')));
     await tester.enterText(
       find.byKey(const ValueKey('amazon-url-field')),
       'https://music.amazon.com/playlists/B08XYZ123',
@@ -225,6 +263,7 @@ void main() {
       find.byKey(const ValueKey('amazon-title-field')),
       'Focus Jazz',
     );
+    await tester.ensureVisible(find.byKey(const ValueKey('amazon-add-button')));
     await tester.tap(find.byKey(const ValueKey('amazon-add-button')));
     await tester.pumpAndSettle();
 
@@ -234,12 +273,19 @@ void main() {
     expect(added.provider, StreamingProvider.amazonMusic);
 
     // Open Schedule editor for this streaming item
-    await tester.ensureVisible(find.byKey(ValueKey('streaming-sched-${added.id}')));
-    await tester.tap(find.byKey(ValueKey('streaming-sched-${added.id}')));
+    final schedBtn = find.byKey(ValueKey('streaming-sched-${added.id}'));
+    await tester.scrollUntilVisible(
+      schedBtn,
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(schedBtn);
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('schedule-streaming-selected')), findsOneWidget);
     await tester.ensureVisible(find.text('Save'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
 
@@ -250,8 +296,14 @@ void main() {
     expect(savedEntries.first.streamingTitle, 'Focus Jazz');
 
     // Toggle favorite off
-    await tester.ensureVisible(find.byKey(ValueKey('streaming-fav-${added.id}')));
-    await tester.tap(find.byKey(ValueKey('streaming-fav-${added.id}')));
+    final favBtn = find.byKey(ValueKey('streaming-fav-${added.id}'));
+    await tester.scrollUntilVisible(
+      favBtn,
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(favBtn);
     await tester.pumpAndSettle();
     expect(model.streamingFavorites, isEmpty);
     await tester.pumpWidget(const SizedBox());
@@ -576,9 +628,24 @@ void main() {
       await spOk.playUriWithOutcome('spotify:track:123'),
       StreamingPlayOutcome.playing,
     );
-    final spErr = SpotifyClient(
+    final openedUrls = <String>[];
+    final spFree = SpotifyClient(
       authStore: auth,
       http: (_, _, _, _) async => const StreamingHttpResponse(403, ''),
+      openExternal: (u) async {
+        openedUrls.add(u);
+        return true;
+      },
+    );
+    expect(
+      await spFree.playUriWithOutcome('spotify:track:123'),
+      StreamingPlayOutcome.openedExternal,
+    );
+    expect(openedUrls, ['https://open.spotify.com/track/123']);
+    final spErr = SpotifyClient(
+      authStore: auth,
+      http: (_, _, _, _) async => const StreamingHttpResponse(500, ''),
+      openExternal: (u) async => true,
     );
     expect(
       await spErr.playUriWithOutcome('spotify:track:123'),
@@ -670,6 +737,437 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('External Song'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    model.dispose();
+  });
+
+  test('AppleMusicClient and SpotifyClient parse valid links and reject unsafe ones', () {
+    final amSong = AppleMusicClient.parseItemFromUrl(
+      'https://music.apple.com/de/album/the-dark-side-of-the-moon/1065973699?i=1065973706',
+    );
+    expect(amSong, isNotNull);
+    expect(amSong!.provider, StreamingProvider.appleMusic);
+    expect(amSong.kind, StreamingItemKind.track);
+    expect(amSong.id, 'apple:track:1065973706');
+    expect(amSong.title, contains('Dark Side'));
+
+    final amPl = AppleMusicClient.parseItemFromUrl(
+      'https://music.apple.com/us/playlist/chill-vibes/pl.u-abc123',
+    );
+    expect(amPl, isNotNull);
+    expect(amPl!.kind, StreamingItemKind.playlist);
+    expect(amPl.id, 'apple:playlist:pl.u-abc123');
+
+    expect(AppleMusicClient.parseItemFromUrl('http://music.apple.com/us/song/foo/123'), isNull);
+    expect(AppleMusicClient.parseItemFromUrl('https://evil.example/us/song/foo/123'), isNull);
+    expect(AppleMusicClient.parseItemFromUrl('https://u:p@music.apple.com/us/song/foo/123'), isNull);
+    expect(AppleMusicClient.parseItemFromUrl('https://music.apple.com:8443/us/song/foo/123'), isNull);
+    expect(AppleMusicClient.parseItemFromUrl('https://music.apple.com/us/song/playlist/123'), isNotNull); // song named playlist with numeric id
+    expect(AppleMusicClient.parseItemFromUrl('https://music.apple.com/us/song/foo/not-numeric'), isNull);
+    expect(AppleMusicClient.parseItemFromUrl('https://music.apple.com/us/album/%FF/123'), isNull);
+    expect(AppleMusicClient.parseItemFromUrl('https://music.apple.com/us/playlist/foo/not-a-pl-id'), isNull);
+
+    final spTrack = SpotifyClient.parseItemFromUrl(
+      'https://open.spotify.com/intl-de/track/4uLU6hMCjMI75M1A2tKUQC?si=xyz',
+    );
+    expect(spTrack, isNotNull);
+    expect(spTrack!.provider, StreamingProvider.spotify);
+    expect(spTrack.kind, StreamingItemKind.track);
+    expect(spTrack.uri, 'spotify:track:4uLU6hMCjMI75M1A2tKUQC');
+
+    final spUri = SpotifyClient.parseItemFromUrl(
+      'spotify:playlist:37i9dQZF1DXcBWIGoYBM5M',
+      title: 'Today Hits',
+    );
+    expect(spUri, isNotNull);
+    expect(spUri!.title, 'Today Hits');
+    expect(spUri.kind, StreamingItemKind.playlist);
+
+    expect(SpotifyClient.parseItemFromUrl('http://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC'), isNull);
+    expect(SpotifyClient.parseItemFromUrl('https://evil.example/track/4uLU6hMCjMI75M1A2tKUQC'), isNull);
+    expect(SpotifyClient.parseItemFromUrl('https://u:p@open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC'), isNull);
+    expect(SpotifyClient.parseItemFromUrl('https://open.spotify.com:8443/track/4uLU6hMCjMI75M1A2tKUQC'), isNull);
+    expect(SpotifyClient.parseItemFromUrl('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC/extra'), isNull);
+    expect(SpotifyClient.parseItemFromUrl('spotify:track:short'), isNull);
+  });
+
+  test('SpotifyClient coalesces concurrent refresh, clears invalid_grant, and avoids inheriting old refresh token', () async {
+    final authStore = StreamingAuthStore(p.join(tmp.path, 'sp_pkce_audit.json'));
+    authStore.save(
+      const StreamingAuthData(
+        spotifyClientId: 'cid1',
+        spotifyAccessToken: 'old-acc',
+        spotifyRefreshToken: 'old-ref',
+        spotifyExpiresAt: 1,
+      ),
+    );
+    var refreshCalls = 0;
+    var failInvalidGrant = false;
+    final client = SpotifyClient(
+      authStore: authStore,
+      http: (method, uri, headers, body) async {
+        if (body != null && body.contains('grant_type=refresh_token')) {
+          refreshCalls++;
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          if (failInvalidGrant) {
+            return StreamingHttpResponse(
+              400,
+              jsonEncode({'error': 'invalid_grant', 'error_description': 'Refresh token revoked'}),
+            );
+          }
+          return StreamingHttpResponse(
+            200,
+            jsonEncode({'access_token': 'new-acc', 'expires_in': 3600}),
+          );
+        }
+        if (body != null && body.contains('grant_type=authorization_code')) {
+          // Response intentionally omits refresh_token -> must NOT inherit old-ref!
+          return StreamingHttpResponse(
+            200,
+            jsonEncode({'access_token': 'fresh-acc', 'expires_in': 3600}),
+          );
+        }
+        return const StreamingHttpResponse(403, '');
+      },
+    );
+
+    // Concurrent refreshToken calls coalesce to 1 HTTP POST
+    final results = await Future.wait([client.refreshToken(), client.refreshToken()]);
+    expect(refreshCalls, 1);
+    expect(results[0].spotifyAccessToken, 'new-acc');
+    expect(results[1].spotifyRefreshToken, 'old-ref');
+
+    // invalid_grant clears access/refresh tokens while preserving client_id
+    failInvalidGrant = true;
+    await expectLater(client.refreshToken(), throwsA(isA<SpotifyApiException>()));
+    final afterRevoke = authStore.load();
+    expect(afterRevoke.spotifyClientId, 'cid1');
+    expect(afterRevoke.spotifyAccessToken, isEmpty);
+    expect(afterRevoke.spotifyRefreshToken, isEmpty);
+
+    // Fresh exchangeCode without refresh_token does not inherit previous account's token
+    authStore.save(
+      const StreamingAuthData(
+        spotifyClientId: 'cid1',
+        spotifyAccessToken: 'prev-acc',
+        spotifyRefreshToken: 'prev-acct-ref',
+        spotifyExpiresAt: 4102444800,
+      ),
+    );
+    final exchanged = await client.exchangeCode(
+      clientId: 'cid2',
+      code: 'abc',
+      redirectUri: SpotifyClient.preferredRedirectUri,
+      codeVerifier: 'v' * 43,
+    );
+    expect(exchanged.spotifyAccessToken, 'fresh-acc');
+    expect(exchanged.spotifyRefreshToken, isEmpty);
+
+    // Disconnected addToQueue reports actionable message
+    client.invalidatePendingAuth();
+    authStore.clearSpotify();
+    expect(await client.addToQueue('spotify:track:4uLU6hMCjMI75M1A2tKUQC'), isFalse);
+    expect(client.lastQueueError, isNotNull);
+  });
+
+  testWidgets('Music tab supports zero-login Apple Music search & link paste and Spotify link paste', (tester) async {
+    tester.view.physicalSize = const Size(1200, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    final base = _buildTestServices(tmp);
+    final apple = AppleMusicClient(
+      authStore: base.streamingAuth,
+      http: (method, uri, headers, body) async {
+        expect(uri.host, 'itunes.apple.com');
+        return StreamingHttpResponse(
+          200,
+          jsonEncode({
+            'results': [
+              {
+                'trackId': 555,
+                'trackName': 'Time',
+                'artistName': 'Pink Floyd',
+                'trackViewUrl': 'https://music.apple.com/de/album/time/555',
+                'trackTimeMillis': 413000,
+              },
+            ],
+          }),
+        );
+      },
+    );
+    final services = RadioServices(
+      paths: base.paths,
+      settings: base.settings,
+      favorites: base.favorites,
+      lastStation: base.lastStation,
+      playbackPublisher: base.playbackPublisher,
+      client: base.client,
+      player: base.player,
+      streamingAuth: base.streamingAuth,
+      spotify: base.spotify,
+      appleMusic: apple,
+      mediaBridge: base.mediaBridge,
+      readLook: base.readLook,
+      autoLoadCatalog: false,
+    );
+    final model = RadioModel(services);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StreamingView(model: model, onOpenMusicSettings: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Service Registration Status bar + single Spotify Connect button (no duplicate!)
+    expect(find.byKey(const ValueKey('music-registration-status-bar')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-how-it-works-card')), findsOneWidget);
+    expect(find.text('Spotify · Not connected'), findsOneWidget);
+    expect(find.text('Apple Music · Search ready · External player'), findsOneWidget);
+    expect(find.byKey(const ValueKey('spotify-connect-settings-btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('spotify-get-app-btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('apple-music-cider-btn')), findsOneWidget);
+    expect(find.text('Connect Spotify'), findsNothing);
+    expect(find.byKey(const ValueKey('apple-music-limit-dropdown')), findsOneWidget);
+
+    // Zero-login Apple Music search works right away
+    final amField = find.byKey(const ValueKey('apple-music-search-field'));
+    await tester.ensureVisible(amField);
+    await tester.enterText(amField, 'Pink Floyd Time');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.text('Time'), findsOneWidget);
+
+    // Pasting an Apple Music link saves directly to Music Favorites
+    await tester.enterText(
+      amField,
+      'https://music.apple.com/us/playlist/morning-coffee/pl.u-coffee123',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(model.streamingFavorites.any((i) => i.id == 'apple:playlist:pl.u-coffee123'), isTrue);
+
+    // Rejected URL must NOT be sent to Apple catalog search
+    await tester.enterText(amField, 'https://evil.example/song/foo/123');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a valid https://music.apple.com/... link.'), findsOneWidget);
+
+    // Pasting a Spotify link works without signing in (with optional title)
+    final spField = find.byKey(const ValueKey('spotify-link-field'));
+    await tester.ensureVisible(spField);
+    await tester.enterText(spField, 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC');
+    await tester.enterText(
+      find.byKey(const ValueKey('spotify-link-title-field')),
+      'My Favorite Track',
+    );
+    await tester.tap(find.byKey(const ValueKey('spotify-link-add')));
+    await tester.pumpAndSettle();
+    expect(
+      model.streamingFavorites.any(
+        (i) => i.uri == 'spotify:track:4uLU6hMCjMI75M1A2tKUQC' && i.title == 'My Favorite Track',
+      ),
+      isTrue,
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    model.dispose();
+  });
+
+  test('detectProviderFromPlayer recognizes browser metadata and rejects spoofed hosts', () {
+    expect(
+      detectProviderFromPlayer('cider'),
+      StreamingProvider.appleMusic,
+    );
+    expect(
+      detectProviderFromPlayer(
+        'chromium',
+        artworkUrl: 'https://is1-ssl.mzstatic.com/image/thumb/Music/cover.jpg',
+      ),
+      StreamingProvider.appleMusic,
+    );
+    expect(
+      detectProviderFromPlayer(
+        'firefox',
+        url: 'https://music.apple.com/de/album/test/12345',
+      ),
+      StreamingProvider.appleMusic,
+    );
+    expect(
+      detectProviderFromPlayer(
+        'chromium',
+        artworkUrl: 'https://i.scdn.co/image/ab67616d0000b273',
+      ),
+      StreamingProvider.spotify,
+    );
+    expect(
+      detectProviderFromPlayer(
+        'firefox',
+        url: 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC',
+      ),
+      StreamingProvider.spotify,
+    );
+    expect(
+      detectProviderFromPlayer(
+        'chromium',
+        url: 'https://music.amazon.de/albums/B0012345',
+      ),
+      StreamingProvider.amazonMusic,
+    );
+    expect(
+      detectProviderFromPlayer(
+        'chromium',
+        url: 'https://evil.example/music.apple.com/song/1',
+        artworkUrl: 'https://evil.example/mzstatic.com/a.jpg',
+      ),
+      StreamingProvider.mpris,
+    );
+    expect(
+      detectProviderFromPlayer(
+        'chromium',
+        url: 'javascript:alert(1)//music.apple.com',
+      ),
+      StreamingProvider.mpris,
+    );
+  });
+
+  testWidgets('Music tab shows Apple Music active badge for browser MPRIS playback', (tester) async {
+    tester.view.physicalSize = const Size(1100, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final tmp = Directory.systemTemp.createTempSync('maprisma-browser-am-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final base = _buildTestServices(tmp);
+    final bridge = _FakeMediaBridge(
+      const ExternalMediaState(
+        playerName: 'chromium.instance123',
+        playerIdentity: 'chromium',
+        provider: StreamingProvider.appleMusic,
+        status: 'Playing',
+        title: 'Time',
+        artist: 'Pink Floyd',
+        artworkUrl: 'https://is1-ssl.mzstatic.com/image/thumb/cover.jpg',
+      ),
+    );
+    final services = RadioServices(
+      paths: base.paths,
+      settings: base.settings,
+      favorites: base.favorites,
+      lastStation: base.lastStation,
+      playbackPublisher: base.playbackPublisher,
+      client: base.client,
+      player: base.player,
+      streamingAuth: base.streamingAuth,
+      spotify: base.spotify,
+      appleMusic: base.appleMusic,
+      mediaBridge: bridge,
+      readLook: base.readLook,
+      autoLoadCatalog: false,
+    );
+    final model = RadioModel(services);
+    await model.refreshExternalMedia();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StreamingView(model: model, onOpenMusicSettings: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('music-status-apple-browser')), findsOneWidget);
+    expect(find.text('Apple Music active'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    model.dispose();
+  });
+
+  testWidgets('Remote Playback Guide opens from Music tab, Settings, and Playlists', (tester) async {
+    tester.view.physicalSize = const Size(1100, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final tmp = Directory.systemTemp.createTempSync('maprisma-guide-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final services = _buildTestServices(tmp);
+    final model = RadioModel(services);
+    final created = model.createAudioPlaylist('Roadtrip');
+    expect(created, isNotNull);
+    final added = model.addStreamingItemToPlaylist(
+      created!.id,
+      const StreamingItem(
+        id: 'apple:track:123',
+        provider: StreamingProvider.appleMusic,
+        kind: StreamingItemKind.track,
+        title: 'Time',
+        subtitle: 'Pink Floyd',
+        uri: 'https://music.apple.com/us/song/123',
+      ),
+    );
+    expect(added, isTrue);
+
+    // 1. Music tab entry point
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StreamingView(model: model, onOpenMusicSettings: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-open-guide-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('remote-playback-guide-dialog')), findsOneWidget);
+    expect(find.text('4 Quick Steps to Play Playlist Titles'), findsOneWidget);
+    expect(find.text('Using Your Web Browser (Free)'), findsOneWidget);
+    expect(find.text('Apple Music Player Apps'), findsOneWidget);
+    expect(find.text('Spotify App & Account Integration'), findsOneWidget);
+    expect(find.text('Podcasts: Apple vs. Spotify'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('remote-guide-close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('remote-playback-guide-dialog')), findsNothing);
+
+    // 2. Settings › Music Services entry point
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RadioSettingsPage(
+            settings: services.settings.read(),
+            model: model,
+            onSetting: (k, v) => services.settings.set(k, v),
+            onBack: () {},
+            initialCategory: 'music',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('settings-music-guide-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('remote-playback-guide-dialog')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('remote-guide-close')));
+    await tester.pumpAndSettle();
+
+    // 3. PlaylistsPanel entry point (when playlist has streaming item)
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: PlaylistsPanel(model: model)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Roadtrip'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('playlist-remote-hint-${created.id}')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('playlist-open-guide-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('remote-playback-guide-dialog')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('remote-guide-close')));
+    await tester.pumpAndSettle();
+
     await tester.pumpWidget(const SizedBox());
     model.dispose();
   });

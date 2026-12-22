@@ -387,4 +387,288 @@ Here is a plan for your playlists.
       );
     });
   });
+
+  group('Playlist Store v2 revisions & atomic batch commands', () {
+    test('loads legacy v1 JSON as revision 0 and bumps revisions on v2 writes', () {
+      final path = p.join(tempDir.path, 'legacy_v1.json');
+      File(path).writeAsStringSync(
+        jsonEncode({
+          'version': 1,
+          'playlists': [
+            {
+              'id': 'pl_legacy',
+              'name': 'Old Mix',
+              'created_at': 100,
+              'updated_at': 100,
+              'items': [
+                {
+                  'id': 'e1',
+                  'kind': 'streaming',
+                  'added_at': 100,
+                  'streaming': makeSpotifyTrack('old1', 'Alpha').toJson(),
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      final store = AudioPlaylistStore(path)..load();
+      expect(store.storeRevision, 0);
+      expect(store.byId('pl_legacy')!.revision, 0);
+
+      final res = store.renamePlaylistChecked('pl_legacy', 'Fresh Mix');
+      expect(res.ok, isTrue);
+      expect(res.undoToken, isNotNull);
+      expect(store.storeRevision, 1);
+      expect(store.byId('pl_legacy')!.revision, 1);
+
+      final disk = jsonDecode(File(path).readAsStringSync()) as Map<String, dynamic>;
+      expect(disk['version'], 2);
+      expect(disk['storeRevision'], 1);
+      expect((disk['playlists'] as List).first['revision'], 1);
+    });
+
+    test('createWithEntries, appendEntries dedupe, duplicate, removeByIds, clear, sort', () {
+      final path = p.join(tempDir.path, 'v2_ops.json');
+      final store = AudioPlaylistStore(path, clockSec: () => 1766000000);
+      final e1 = AudioPlaylistEntry(
+        id: 'ent1',
+        kind: AudioPlaylistEntryKind.streaming,
+        addedAt: 1,
+        streaming: const StreamingItem(
+          id: 't1',
+          provider: StreamingProvider.spotify,
+          kind: StreamingItemKind.track,
+          title: 'Zulu',
+          subtitle: 'Betsy',
+          uri: 'spotify:track:t1',
+          durationSec: 200,
+        ),
+      );
+      final e2 = AudioPlaylistEntry(
+        id: 'ent2',
+        kind: AudioPlaylistEntryKind.streaming,
+        addedAt: 2,
+        streaming: const StreamingItem(
+          id: 't2',
+          provider: StreamingProvider.spotify,
+          kind: StreamingItemKind.track,
+          title: 'Alpha',
+          subtitle: 'Aaron',
+          uri: 'spotify:track:t2',
+          durationSec: 180,
+        ),
+      );
+
+      final created = store.createWithEntries('Road Trip', [e1, e2, e1]);
+      expect(created.ok, isTrue);
+      expect(created.affectedCount, 2);
+      expect(created.skippedDuplicates, 1);
+      final plId = created.playlistId!;
+
+      final e3 = AudioPlaylistEntry(
+        id: 'ent3',
+        kind: AudioPlaylistEntryKind.streaming,
+        addedAt: 3,
+        streaming: const StreamingItem(
+          id: 't3',
+          provider: StreamingProvider.spotify,
+          kind: StreamingItemKind.track,
+          title: 'Middle',
+          subtitle: 'Clara',
+          uri: 'spotify:track:t3',
+          durationSec: 240,
+        ),
+      );
+      final appended = store.appendEntries(plId, [e2, e3]);
+      expect(appended.ok, isTrue);
+      expect(appended.affectedCount, 1);
+      expect(appended.skippedDuplicates, 1);
+
+      final sortedTitle = store.sortEntriesChecked(plId, 'title_asc');
+      expect(sortedTitle.ok, isTrue);
+      expect(
+        store.byId(plId)!.items.map((e) => e.title).toList(),
+        ['Alpha', 'Middle', 'Zulu'],
+      );
+      final unchanged = store.sortEntriesChecked(plId, 'title_asc');
+      expect(unchanged.ok, isTrue);
+      expect(unchanged.errorCode, 'unchanged');
+      expect(unchanged.undoToken, isNull);
+
+      final sortedArtist = store.sortEntriesChecked(plId, 'artist_asc');
+      expect(sortedArtist.ok, isTrue);
+      expect(
+        store.byId(plId)!.items.map((e) => e.subtitle).toList(),
+        ['Aaron', 'Betsy', 'Clara'],
+      );
+
+      final dup = store.duplicatePlaylist(plId, 'Road Trip Copy');
+      expect(dup.ok, isTrue);
+      final dupId = dup.playlistId!;
+      expect(store.byId(dupId)!.items.length, 3);
+      expect(store.byId(dupId)!.items.first.id, isNot(store.byId(plId)!.items.first.id));
+
+      final rmIds = {store.byId(plId)!.items.first.id};
+      final removed = store.removeEntriesByIds(plId, rmIds);
+      expect(removed.ok, isTrue);
+      expect(removed.affectedCount, 1);
+      expect(store.byId(plId)!.items.length, 2);
+
+      final cleared = store.clearPlaylist(plId);
+      expect(cleared.ok, isTrue);
+      expect(cleared.affectedCount, 2);
+      expect(store.byId(plId)!.items, isEmpty);
+
+      expect(store.undo(cleared.undoToken!).ok, isTrue);
+      expect(store.byId(plId)!.items.length, 2);
+    });
+
+    test('rejects stale undo tokens after subsequent edits', () {
+      final path = p.join(tempDir.path, 'stale_undo.json');
+      final store = AudioPlaylistStore(path);
+      final created = store.createWithEntries('Focus', [
+        AudioPlaylistEntry(
+          id: 'ent1',
+          kind: AudioPlaylistEntryKind.streaming,
+          addedAt: 1,
+          streaming: makeSpotifyTrack('s1', 'Track One'),
+        ),
+      ]);
+      final plId = created.playlistId!;
+      final firstRename = store.renamePlaylistChecked(plId, 'Focus v2');
+      expect(firstRename.ok, isTrue);
+      final secondRename = store.renamePlaylistChecked(plId, 'Focus v3');
+      expect(secondRename.ok, isTrue);
+
+      final stale = store.undo(firstRename.undoToken!);
+      expect(stale.ok, isFalse);
+      expect(stale.errorCode, 'stale');
+      expect(store.byId(plId)!.name, 'Focus v3');
+
+      final fresh = store.undo(secondRename.undoToken!);
+      expect(fresh.ok, isTrue);
+      expect(store.byId(plId)!.name, 'Focus v2');
+    });
+
+    test('aborts mutations when existing disk file is unreadable/corrupt', () {
+      final path = p.join(tempDir.path, 'corrupt_guard.json');
+      final store = AudioPlaylistStore(path);
+      final init = store.createWithEntries('Keep Me', [
+        AudioPlaylistEntry(
+          id: 'ent1',
+          kind: AudioPlaylistEntryKind.streaming,
+          addedAt: 1,
+          streaming: makeSpotifyTrack('k1', 'Keeper'),
+        ),
+      ]);
+      expect(init.ok, isTrue);
+
+      File(path).writeAsStringSync('{broken json');
+      final blocked = store.createWithEntries('Should Abort', const []);
+      expect(blocked.ok, isFalse);
+      expect(File(path).readAsStringSync(), '{broken json');
+    });
+  });
+
+  group('Enhanced Ask AI PlaylistAction parsing', () {
+    test('parses all 11 actions, structured criteria, and rejects unsafe URIs & mixed reorder', () {
+      const raw = '''
+```json
+{
+  "playlistActions": [
+    {
+      "action": "create",
+      "name": "Evening Classics",
+      "artists": ["Pink Floyd", "Queen", "https://evil.example/a"],
+      "titles": ["Wish You Were Here"],
+      "genres": ["classic rock"],
+      "tracks": [{"title": "Comfortably Numb", "artist": "Pink Floyd"}],
+      "providers": ["spotify", "apple_music", "invalid_prov"],
+      "limit": 20
+    },
+    {
+      "action": "reorder",
+      "targetPlaylist": "Evening Classics",
+      "fromIndex": 1,
+      "toIndex": 3
+    },
+    {
+      "action": "reorder",
+      "targetPlaylist": "Evening Classics",
+      "order": "artist_asc",
+      "fromIndex": 1,
+      "toIndex": 2
+    },
+    {
+      "action": "reorder",
+      "targetPlaylist": "Evening Classics",
+      "fromIndex": 2
+    },
+    {
+      "action": "add_items",
+      "targetPlaylist": "Evening Classics",
+      "artists": ["spotify:artist:123"]
+    },
+    {
+      "action": "duplicate",
+      "targetPlaylist": "Evening Classics",
+      "newName": "Weekend Classics"
+    },
+    {
+      "action": "clear",
+      "targetPlaylist": "Evening Classics"
+    },
+    {
+      "action": "play",
+      "targetPlaylist": "Weekend Classics"
+    }
+  ]
+}
+```
+''';
+      final ans = parseRadioAiResponse(raw, helperName: 'Test');
+      final actions = ans.playlistActions;
+      expect(
+        actions.map((a) => a.kind).toList(),
+        [
+          RadioAiPlaylistActionKind.create,
+          RadioAiPlaylistActionKind.reorder,
+          RadioAiPlaylistActionKind.addItems,
+          RadioAiPlaylistActionKind.duplicate,
+          RadioAiPlaylistActionKind.clear,
+          RadioAiPlaylistActionKind.play,
+        ],
+      );
+      expect(actions[0].artists, ['Pink Floyd', 'Queen']);
+      expect(actions[0].titles, ['Wish You Were Here']);
+      expect(actions[0].genres, ['classic rock']);
+      expect(actions[0].tracks.single.artist, 'Pink Floyd');
+      expect(actions[0].providers, ['spotify', 'apple_music']);
+      expect(actions[0].limit, 20);
+      expect(actions[1].fromIndex, 1);
+      expect(actions[1].toIndex, 3);
+      expect(actions[2].artists, isEmpty);
+      expect(actions[3].newName, 'Weekend Classics');
+
+      const raw2 = '''
+```json
+{
+  "playlistActions": [
+    {"action": "send_to_spotify_queue", "targetPlaylist": "Weekend Classics"},
+    {"action": "undo"}
+  ]
+}
+```
+''';
+      final ans2 = parseRadioAiResponse(raw2, helperName: 'Test');
+      expect(
+        ans2.playlistActions.map((a) => a.kind).toList(),
+        [
+          RadioAiPlaylistActionKind.sendToSpotifyQueue,
+          RadioAiPlaylistActionKind.undo,
+        ],
+      );
+    });
+  });
 }

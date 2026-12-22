@@ -3488,9 +3488,463 @@ class RadioModel extends ChangeNotifier {
     String playlistId,
     RadioAiPlaylistSortOrder order,
   ) {
-    final prev = _playlists.sortEntries(playlistId, order.wire);
-    if (prev != null) notifyListeners();
-    return prev;
+    final res = _playlists.sortEntriesChecked(playlistId, order.wire);
+    if (res.ok) {
+      _recordPlaylistUndo(res);
+      notifyListeners();
+    }
+    return res.undoToken?.previousPlaylist?.items;
+  }
+
+  PlaylistUndoToken? _lastPlaylistUndoToken;
+
+  PlaylistUndoToken? get lastPlaylistUndoToken => _lastPlaylistUndoToken;
+
+  void _recordPlaylistUndo(PlaylistCommandResult res) {
+    if (res.ok && res.undoToken != null) {
+      _lastPlaylistUndoToken = res.undoToken;
+    }
+  }
+
+  /// Returns all playlists whose trimmed name matches [name] case-insensitively.
+  List<AudioPlaylist> findPlaylistsByName(String name) =>
+      _playlists.findByName(name);
+
+  PlaylistCommandResult executePlaylistCreate(
+    String name,
+    List<AudioPlaylistEntry> entries,
+  ) {
+    final res = _playlists.createWithEntries(name, entries);
+    if (res.ok) {
+      _recordPlaylistUndo(res);
+      notifyListeners();
+    }
+    return res;
+  }
+
+  PlaylistCommandResult executePlaylistAppend(
+    String playlistId,
+    List<AudioPlaylistEntry> entries, {
+    int? expectedRevision,
+  }) {
+    final res = _playlists.appendEntries(
+      playlistId,
+      entries,
+      expectedRevision: expectedRevision,
+    );
+    if (res.ok) {
+      _recordPlaylistUndo(res);
+      notifyListeners();
+    }
+    return res;
+  }
+
+  PlaylistCommandResult executePlaylistRename(
+    String playlistId,
+    String newName, {
+    int? expectedRevision,
+  }) {
+    final res = _playlists.renamePlaylistChecked(
+      playlistId,
+      newName,
+      expectedRevision: expectedRevision,
+    );
+    if (res.ok) {
+      _recordPlaylistUndo(res);
+      notifyListeners();
+    }
+    return res;
+  }
+
+  PlaylistCommandResult executePlaylistDuplicate(
+    String playlistId,
+    String newName,
+  ) {
+    final res = _playlists.duplicatePlaylist(playlistId, newName);
+    if (res.ok) {
+      _recordPlaylistUndo(res);
+      notifyListeners();
+    }
+    return res;
+  }
+
+  PlaylistCommandResult executePlaylistDelete(
+    String playlistId, {
+    int? expectedRevision,
+  }) {
+    final res = _playlists.deletePlaylistChecked(
+      playlistId,
+      expectedRevision: expectedRevision,
+    );
+    if (res.ok) {
+      if (_activePlaylistId == playlistId) {
+        _activePlaylistId = null;
+        _activePlaylistEntryId = null;
+      }
+      _recordPlaylistUndo(res);
+      notifyListeners();
+    }
+    return res;
+  }
+
+  PlaylistCommandResult executePlaylistRemoveByIds(
+    String playlistId,
+    Set<String> entryIds, {
+    int? expectedRevision,
+  }) {
+    final res = _playlists.removeEntriesByIds(
+      playlistId,
+      entryIds,
+      expectedRevision: expectedRevision,
+    );
+    if (res.ok) {
+      if (_activePlaylistId == playlistId &&
+          _activePlaylistEntryId != null &&
+          entryIds.contains(_activePlaylistEntryId)) {
+        _activePlaylistEntryId = null;
+      }
+      _recordPlaylistUndo(res);
+      notifyListeners();
+    }
+    return res;
+  }
+
+  PlaylistCommandResult executePlaylistClear(
+    String playlistId, {
+    int? expectedRevision,
+  }) {
+    final res = _playlists.clearPlaylist(
+      playlistId,
+      expectedRevision: expectedRevision,
+    );
+    if (res.ok) {
+      if (_activePlaylistId == playlistId) {
+        _activePlaylistEntryId = null;
+      }
+      _recordPlaylistUndo(res);
+      notifyListeners();
+    }
+    return res;
+  }
+
+  PlaylistCommandResult executePlaylistSort(
+    String playlistId,
+    RadioAiPlaylistSortOrder order, {
+    int? expectedRevision,
+  }) {
+    final res = _playlists.sortEntriesChecked(
+      playlistId,
+      order.wire,
+      expectedRevision: expectedRevision,
+    );
+    if (res.ok) {
+      _recordPlaylistUndo(res);
+      notifyListeners();
+    }
+    return res;
+  }
+
+  PlaylistCommandResult executePlaylistMove(
+    String playlistId,
+    int oldIndex,
+    int newIndex, {
+    bool reorderableListViewSemantics = false,
+    int? expectedRevision,
+  }) {
+    final res = _playlists.moveEntryChecked(
+      playlistId,
+      oldIndex,
+      newIndex,
+      reorderableListViewSemantics: reorderableListViewSemantics,
+      expectedRevision: expectedRevision,
+    );
+    if (res.ok) {
+      _recordPlaylistUndo(res);
+      notifyListeners();
+    }
+    return res;
+  }
+
+  PlaylistCommandResult undoPlaylistToken(PlaylistUndoToken token) {
+    final res = _playlists.undo(token);
+    if (res.ok) {
+      if (identical(_lastPlaylistUndoToken, token) ||
+          (_lastPlaylistUndoToken?.playlistId == token.playlistId &&
+              _lastPlaylistUndoToken?.expectedPostRevision ==
+                  token.expectedPostRevision)) {
+        _lastPlaylistUndoToken = null;
+      }
+      if (_activePlaylistId == token.playlistId &&
+          _playlists.byId(token.playlistId) == null) {
+        _activePlaylistId = null;
+        _activePlaylistEntryId = null;
+      }
+      notifyListeners();
+    }
+    return res;
+  }
+
+  PlaylistCommandResult undoLastPlaylistCommand() {
+    final token = _lastPlaylistUndoToken;
+    if (token == null) {
+      return const PlaylistCommandResult(
+        ok: false,
+        errorCode: 'empty',
+        message: 'Nothing to undo.',
+      );
+    }
+    return undoPlaylistToken(token);
+  }
+
+  /// Balanced, track-focused candidate search across Spotify, Apple Music
+  /// (official catalog or zero-login public iTunes fallback), and Podcasts.
+  /// Never modifies playlists; callers present results for explicit selection.
+  Future<PlaylistSearchResult> searchPlaylistCandidates(
+    PlaylistSearchRequest request,
+  ) async {
+    final targetLimit = request.limit.clamp(1, 30);
+    final providers = request.providers.isEmpty
+        ? {'spotify', 'apple_music', 'podcasts'}
+        : request.providers.toSet();
+    final wantSpotify = providers.contains('spotify') && isSpotifyConnected;
+    final wantApple = providers.contains('apple_music');
+    final wantPodcasts = providers.contains('podcasts');
+    final existingKeys = <String>{
+      if (request.targetPlaylistId != null)
+        for (final e
+            in (_playlists.byId(request.targetPlaylistId!)?.items ??
+                const <AudioPlaylistEntry>[]))
+          e.dedupeKey,
+    };
+
+    final errors = <String>[];
+    var usedPublicApple = false;
+    final buckets = <List<PlaylistCandidate>>[];
+    const maxCalls = 18;
+    var calls = 0;
+
+    Future<List<PlaylistCandidate>> searchMusicBucket({
+      String artist = '',
+      String title = '',
+      String genre = '',
+      String query = '',
+      int perProviderLimit = 6,
+      String matchLabel = '',
+    }) async {
+      final spItems = <PlaylistCandidate>[];
+      final amItems = <PlaylistCandidate>[];
+
+      if (wantSpotify && calls < maxCalls) {
+        calls++;
+        try {
+          final rows = await services.spotify.searchTracks(
+            artist: artist,
+            title: title,
+            genre: genre,
+            query: query,
+            limit: perProviderLimit.clamp(1, 10),
+          );
+          for (final item in rows) {
+            final entry = AudioPlaylistEntry.streaming(item);
+            spItems.add(
+              PlaylistCandidate(
+                entry: entry,
+                sourceLabel: 'Spotify',
+                matchLabel: matchLabel,
+                alreadySaved: existingKeys.contains(entry.dedupeKey),
+              ),
+            );
+          }
+        } on Object catch (e) {
+          errors.add('Spotify: $e');
+        }
+      }
+
+      if (wantApple && calls < maxCalls) {
+        calls++;
+        List<StreamingItem> rows = const [];
+        var fromPublic = false;
+        if (isAppleMusicCatalogConfigured) {
+          try {
+            rows = await services.appleMusic.searchTracks(
+              artist: artist,
+              title: title,
+              genre: genre,
+              query: query,
+              limit: perProviderLimit.clamp(1, 10),
+            );
+          } on Object {
+            rows = const [];
+          }
+        }
+        if (rows.isEmpty && !isAppleMusicCatalogConfigured) {
+          fromPublic = true;
+          try {
+            rows = await services.appleMusic.searchPublicItunesTracks(
+              artist: artist,
+              title: title,
+              genre: genre,
+              query: query,
+              limit: perProviderLimit.clamp(1, 10),
+            );
+          } on Object catch (e) {
+            errors.add('Apple Music: $e');
+          }
+        } else if (rows.isEmpty && isAppleMusicCatalogConfigured) {
+          fromPublic = true;
+          try {
+            rows = await services.appleMusic.searchPublicItunesTracks(
+              artist: artist,
+              title: title,
+              genre: genre,
+              query: query,
+              limit: perProviderLimit.clamp(1, 10),
+            );
+          } on Object {
+            // Keep silent fallback failure non-fatal.
+          }
+        }
+        if (fromPublic && rows.isNotEmpty) usedPublicApple = true;
+        final label = fromPublic ? 'Apple Music · Public' : 'Apple Music';
+        for (final item in rows) {
+          final entry = AudioPlaylistEntry.streaming(item);
+          amItems.add(
+            PlaylistCandidate(
+              entry: entry,
+              sourceLabel: label,
+              matchLabel: matchLabel,
+              alreadySaved: existingKeys.contains(entry.dedupeKey),
+              isPublicCatalog: fromPublic,
+            ),
+          );
+        }
+      }
+
+      // Alternate Spotify and Apple Music items for fair representation.
+      final merged = <PlaylistCandidate>[];
+      final maxLen = spItems.length > amItems.length
+          ? spItems.length
+          : amItems.length;
+      for (var i = 0; i < maxLen; i++) {
+        if (i < spItems.length) merged.add(spItems[i]);
+        if (i < amItems.length) merged.add(amItems[i]);
+      }
+      return merged;
+    }
+
+    // 1. Explicit artist + title pairs first.
+    for (final spec in request.tracks) {
+      if (calls >= maxCalls) break;
+      final b = await searchMusicBucket(
+        artist: spec.artist,
+        title: spec.title,
+        perProviderLimit: 3,
+        matchLabel: '${spec.artist} – ${spec.title}',
+      );
+      if (b.isNotEmpty) buckets.add(b);
+    }
+
+    // 2. Explicit titles.
+    for (final title in request.titles) {
+      if (calls >= maxCalls) break;
+      final b = await searchMusicBucket(
+        title: title,
+        perProviderLimit: 4,
+        matchLabel: title,
+      );
+      if (b.isNotEmpty) buckets.add(b);
+    }
+
+    // 3. Artists (balanced share per artist).
+    final perArtist = request.artists.isEmpty
+        ? 6
+        : ((targetLimit / request.artists.length).ceil() + 2).clamp(3, 10);
+    for (final artist in request.artists) {
+      if (calls >= maxCalls) break;
+      final b = await searchMusicBucket(
+        artist: artist,
+        perProviderLimit: perArtist,
+        matchLabel: artist,
+      );
+      if (b.isNotEmpty) buckets.add(b);
+    }
+
+    // 4. Genres.
+    final perGenre = request.genres.isEmpty
+        ? 6
+        : ((targetLimit / request.genres.length).ceil() + 2).clamp(3, 10);
+    for (final genre in request.genres) {
+      if (calls >= maxCalls) break;
+      final b = await searchMusicBucket(
+        genre: genre,
+        perProviderLimit: perGenre,
+        matchLabel: genre,
+      );
+      if (b.isNotEmpty) buckets.add(b);
+    }
+
+    // 5. Free-text streaming queries.
+    for (final q in request.streamingQueries) {
+      if (calls >= maxCalls) break;
+      final b = await searchMusicBucket(
+        query: q,
+        perProviderLimit: 6,
+        matchLabel: q,
+      );
+      if (b.isNotEmpty) buckets.add(b);
+    }
+
+    // 6. Podcast queries.
+    if (wantPodcasts) {
+      for (final q in request.podcastQueries) {
+        if (calls >= maxCalls) break;
+        calls++;
+        try {
+          final eps = await services.podcasts.searchEpisodes(q, limit: 5);
+          final podBucket = <PlaylistCandidate>[];
+          for (final ep in eps.take(5)) {
+            final entry = AudioPlaylistEntry.podcastEpisode(ep);
+            podBucket.add(
+              PlaylistCandidate(
+                entry: entry,
+                sourceLabel: 'Podcast',
+                matchLabel: q,
+                alreadySaved: existingKeys.contains(entry.dedupeKey),
+              ),
+            );
+          }
+          if (podBucket.isNotEmpty) buckets.add(podBucket);
+        } on Object catch (e) {
+          errors.add('Podcasts: $e');
+        }
+      }
+    }
+
+    // Round-robin merge across buckets with canonical deduplication.
+    final out = <PlaylistCandidate>[];
+    final seen = <String>{};
+    var round = 0;
+    var progressed = true;
+    while (out.length < targetLimit && progressed) {
+      progressed = false;
+      for (final bucket in buckets) {
+        if (round < bucket.length) {
+          progressed = true;
+          final cand = bucket[round];
+          if (seen.add(cand.entry.dedupeKey)) {
+            out.add(cand);
+            if (out.length >= targetLimit) break;
+          }
+        }
+      }
+      round++;
+    }
+
+    return PlaylistSearchResult(
+      candidates: List.unmodifiable(out),
+      errors: List.unmodifiable(errors.toSet().toList()),
+      usedPublicAppleCatalog: usedPublicApple,
+    );
   }
 
   bool replacePlaylistEntries(
@@ -3515,63 +3969,16 @@ class RadioModel extends ChangeNotifier {
   /// Returns an outcome message and an optional Undo callback.
   Future<({bool ok, String message, void Function()? undo})>
   applyAiPlaylistAction(RadioAiPlaylistAction action) async {
-    Future<int> populateQueries(
-      String playlistId,
-      List<String> podQs,
-      List<String> streamQs,
-    ) async {
-      var added = 0;
-      for (final q in podQs) {
-        if (added >= 10) break;
-        try {
-          final eps = await services.podcasts.searchEpisodes(q, limit: 2);
-          for (final ep in eps.take(2)) {
-            if (added >= 10) break;
-            if (addPodcastEpisodeToPlaylist(playlistId, ep)) added++;
-          }
-        } on Object {
-          // Skip transient lookup failures for individual queries.
-        }
-      }
-      for (final q in streamQs) {
-        if (added >= 10) break;
-        try {
-          final hits = await searchConfiguredStreaming(q);
-          for (final item in hits.take(2)) {
-            if (added >= 10) break;
-            if (addStreamingItemToPlaylist(playlistId, item)) added++;
-          }
-        } on Object {
-          // Skip transient streaming failures for individual queries.
-        }
-      }
-      return added;
-    }
-
     switch (action.kind) {
       case RadioAiPlaylistActionKind.create:
-        final created = createAudioPlaylist(action.name);
-        if (created == null) {
-          return (
-            ok: false,
-            message: tr('Could not create playlist.'),
-            undo: null,
-          );
-        }
-        final added = await populateQueries(
-          created.id,
-          action.podcastQueries,
-          action.streamingQueries,
-        );
-        final msg = added > 0
-            ? trf('Created "{0}" ({1} items)', [created.name, added])
-            : trf('Created "{0}"', [created.name]);
+        final res = executePlaylistCreate(action.name.isNotEmpty ? action.name : 'New Playlist', const []);
+        final msg = res.ok
+            ? trf('Created "{0}"', [action.name.isNotEmpty ? action.name : 'New Playlist'])
+            : tr('Could not create playlist.');
         return (
-          ok: true,
+          ok: res.ok,
           message: msg,
-          undo: () {
-            deleteAudioPlaylist(created.id);
-          },
+          undo: res.undoToken != null ? () => undoPlaylistToken(res.undoToken!) : null,
         );
       case RadioAiPlaylistActionKind.rename:
         final pl = _findPlaylistByName(action.targetPlaylist);
@@ -3583,13 +3990,33 @@ class RadioModel extends ChangeNotifier {
           );
         }
         final oldName = pl.name;
-        final ok = renameAudioPlaylist(pl.id, action.newName);
+        final res = executePlaylistRename(pl.id, action.newName);
         return (
-          ok: ok,
-          message: ok
+          ok: res.ok,
+          message: res.ok
               ? trf('Renamed "{0}" to "{1}"', [oldName, action.newName])
               : tr('Could not rename playlist.'),
-          undo: ok ? () => renameAudioPlaylist(pl.id, oldName) : null,
+          undo: res.undoToken != null ? () => undoPlaylistToken(res.undoToken!) : null,
+        );
+      case RadioAiPlaylistActionKind.duplicate:
+        final pl = _findPlaylistByName(action.targetPlaylist);
+        if (pl == null) {
+          return (
+            ok: false,
+            message: trf('Playlist "{0}" not found.', [action.targetPlaylist]),
+            undo: null,
+          );
+        }
+        final copyName = action.newName.isNotEmpty
+            ? action.newName
+            : '${pl.name} (Copy)';
+        final res = executePlaylistDuplicate(pl.id, copyName);
+        return (
+          ok: res.ok,
+          message: res.ok
+              ? trf('Duplicated "{0}" as "{1}"', [pl.name, copyName])
+              : tr('Could not duplicate playlist.'),
+          undo: res.undoToken != null ? () => undoPlaylistToken(res.undoToken!) : null,
         );
       case RadioAiPlaylistActionKind.delete:
         final pl = _findPlaylistByName(action.targetPlaylist);
@@ -3600,50 +4027,64 @@ class RadioModel extends ChangeNotifier {
             undo: null,
           );
         }
-        final removed = deleteAudioPlaylist(pl.id);
-        if (removed == null) {
+        final res = executePlaylistDelete(pl.id);
+        return (
+          ok: res.ok,
+          message: res.ok
+              ? trf('Deleted "{0}"', [pl.name])
+              : tr('Could not delete playlist.'),
+          undo: res.undoToken != null ? () => undoPlaylistToken(res.undoToken!) : null,
+        );
+      case RadioAiPlaylistActionKind.clear:
+        final pl = _findPlaylistByName(action.targetPlaylist);
+        if (pl == null) {
           return (
             ok: false,
-            message: tr('Could not delete playlist.'),
+            message: trf('Playlist "{0}" not found.', [action.targetPlaylist]),
             undo: null,
           );
         }
+        final res = executePlaylistClear(pl.id);
         return (
-          ok: true,
-          message: trf('Deleted "{0}"', [removed.playlist.name]),
-          undo: () =>
-              restoreAudioPlaylist(removed.playlist, index: removed.index),
+          ok: res.ok,
+          message: res.ok
+              ? trf('Cleared "{0}"', [pl.name])
+              : tr('Could not update playlist.'),
+          undo: res.undoToken != null ? () => undoPlaylistToken(res.undoToken!) : null,
         );
       case RadioAiPlaylistActionKind.addItems:
-        var pl = _findPlaylistByName(action.targetPlaylist);
-        var createdNew = false;
+        final pl = _findPlaylistByName(action.targetPlaylist);
         if (pl == null) {
-          pl = createAudioPlaylist(action.targetPlaylist);
-          if (pl == null) {
-            return (
-              ok: false,
-              message: tr('Could not create playlist.'),
-              undo: null,
-            );
-          }
-          createdNew = true;
+          return (
+            ok: false,
+            message: trf('Playlist "{0}" not found.', [action.targetPlaylist]),
+            undo: null,
+          );
         }
-        final prevSnapshot = pl.items;
-        final added = await populateQueries(
-          pl.id,
-          action.podcastQueries,
-          action.streamingQueries,
+        final found = await searchPlaylistCandidates(
+          PlaylistSearchRequest(
+            targetPlaylistId: pl.id,
+            artists: action.artists,
+            titles: action.titles,
+            genres: action.genres,
+            tracks: action.tracks,
+            podcastQueries: action.podcastQueries,
+            streamingQueries: action.streamingQueries,
+            providers: action.providers,
+            limit: action.limit,
+          ),
         );
+        final toAdd = [
+          for (final c in found.candidates)
+            if (!c.alreadySaved) c.entry,
+        ];
+        final res = executePlaylistAppend(pl.id, toAdd);
         return (
-          ok: added > 0 || createdNew,
-          message: added > 0
-              ? trf('Added {0} items to "{1}"', [added, pl.name])
+          ok: res.ok,
+          message: res.ok
+              ? trf('Added {0} items to "{1}"', [res.affectedCount, pl.name])
               : tr('No matching items found to add.'),
-          undo: createdNew
-              ? () => deleteAudioPlaylist(pl!.id)
-              : (added > 0
-                    ? () => replacePlaylistEntries(pl!.id, prevSnapshot)
-                    : null),
+          undo: res.undoToken != null ? () => undoPlaylistToken(res.undoToken!) : null,
         );
       case RadioAiPlaylistActionKind.removeItems:
         final pl = _findPlaylistByName(action.targetPlaylist);
@@ -3654,52 +4095,110 @@ class RadioModel extends ChangeNotifier {
             undo: null,
           );
         }
-        final prevSnapshot = pl.items;
         final needles = {
           for (final t in action.itemTitles) t.trim().toLowerCase(),
         }..remove('');
-        final kept = [
+        final matchIds = {
           for (final e in pl.items)
-            if (!needles.contains(e.title.trim().toLowerCase())) e,
-        ];
-        final removedCount = pl.items.length - kept.length;
-        if (removedCount == 0) {
+            if (needles.contains(e.title.trim().toLowerCase())) e.id,
+        };
+        if (matchIds.isEmpty) {
           return (
             ok: false,
             message: tr('No matching items found to remove.'),
             undo: null,
           );
         }
-        final ok = replacePlaylistEntries(pl.id, kept);
+        final res = executePlaylistRemoveByIds(pl.id, matchIds);
         return (
-          ok: ok,
-          message: ok
-              ? trf('Removed {0} items from "{1}"', [removedCount, pl.name])
+          ok: res.ok,
+          message: res.ok
+              ? trf('Removed {0} items from "{1}"', [res.affectedCount, pl.name])
               : tr('Could not update playlist.'),
-          undo: ok ? () => replacePlaylistEntries(pl.id, prevSnapshot) : null,
+          undo: res.undoToken != null ? () => undoPlaylistToken(res.undoToken!) : null,
         );
       case RadioAiPlaylistActionKind.reorder:
         final pl = _findPlaylistByName(action.targetPlaylist);
-        final order = action.order;
-        if (pl == null || order == null) {
+        if (pl == null) {
           return (
             ok: false,
             message: trf('Playlist "{0}" not found.', [action.targetPlaylist]),
             undo: null,
           );
         }
-        final prevSnapshot = sortPlaylistEntries(pl.id, order);
-        if (prevSnapshot == null) {
+        if (action.fromIndex != null && action.toIndex != null) {
+          final res = executePlaylistMove(
+            pl.id,
+            action.fromIndex! - 1,
+            action.toIndex! - 1,
+          );
+          return (
+            ok: res.ok,
+            message: res.ok
+                ? trf('Reordered "{0}"', [pl.name])
+                : tr('Could not update playlist.'),
+            undo: res.undoToken != null ? () => undoPlaylistToken(res.undoToken!) : null,
+          );
+        }
+        final order = action.order;
+        if (order == null) {
           return (
             ok: false,
-            message: tr('Playlist already has fewer than 2 items.'),
+            message: tr('Could not update playlist.'),
             undo: null,
           );
         }
+        final res = executePlaylistSort(pl.id, order);
         return (
-          ok: true,
-          message: trf('Sorted "{0}"', [pl.name]),
-          undo: () => replacePlaylistEntries(pl.id, prevSnapshot),
+          ok: res.ok,
+          message: res.ok
+              ? trf('Sorted "{0}"', [pl.name])
+              : tr('Playlist already has fewer than 2 items.'),
+          undo: res.undoToken != null ? () => undoPlaylistToken(res.undoToken!) : null,
+        );
+      case RadioAiPlaylistActionKind.play:
+        final pl = _findPlaylistByName(action.targetPlaylist);
+        if (pl == null) {
+          return (
+            ok: false,
+            message: trf('Playlist "{0}" not found.', [action.targetPlaylist]),
+            undo: null,
+          );
+        }
+        final ok = await playPlaylist(pl.id);
+        return (
+          ok: ok,
+          message: ok
+              ? trf('Playing "{0}"', [pl.name])
+              : tr('Could not start playback.'),
+          undo: null,
+        );
+      case RadioAiPlaylistActionKind.sendToSpotifyQueue:
+        final pl = _findPlaylistByName(action.targetPlaylist);
+        if (pl == null) {
+          return (
+            ok: false,
+            message: trf('Playlist "{0}" not found.', [action.targetPlaylist]),
+            undo: null,
+          );
+        }
+        final qres = await sendPlaylistToSpotifyQueue(pl.id);
+        return (
+          ok: !qres.failed && qres.queued > 0,
+          message: qres.failed
+              ? trf('Queued {0}/{1} items on Spotify (stopped on error).', [
+                  qres.queued,
+                  qres.total,
+                ])
+              : trf('Added {0} items to Spotify Queue.', [qres.queued]),
+          undo: null,
+        );
+      case RadioAiPlaylistActionKind.undo:
+        final res = undoLastPlaylistCommand();
+        return (
+          ok: res.ok,
+          message: res.ok ? tr('Undone.') : tr(res.message),
+          undo: null,
         );
     }
   }
@@ -3769,15 +4268,39 @@ class RadioModel extends ChangeNotifier {
     return services.spotify.addToQueue(item.uri);
   }
 
+  /// Returns eligible Spotify track/episode count and skipped non-Spotify count.
+  ({int eligibleTotal, int batchCount, int skipped}) spotifyQueueSummary(
+    String playlistId,
+  ) {
+    final pl = _playlists.byId(playlistId);
+    if (pl == null) return (eligibleTotal: 0, batchCount: 0, skipped: 0);
+    var eligible = 0;
+    for (final e in pl.items) {
+      if (e.kind == AudioPlaylistEntryKind.streaming &&
+          e.streaming != null &&
+          e.streaming!.provider == StreamingProvider.spotify &&
+          (e.streaming!.uri.startsWith('spotify:track:') ||
+              e.streaming!.uri.startsWith('spotify:episode:'))) {
+        eligible++;
+      }
+    }
+    return (
+      eligibleTotal: eligible,
+      batchCount: eligible > 25 ? 25 : eligible,
+      skipped: pl.items.length - eligible,
+    );
+  }
+
   /// Sends up to 25 Spotify tracks/episodes from [playlistId] to Spotify Connect queue.
-  Future<({int queued, int total, bool failed})> sendPlaylistToSpotifyQueue(
+  Future<({int queued, int total, int eligibleTotal, bool failed})>
+  sendPlaylistToSpotifyQueue(
     String playlistId,
   ) async {
     final pl = _playlists.byId(playlistId);
     if (pl == null || !isSpotifyConnected) {
-      return (queued: 0, total: 0, failed: true);
+      return (queued: 0, total: 0, eligibleTotal: 0, failed: true);
     }
-    final uris = [
+    final allUris = [
       for (final e in pl.items)
         if (e.kind == AudioPlaylistEntryKind.streaming &&
             e.streaming != null &&
@@ -3785,17 +4308,30 @@ class RadioModel extends ChangeNotifier {
             (e.streaming!.uri.startsWith('spotify:track:') ||
                 e.streaming!.uri.startsWith('spotify:episode:')))
           e.streaming!.uri,
-    ].take(25).toList();
-    if (uris.isEmpty) return (queued: 0, total: 0, failed: false);
+    ];
+    final uris = allUris.take(25).toList();
+    if (uris.isEmpty) {
+      return (queued: 0, total: 0, eligibleTotal: 0, failed: false);
+    }
     var queued = 0;
     for (final uri in uris) {
       final ok = await services.spotify.addToQueue(uri);
       if (!ok) {
-        return (queued: queued, total: uris.length, failed: true);
+        return (
+          queued: queued,
+          total: uris.length,
+          eligibleTotal: allUris.length,
+          failed: true,
+        );
       }
       queued++;
     }
-    return (queued: queued, total: uris.length, failed: false);
+    return (
+      queued: queued,
+      total: uris.length,
+      eligibleTotal: allUris.length,
+      failed: false,
+    );
   }
 
   Future<bool> playStreamingItem(StreamingItem item) =>
@@ -3865,6 +4401,7 @@ class RadioModel extends ChangeNotifier {
   bool signOutSpotify() {
     services.spotify.invalidatePendingAuth();
     _externalMediaPollSeq++;
+    _externalMediaPollInFlight = false;
     final (next, saved) = services.streamingAuth.update(
       (c) => c.copyWith(
         spotifyAccessToken: '',
@@ -3984,4 +4521,59 @@ class ScheduleNotice {
   const ScheduleNotice(this.kind, this.message);
   final ScheduleNoticeKind kind;
   final String message;
+}
+
+/// Request parameters for balanced track/episode discovery in the Playlist Builder.
+class PlaylistSearchRequest {
+  const PlaylistSearchRequest({
+    this.targetPlaylistId,
+    this.artists = const [],
+    this.titles = const [],
+    this.genres = const [],
+    this.tracks = const [],
+    this.podcastQueries = const [],
+    this.streamingQueries = const [],
+    this.providers = const [],
+    this.limit = 15,
+  });
+
+  final String? targetPlaylistId;
+  final List<String> artists;
+  final List<String> titles;
+  final List<String> genres;
+  final List<RadioAiTrackSpec> tracks;
+  final List<String> podcastQueries;
+  final List<String> streamingQueries;
+  final List<String> providers;
+  final int limit;
+}
+
+/// One resolved candidate entry returned by [RadioModel.searchPlaylistCandidates].
+class PlaylistCandidate {
+  const PlaylistCandidate({
+    required this.entry,
+    required this.sourceLabel,
+    this.matchLabel = '',
+    this.alreadySaved = false,
+    this.isPublicCatalog = false,
+  });
+
+  final AudioPlaylistEntry entry;
+  final String sourceLabel;
+  final String matchLabel;
+  final bool alreadySaved;
+  final bool isPublicCatalog;
+}
+
+/// Aggregated result of a Playlist Builder candidate search.
+class PlaylistSearchResult {
+  const PlaylistSearchResult({
+    required this.candidates,
+    this.errors = const [],
+    this.usedPublicAppleCatalog = false,
+  });
+
+  final List<PlaylistCandidate> candidates;
+  final List<String> errors;
+  final bool usedPublicAppleCatalog;
 }

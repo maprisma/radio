@@ -195,11 +195,16 @@ class RadioAiPodcastAction {
 /// Action kinds Ask AI can propose for managing mixed user playlists.
 enum RadioAiPlaylistActionKind {
   create('create'),
-  rename('rename'),
-  delete('delete'),
   addItems('add_items'),
+  rename('rename'),
+  duplicate('duplicate'),
+  delete('delete'),
+  reorder('reorder'),
   removeItems('remove_items'),
-  reorder('reorder');
+  clear('clear'),
+  play('play'),
+  sendToSpotifyQueue('send_to_spotify_queue'),
+  undo('undo');
 
   const RadioAiPlaylistActionKind(this.wire);
   final String wire;
@@ -219,7 +224,9 @@ enum RadioAiPlaylistSortOrder {
   podcastsFirst('podcasts_first'),
   streamingFirst('streaming_first'),
   shortestFirst('shortest_first'),
-  longestFirst('longest_first');
+  longestFirst('longest_first'),
+  titleAsc('title_asc'),
+  artistAsc('artist_asc');
 
   const RadioAiPlaylistSortOrder(this.wire);
   final String wire;
@@ -234,8 +241,22 @@ enum RadioAiPlaylistSortOrder {
   }
 }
 
+/// Explicit artist + title pair requested by the user/AI for track search.
+class RadioAiTrackSpec {
+  const RadioAiTrackSpec({required this.artist, required this.title});
+  final String artist;
+  final String title;
+}
+
+/// Allowed provider tags inside `RadioAiPlaylistAction.providers`.
+const Set<String> radioAiAllowedPlaylistProviders = {
+  'spotify',
+  'apple_music',
+  'podcasts',
+};
+
 /// Validated, URL-free playlist management action proposed by Ask AI.
-/// The user must explicitly click Apply before any playlist is modified.
+/// The user must explicitly review/confirm before any playlist is modified.
 class RadioAiPlaylistAction {
   const RadioAiPlaylistAction({
     required this.kind,
@@ -243,10 +264,18 @@ class RadioAiPlaylistAction {
     this.name = '',
     this.targetPlaylist = '',
     this.newName = '',
+    this.artists = const [],
+    this.titles = const [],
+    this.genres = const [],
+    this.tracks = const [],
     this.podcastQueries = const [],
     this.streamingQueries = const [],
+    this.providers = const [],
+    this.limit = 15,
     this.itemTitles = const [],
     this.order,
+    this.fromIndex,
+    this.toIndex,
   });
 
   final RadioAiPlaylistActionKind kind;
@@ -254,10 +283,26 @@ class RadioAiPlaylistAction {
   final String name;
   final String targetPlaylist;
   final String newName;
+  final List<String> artists;
+  final List<String> titles;
+  final List<String> genres;
+  final List<RadioAiTrackSpec> tracks;
   final List<String> podcastQueries;
   final List<String> streamingQueries;
+  final List<String> providers;
+  final int limit;
   final List<String> itemTitles;
   final RadioAiPlaylistSortOrder? order;
+  final int? fromIndex;
+  final int? toIndex;
+
+  bool get hasSearchCriteria =>
+      artists.isNotEmpty ||
+      titles.isNotEmpty ||
+      genres.isNotEmpty ||
+      tracks.isNotEmpty ||
+      podcastQueries.isNotEmpty ||
+      streamingQueries.isNotEmpty;
 }
 
 /// Parsed Ask AI answer: bounded plain text plus strictly validated actions.
@@ -294,7 +339,15 @@ final RegExp _rawUrlStripRe = RegExp(
 final RegExp _controlCharsRe = RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]');
 final RegExp _inlineWhitespaceRe = RegExp(r'\s+');
 
+final RegExp _playlistUnsafeUriRe = RegExp(
+  r'(?:[a-z][a-z0-9+.-]*://|\bwww\.|\b(?:spotify|apple|file|javascript|data):)',
+  caseSensitive: false,
+);
+
 bool _containsRawUrl(String value) => _rawUrlDetectRe.hasMatch(value);
+
+bool _containsUnsafePlaylistUri(String value) =>
+    _rawUrlDetectRe.hasMatch(value) || _playlistUnsafeUriRe.hasMatch(value);
 
 String _clampSafe(String value, int maxChars) {
   if (value.length <= maxChars) return value;
@@ -501,9 +554,9 @@ RadioAiAnswer parseRadioAiResponse(String raw, {String helperName = ''}) {
 
         String cleanField(Object? rawVal, {int max = 80}) {
           if (rawVal is! String) return '';
-          if (_containsRawUrl(rawVal)) return '';
+          if (_containsUnsafePlaylistUri(rawVal)) return '';
           final cleaned = _cleanInline(rawVal, max);
-          return _containsRawUrl(cleaned) ? '' : cleaned;
+          return _containsUnsafePlaylistUri(cleaned) ? '' : cleaned;
         }
 
         List<String> cleanList(Object? rawVal, {required int maxItems}) {
@@ -518,11 +571,35 @@ RadioAiAnswer parseRadioAiResponse(String raw, {String helperName = ''}) {
           return List.unmodifiable(out);
         }
 
+        int? readPosInt(Object? rawVal) {
+          if (rawVal is bool || rawVal is! int) return null;
+          return rawVal >= 1 ? rawVal : null;
+        }
+
         final name = cleanField(item['name']);
         final target = cleanField(
           item['targetPlaylist'] ?? item['target_playlist'] ?? item['target'],
         );
         final newName = cleanField(item['newName'] ?? item['new_name']);
+        final artists = cleanList(item['artists'], maxItems: 10);
+        final titles = cleanList(item['titles'], maxItems: 20);
+        final genres = cleanList(item['genres'], maxItems: 10);
+        final tracks = <RadioAiTrackSpec>[];
+        final rawTracks = item['tracks'];
+        if (rawTracks is List) {
+          final seenTracks = <String>{};
+          for (final trItem in rawTracks) {
+            if (tracks.length >= 20) break;
+            if (trItem is! Map) continue;
+            final a = cleanField(trItem['artist'], max: 80);
+            final t = cleanField(trItem['title'], max: 80);
+            if (a.isEmpty || t.isEmpty) continue;
+            final k = '${a.toLowerCase()}\u0000${t.toLowerCase()}';
+            if (seenTracks.add(k)) {
+              tracks.add(RadioAiTrackSpec(artist: a, title: t));
+            }
+          }
+        }
         final podQs = cleanList(
           item['podcastQueries'] ?? item['podcast_queries'],
           maxItems: 5,
@@ -531,34 +608,73 @@ RadioAiAnswer parseRadioAiResponse(String raw, {String helperName = ''}) {
           item['streamingQueries'] ?? item['streaming_queries'],
           maxItems: 5,
         );
+        final providers = <String>[];
+        final rawProviders = item['providers'];
+        if (rawProviders is List) {
+          final seenProv = <String>{};
+          for (final pItem in rawProviders) {
+            if (pItem is! String) continue;
+            final norm = pItem.trim().toLowerCase();
+            if (radioAiAllowedPlaylistProviders.contains(norm) &&
+                seenProv.add(norm)) {
+              providers.add(norm);
+            }
+          }
+        }
+        final rawLimit = item['limit'];
+        final limit = (rawLimit is int && rawLimit >= 1)
+            ? rawLimit.clamp(1, 30)
+            : 15;
         final itemTitles = cleanList(
           item['itemTitles'] ?? item['item_titles'],
-          maxItems: 10,
+          maxItems: 20,
         );
         final order = RadioAiPlaylistSortOrder.fromWire(item['order']);
+        final fromIdx = readPosInt(item['fromIndex'] ?? item['from_index']);
+        final toIdx = readPosInt(item['toIndex'] ?? item['to_index']);
+        final hasMove = fromIdx != null && toIdx != null;
+        final badMove = (fromIdx != null) != (toIdx != null) ||
+            (order != null && hasMove);
+        if (badMove) continue;
 
         final valid = switch (kind) {
-          RadioAiPlaylistActionKind.create => name.isNotEmpty,
+          RadioAiPlaylistActionKind.create => true,
+          RadioAiPlaylistActionKind.addItems => true,
           RadioAiPlaylistActionKind.rename =>
             target.isNotEmpty && newName.isNotEmpty,
+          RadioAiPlaylistActionKind.duplicate => target.isNotEmpty,
           RadioAiPlaylistActionKind.delete => target.isNotEmpty,
-          RadioAiPlaylistActionKind.addItems =>
-            target.isNotEmpty && (podQs.isNotEmpty || streamQs.isNotEmpty),
-          RadioAiPlaylistActionKind.removeItems =>
-            target.isNotEmpty && itemTitles.isNotEmpty,
+          RadioAiPlaylistActionKind.clear => target.isNotEmpty,
+          RadioAiPlaylistActionKind.play => target.isNotEmpty,
+          RadioAiPlaylistActionKind.sendToSpotifyQueue => target.isNotEmpty,
+          RadioAiPlaylistActionKind.removeItems => target.isNotEmpty,
           RadioAiPlaylistActionKind.reorder =>
-            target.isNotEmpty && order != null,
+            target.isNotEmpty && (order != null || hasMove),
+          RadioAiPlaylistActionKind.undo => true,
         };
         if (!valid) continue;
 
         final effectiveLabel = switch (kind) {
-          RadioAiPlaylistActionKind.create => 'Create "$name"',
+          RadioAiPlaylistActionKind.create =>
+            name.isNotEmpty ? 'Create "$name"' : 'Create playlist',
           RadioAiPlaylistActionKind.rename => 'Rename "$target" → "$newName"',
+          RadioAiPlaylistActionKind.duplicate =>
+            newName.isNotEmpty
+                ? 'Duplicate "$target" → "$newName"'
+                : 'Duplicate "$target"',
           RadioAiPlaylistActionKind.delete => 'Delete "$target"',
-          RadioAiPlaylistActionKind.addItems => 'Add to "$target"',
+          RadioAiPlaylistActionKind.clear => 'Clear "$target"',
+          RadioAiPlaylistActionKind.play => 'Play "$target"',
+          RadioAiPlaylistActionKind.sendToSpotifyQueue =>
+            'Send "$target" to Spotify Queue',
+          RadioAiPlaylistActionKind.addItems =>
+            target.isNotEmpty ? 'Add to "$target"' : 'Add music to playlist',
           RadioAiPlaylistActionKind.removeItems => 'Remove from "$target"',
           RadioAiPlaylistActionKind.reorder =>
-            'Sort "$target" (${order!.wire.replaceAll('_', ' ')})',
+            order != null
+                ? 'Sort "$target" (${order.wire.replaceAll('_', ' ')})'
+                : 'Move item $fromIdx to $toIdx in "$target"',
+          RadioAiPlaylistActionKind.undo => 'Undo last playlist change',
         };
         playlistActions.add(
           RadioAiPlaylistAction(
@@ -567,10 +683,18 @@ RadioAiAnswer parseRadioAiResponse(String raw, {String helperName = ''}) {
             name: name,
             targetPlaylist: target,
             newName: newName,
+            artists: artists,
+            titles: titles,
+            genres: genres,
+            tracks: List.unmodifiable(tracks),
             podcastQueries: podQs,
             streamingQueries: streamQs,
+            providers: List.unmodifiable(providers),
+            limit: limit,
             itemTitles: itemTitles,
             order: order,
+            fromIndex: fromIdx,
+            toIndex: toIdx,
           ),
         );
       }
@@ -847,13 +971,16 @@ String buildRadioAiPrompt({
     ..writeln('  ],')
     ..writeln('  "playlistActions": [')
     ..writeln(
-      '    {"action": "create", "label": "Create Morning Mix", "name": "Morning Mix", "podcastQueries": ["daily science news"], "streamingQueries": ["calm jazz"]}',
+      '    {"action": "create", "name": "Evening Classics", "artists": ["Pink Floyd", "Dire Straits"], "titles": ["Sultans of Swing"], "genres": ["Progressive Rock"], "tracks": [{"artist": "Pink Floyd", "title": "Time"}], "providers": ["spotify", "apple_music"], "limit": 20}',
     )
     ..writeln('  ]')
     ..writeln('}')
     ..writeln('```')
     ..writeln(
-      '- Allowed playlistActions.action values: "create" (name, optional podcastQueries/streamingQueries), "rename" (targetPlaylist, newName), "delete" (targetPlaylist), "add_items" (targetPlaylist, podcastQueries/streamingQueries), "remove_items" (targetPlaylist, itemTitles), "reorder" (targetPlaylist, order: "podcasts_first"|"streaming_first"|"shortest_first"|"longest_first").',
+      '- Allowed playlistActions.action values: "create" (optional name, artists, titles, genres, tracks, podcastQueries, streamingQueries, providers, limit 1..30), "add_items" (targetPlaylist + optional criteria), "rename" (targetPlaylist, newName), "duplicate" (targetPlaylist, optional newName), "delete" (targetPlaylist), "clear" (targetPlaylist), "remove_items" (targetPlaylist, optional itemTitles), "reorder" (targetPlaylist, either order: "podcasts_first"|"streaming_first"|"shortest_first"|"longest_first"|"title_asc"|"artist_asc" OR 1-based fromIndex and toIndex), "play" (targetPlaylist), "send_to_spotify_queue" (targetPlaylist), "undo".',
+    )
+    ..writeln(
+      '- Allowed playlistActions.providers values: "spotify", "apple_music", "podcasts". Never emit URLs, spotify: URIs, or apple: URIs.',
     )
     ..writeln(
       '- Allowed topicSearches.language and podcastSearches.language values: "", "de", "en", "fr".',

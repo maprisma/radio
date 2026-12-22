@@ -18,6 +18,10 @@
 
 ## Features
 
+- **Playlist Builder & Remote Playback (`v1.0.0`)**:
+  - **Interactive Playlist Builder & Preview**: Build or extend mixed playlists visually with zero outbound requests on open — add artist, title, genre, keyword, or podcast criteria, run **Search & Preview** / **Search more** across RSS podcasts, Spotify, and the public iTunes/Apple Music catalog, toggle candidates, and save atomically with compare-and-undo.
+  - **Full Playlist Controls**: Duplicate, clear, multi-select remove, move up/down, and sort (`Podcasts first`, `Streaming first`, `Shortest`/`Longest`, `Title A–Z`, `Artist A–Z`), all backed by revision-checked Undo.
+  - **Remote Playback Guide (Linux & Windows)**: Built-in guide for browser web players, Cider, the official Apple Music app on Windows (SMTC), and Spotify Desktop App, with automatic provider detection from media metadata URLs and artwork hosts.
 - **Mixed Audio Playlists, Streaming & Colorful Widget Player (`v0.13.0`)**:
   - **Unified Mixed Playlists (`Library › Playlists`)**: Create and drag-reorder playlists (`playlists.json`, private `0600` atomic storage, cross-provider dedupe) combining RSS podcast episodes, Spotify tracks/episodes, Apple Music, and Amazon Music links with auto-advance on EOF, sort options (`Podcasts first`, `Streaming first`, `Shortest`/`Longest`), **Send to Spotify Queue**, and a **Playlists** filter chip right inside the Widget Player.
   - **Spotify Podcasts & Queue**: Added `user-read-playback-position` OAuth scope, podcast **Episodes** search & saved episodes, expandable **Show episodes**, `additional_types=track,episode` now-playing parsing, and one-click `+Q` / `+PL` buttons.

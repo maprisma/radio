@@ -12,7 +12,9 @@ import 'ai_destination.dart';
 import 'guide_updates_section.dart';
 import 'radio_model.dart';
 import 'streaming/media_bridge.dart';
+import 'streaming/remote_playback_guide.dart';
 import 'streaming/spotify_client.dart';
+import 'streaming/streaming_view.dart';
 import 'widget_background.dart';
 
 /// Maprisma-standard settings page for Maprisma Radio.
@@ -1464,152 +1466,289 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
     );
 
     final sectionMusic = SettingsSection(
-      title: tr('Music Services'),
       children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.graphic_eq_rounded, size: 18),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Spotify',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      if (model.isSpotifyConnected)
-                        Chip(
-                          label: Text(tr('Connected')),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    key: const ValueKey('settings-spotify-client-id'),
-                    controller: _spotifyClientIdCtrl,
-                    decoration: InputDecoration(
-                      labelText: tr('Spotify Client ID'),
-                      hintText: tr('Enter your Spotify app Client ID for PKCE sign-in'),
-                      helperText: tr(
-                        'Personal Tier requires Spotify Premium. Add the Redirect URI below in your Spotify Dashboard:',
-                      ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 440),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.help_outline_rounded,
+                      size: 18,
+                      color: scheme.primary,
                     ),
-                    onChanged: (v) {
-                      if (widget.model.isSpotifyConnected) return;
-                      widget.model.services.streamingAuth.update(
-                        (c) => c.copyWith(spotifyClientId: v.trim()),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: SelectableText(
-                          SpotifyClient.preferredRedirectUri,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            tr('How to use browser & remote player apps'),
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: tr('Copy Redirect URI'),
-                        icon: const Icon(Icons.copy_rounded, size: 16),
-                        onPressed: () {
-                          unawaited(
-                            Clipboard.setData(
-                              const ClipboardData(
-                                text: SpotifyClient.preferredRedirectUri,
-                              ),
+                          const SizedBox(height: 2),
+                          Text(
+                            tr(
+                              'Step-by-step guide for playing Apple Music, Spotify & Amazon Music playlist titles.',
                             ),
-                          );
-                          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                            SnackBar(
-                              content: Text(tr('Copied Redirect URI')),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
                             ),
-                          );
-                        },
-                      ),
-                    ],
-                  ),
-                  if (_spotifyAuthError != null) ...[
-                    const SizedBox(height: 6),
-                    Semantics(
-                      container: true,
-                      liveRegion: true,
-                      child: Text(
-                        _spotifyAuthError!,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: scheme.error,
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
-                  const SizedBox(height: 8),
+                ),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey('settings-music-guide-btn'),
+                icon: const Icon(Icons.menu_book_rounded, size: 16),
+                label: Text(tr('Open guide')),
+                onPressed: () => unawaited(
+                  showRemotePlaybackGuideDialog(context),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const Icon(Icons.music_note_rounded, size: 18),
+                      Text(
+                        'Apple Music',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      ServiceStatusBadge(
+                        level: model.isAppleMusicConnected
+                            ? ServiceStatusLevel.full
+                            : ServiceStatusLevel.partial,
+                        label: model.isAppleMusicConnected
+                            ? tr('Connected · Private library')
+                            : model.isAppleMusicCatalogConfigured
+                            ? tr('Catalog API only')
+                            : tr('Search ready · External player'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    tr(
+                      'Search Apple Music songs and build AI playlists immediately — no login inside this app is required. Because Apple DRM-protects streams, clicking Play opens full songs in your signed-in browser or a desktop player app (browser sign-in is private and does not change the badge above).',
+                    ),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      FilledButton.icon(
-                        key: const ValueKey('settings-spotify-signin'),
-                        icon: _spotifySigningIn
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.login_rounded, size: 16),
-                        label: Text(tr('Sign in with Spotify (PKCE)')),
-                        onPressed: _spotifySigningIn
-                            ? null
-                            : () async {
-                                final id = _spotifyClientIdCtrl.text.trim();
-                                setState(() {
-                                  _spotifySigningIn = true;
-                                  _spotifyAuthError = null;
-                                });
-                                try {
-                                  await model.signInSpotify(
-                                    id,
-                                    (url) => openExternalStreamingUri(url.toString()),
-                                  );
-                                } on Object catch (e) {
-                                  if (mounted) {
-                                    setState(() => _spotifyAuthError = '$e');
-                                  }
-                                } finally {
-                                  if (mounted) {
-                                    setState(() => _spotifySigningIn = false);
-                                  }
-                                }
-                              },
-                      ),
-                      if (model.isSpotifyConnected)
-                        OutlinedButton.icon(
-                          key: const ValueKey('settings-spotify-signout'),
-                          icon: const Icon(Icons.logout_rounded, size: 16),
-                          label: Text(tr('Sign out')),
-                          onPressed: () {
-                            final ok = model.signOutSpotify();
-                            if (!ok && mounted) {
-                              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    tr('Could not clear Apple Music tokens')
-                                        .replaceAll('Apple Music', 'Spotify'),
-                                  ),
-                                ),
-                              );
-                            }
-                          },
+                      FilledButton.tonalIcon(
+                        key: const ValueKey('settings-apple-open-web'),
+                        icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                        label: Text(tr('Open Apple Music in browser')),
+                        onPressed: () => unawaited(
+                          openExternalStreamingUri('https://music.apple.com'),
                         ),
+                      ),
+                      if (Platform.isWindows)
+                        OutlinedButton.icon(
+                          key: const ValueKey('settings-apple-open-store'),
+                          icon: const Icon(Icons.download_rounded, size: 16),
+                          label: Text(tr('Apple Music App (Microsoft Store)')),
+                          onPressed: () => unawaited(
+                            openExternalStreamingUri(
+                              'https://apps.microsoft.com/detail/9pfhdd62mxs1',
+                            ),
+                          ),
+                        ),
+                      OutlinedButton.icon(
+                        key: const ValueKey('settings-apple-open-cider'),
+                        icon: const Icon(
+                          Icons.desktop_windows_rounded,
+                          size: 16,
+                        ),
+                        label: Text(
+                          Platform.isWindows
+                              ? tr('Cider (Linux & Windows)')
+                              : tr('Get Cider (Apple Music player)'),
+                        ),
+                        onPressed: () => unawaited(
+                          openExternalStreamingUri('https://cider.sh'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    Platform.isWindows
+                        ? tr(
+                            'Best experience: sign in to the free official Apple Music app from the Microsoft Store, Cider, or music.apple.com in your browser. Playback controls sync automatically via Windows SMTC.',
+                          )
+                        : tr(
+                            'Best experience on Linux: use Cider (paid desktop Apple Music client with full subscription playback and MPRIS controls) or stay signed in at music.apple.com in your browser.',
+                          ),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  ExpansionTile(
+                    key: const ValueKey('settings-apple-advanced'),
+                    initiallyExpanded: model.isAppleMusicCatalogConfigured,
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(top: 6, bottom: 2),
+                    shape: const Border(),
+                    collapsedShape: const Border(),
+                    title: Text(
+                      tr('Advanced: Personal library tokens (optional)'),
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    subtitle: Text(
+                      tr(
+                        'Only needed if you have an Apple Developer token to load private playlists.',
+                      ),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    children: [
+                      TextField(
+                        key: const ValueKey('settings-apple-dev-token'),
+                        controller: _appleDevTokenCtrl,
+                        obscureText: !_showAppleDevToken,
+                        decoration: InputDecoration(
+                          labelText: tr('Developer Token (JWT)'),
+                          helperText: tr(
+                            'Optional advanced setup: requires an Apple Developer Program MusicKit JWT (ES256).',
+                          ),
+                          suffixIcon: IconButton(
+                            tooltip: _showAppleDevToken
+                                ? tr('Hide token')
+                                : tr('Show token'),
+                            icon: Icon(
+                              _showAppleDevToken
+                                  ? Icons.visibility_off_rounded
+                                  : Icons.visibility_rounded,
+                              size: 18,
+                            ),
+                            onPressed: () => setState(
+                              () => _showAppleDevToken = !_showAppleDevToken,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        key: const ValueKey('settings-apple-user-token'),
+                        controller: _appleUserTokenCtrl,
+                        obscureText: !_showAppleUserToken,
+                        decoration: InputDecoration(
+                          labelText: tr('Music User Token'),
+                          helperText: tr(
+                            'Optional: required only for your personal Apple Music library playlists.',
+                          ),
+                          suffixIcon: IconButton(
+                            tooltip: _showAppleUserToken
+                                ? tr('Hide token')
+                                : tr('Show token'),
+                            icon: Icon(
+                              _showAppleUserToken
+                                  ? Icons.visibility_off_rounded
+                                  : Icons.visibility_rounded,
+                              size: 18,
+                            ),
+                            onPressed: () => setState(
+                              () => _showAppleUserToken = !_showAppleUserToken,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.icon(
+                              key: const ValueKey('settings-apple-save'),
+                              icon: const Icon(Icons.save_rounded, size: 16),
+                              label: Text(tr('Save')),
+                              onPressed: () {
+                                final ok = model.saveAppleMusicTokens(
+                                  developerToken: _appleDevTokenCtrl.text,
+                                  userToken: _appleUserTokenCtrl.text,
+                                );
+                                ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      ok
+                                          ? tr('Apple Music tokens saved')
+                                          : tr(
+                                              'Could not save Apple Music tokens',
+                                            ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                            if (model.isAppleMusicCatalogConfigured)
+                              OutlinedButton.icon(
+                                key: const ValueKey('settings-apple-signout'),
+                                icon: const Icon(
+                                  Icons.logout_rounded,
+                                  size: 16,
+                                ),
+                                label: Text(tr('Sign out')),
+                                onPressed: () {
+                                  _appleDevTokenCtrl.clear();
+                                  _appleUserTokenCtrl.clear();
+                                  final ok = model.signOutAppleMusic();
+                                  if (!ok && mounted) {
+                                    ScaffoldMessenger.maybeOf(
+                                      context,
+                                    )?.showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          tr(
+                                            'Could not clear Apple Music tokens',
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                },
+                              ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ],
@@ -1617,126 +1756,274 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
             ),
             const Divider(height: 1),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.album_rounded, size: 18),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Apple Music',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      if (model.isAppleMusicConnected)
-                        Chip(
-                          label: Text(tr('Connected')),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    key: const ValueKey('settings-apple-dev-token'),
-                    controller: _appleDevTokenCtrl,
-                    obscureText: !_showAppleDevToken,
-                    decoration: InputDecoration(
-                      labelText: tr('Developer Token (JWT)'),
-                      helperText: tr(
-                        'Optional advanced setup: requires an Apple Developer Program MusicKit JWT (ES256).',
-                      ),
-                      suffixIcon: IconButton(
-                        tooltip: _showAppleDevToken
-                            ? tr('Hide token')
-                            : tr('Show token'),
-                        icon: Icon(
-                          _showAppleDevToken
-                              ? Icons.visibility_off_rounded
-                              : Icons.visibility_rounded,
-                          size: 18,
-                        ),
-                        onPressed: () => setState(
-                          () => _showAppleDevToken = !_showAppleDevToken,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    key: const ValueKey('settings-apple-user-token'),
-                    controller: _appleUserTokenCtrl,
-                    obscureText: !_showAppleUserToken,
-                    decoration: InputDecoration(
-                      labelText: tr('Music User Token'),
-                      helperText: tr(
-                        'Optional: required only for your personal Apple Music library playlists.',
-                      ),
-                      suffixIcon: IconButton(
-                        tooltip: _showAppleUserToken
-                            ? tr('Hide token')
-                            : tr('Show token'),
-                        icon: Icon(
-                          _showAppleUserToken
-                              ? Icons.visibility_off_rounded
-                              : Icons.visibility_rounded,
-                          size: 18,
-                        ),
-                        onPressed: () => setState(
-                          () => _showAppleUserToken = !_showAppleUserToken,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
-                    runSpacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      FilledButton.icon(
-                        key: const ValueKey('settings-apple-save'),
-                        icon: const Icon(Icons.save_rounded, size: 16),
-                        label: Text(tr('Save')),
-                        onPressed: () {
-                          final ok = model.saveAppleMusicTokens(
-                            developerToken: _appleDevTokenCtrl.text,
-                            userToken: _appleUserTokenCtrl.text,
-                          );
-                          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                ok
-                                    ? tr('Apple Music tokens saved')
-                                    : tr('Could not save Apple Music tokens'),
+                      const Icon(Icons.graphic_eq_rounded, size: 18),
+                      Text(
+                        'Spotify',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      ServiceStatusBadge(
+                        level: model.isSpotifyConnected
+                            ? ServiceStatusLevel.full
+                            : ServiceStatusLevel.none,
+                        label: model.isSpotifyConnected
+                            ? tr('Connected · Remote control')
+                            : tr('Links only · Not connected'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    tr(
+                      'Without sign-in: paste Spotify links and control the Spotify desktop app or browser automatically. With sign-in below: search Spotify, browse your playlists & podcasts, build AI playlists, and send tracks to Spotify Queue (direct playback control requires Spotify Premium and an open Spotify player).',
+                    ),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (!model.isSpotifyConnected) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        FilledButton.tonalIcon(
+                          key: const ValueKey('settings-spotify-open-web'),
+                          icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                          label: Text(tr('Open Spotify in browser')),
+                          onPressed: () => unawaited(
+                            openExternalStreamingUri('https://open.spotify.com'),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          key: const ValueKey('settings-spotify-get-app'),
+                          icon: const Icon(Icons.download_rounded, size: 16),
+                          label: Text(tr('Get Spotify Desktop App')),
+                          onPressed: () => unawaited(
+                            openExternalStreamingUri(
+                              'https://www.spotify.com/download',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 4),
+                  ExpansionTile(
+                    key: const ValueKey('settings-spotify-advanced'),
+                    initiallyExpanded:
+                        model.isSpotifyConnected ||
+                        _spotifyClientIdCtrl.text.trim().isNotEmpty,
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(top: 6, bottom: 2),
+                    shape: const Border(),
+                    collapsedShape: const Border(),
+                    title: Text(
+                      tr('Connect Spotify account (advanced setup)'),
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    subtitle: Text(
+                      tr(
+                        'Direct playback control requires Spotify Premium and a free Spotify Dashboard app.',
+                      ),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    children: [
+                      if (!model.isSpotifyConnected) ...[
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: OutlinedButton.icon(
+                            key: const ValueKey('settings-spotify-dashboard'),
+                            icon: const Icon(Icons.dashboard_rounded, size: 16),
+                            label: Text(tr('Open Spotify Dashboard')),
+                            onPressed: () => unawaited(
+                              openExternalStreamingUri(
+                                'https://developer.spotify.com/dashboard',
                               ),
                             ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      Text(
+                        tr(
+                          'To connect your account: create a free app in Spotify Dashboard, add the Redirect URI below, paste the Client ID, and click Sign in.',
+                        ),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        key: const ValueKey('settings-spotify-client-id'),
+                        controller: _spotifyClientIdCtrl,
+                        decoration: InputDecoration(
+                          labelText: tr('Spotify Client ID'),
+                          hintText: tr(
+                            'Enter your Spotify app Client ID for PKCE sign-in',
+                          ),
+                        ),
+                        onChanged: (v) {
+                          setState(() {});
+                          if (widget.model.isSpotifyConnected) return;
+                          widget.model.services.streamingAuth.update(
+                            (c) => c.copyWith(spotifyClientId: v.trim()),
                           );
                         },
                       ),
-                      if (model.isAppleMusicCatalogConfigured)
-                        OutlinedButton.icon(
-                          key: const ValueKey('settings-apple-signout'),
-                          icon: const Icon(Icons.logout_rounded, size: 16),
-                          label: Text(tr('Sign out')),
-                          onPressed: () {
-                            _appleDevTokenCtrl.clear();
-                            _appleUserTokenCtrl.clear();
-                            final ok = model.signOutAppleMusic();
-                            if (!ok && mounted) {
-                              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    tr('Could not clear Apple Music tokens'),
-                                  ),
-                                ),
-                              );
-                            }
-                          },
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerLowest,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: scheme.outline.withValues(alpha: 0.45),
+                          ),
                         ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: SelectableText(
+                                SpotifyClient.preferredRedirectUri,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontFamily:
+                                      theme
+                                          .extension<MaprismaStyleExtension>()
+                                          ?.monoFontFamily ??
+                                      'monospace',
+                                  color: scheme.onSurface,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: tr('Copy Redirect URI'),
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.copy_rounded, size: 16),
+                              onPressed: () {
+                                unawaited(
+                                  Clipboard.setData(
+                                    const ClipboardData(
+                                      text: SpotifyClient.preferredRedirectUri,
+                                    ),
+                                  ),
+                                );
+                                ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                                  SnackBar(
+                                    content: Text(tr('Copied Redirect URI')),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_spotifyAuthError != null) ...[
+                        const SizedBox(height: 6),
+                        Semantics(
+                          container: true,
+                          liveRegion: true,
+                          child: Text(
+                            _spotifyAuthError!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.error,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.icon(
+                              key: const ValueKey('settings-spotify-signin'),
+                              icon: _spotifySigningIn
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.login_rounded, size: 16),
+                              label: Text(tr('Sign in with Spotify')),
+                              onPressed:
+                                  _spotifySigningIn ||
+                                      _spotifyClientIdCtrl.text.trim().isEmpty
+                                  ? null
+                                  : () async {
+                                      final id = _spotifyClientIdCtrl.text
+                                          .trim();
+                                      setState(() {
+                                        _spotifySigningIn = true;
+                                        _spotifyAuthError = null;
+                                      });
+                                      try {
+                                        await model.signInSpotify(
+                                          id,
+                                          (url) => openExternalStreamingUri(
+                                            url.toString(),
+                                          ),
+                                        );
+                                      } on Object catch (e) {
+                                        if (mounted) {
+                                          setState(
+                                            () => _spotifyAuthError = '$e',
+                                          );
+                                        }
+                                      } finally {
+                                        if (mounted) {
+                                          setState(
+                                            () => _spotifySigningIn = false,
+                                          );
+                                        }
+                                      }
+                                    },
+                            ),
+                            if (model.isSpotifyConnected)
+                              OutlinedButton.icon(
+                                key: const ValueKey('settings-spotify-signout'),
+                                icon: const Icon(
+                                  Icons.logout_rounded,
+                                  size: 16,
+                                ),
+                                label: Text(tr('Sign out')),
+                                onPressed: () {
+                                  final ok = model.signOutSpotify();
+                                  if (!ok && mounted) {
+                                    ScaffoldMessenger.maybeOf(
+                                      context,
+                                    )?.showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          tr('Could not clear Spotify tokens'),
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                },
+                              ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ],
@@ -1854,7 +2141,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
                 children: [
                   SizedBox(
                     key: const ValueKey('settings-sidebar-nav'),
-                    width: 214,
+                    width: 236,
                     child: ListView(
                       padding: const EdgeInsets.fromLTRB(12, 8, 8, 16),
                       children: [

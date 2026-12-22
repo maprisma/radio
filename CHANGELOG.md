@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0 — 2026-12-22
+
+- **Interactive Playlist Builder & Preview:** added `PlaylistBuilderDialog` with zero outbound requests on open, explicit **Search & Preview** and **Search more** (preserving existing candidate selections), multi-criteria filtering (artist, title, genre, keywords, podcast), public iTunes/Apple Music catalog & Spotify track search fallback, and atomic save with compare-and-undo tokens.
+- **Expanded Playlist Management:** added playlist duplication, clear playlist, multi-select item removal with confirmation, `Title A–Z` and `Artist A–Z` deterministic sorting, move up/down controls, and revision-checked compare-and-undo across all playlist mutations.
+- **Remote Playback Guide & Streaming Polish:** added step-by-step Linux & Windows Remote Playback Guide (browser web players, Cider, official Apple Music app on Windows via SMTC, Spotify Desktop App), improved `detectProviderFromPlayer` with metadata URL & artwork CDN host detection, and clearer Spotify Queue / Settings error guidance.
+- **Windows Release Build:** build `smtc_bridge` with C++20 for MSVC `<coroutine>` compatibility (`Maprisma-Audio-Atlas-Windows-x64.zip`).
+- **Translations & Tests:** verified all 8 translation catalogs (`981 keys, 0 problems`), 366 core Dart tests, and 149 Flutter widget tests.
+
 ## 0.13.0 — 2026-12-22
 
 - **Unified Mixed Audio Playlists:** added private `0600` atomic `playlists.json` store (`O_NOFOLLOW`, 4 MiB cap) combining RSS podcast episodes, Spotify tracks/episodes, Apple Music, and Amazon Music links with drag-to-reorder, sorting (`podcasts_first`, `streaming_first`, `shortest_first`, `longest_first`), auto-advance on local EOF, cross-provider deduplication (`streaming:<provider>:<kind>:<id>`), **Send to Spotify Queue**, **Playlists** filter chip in Widget Player, and Undo support.

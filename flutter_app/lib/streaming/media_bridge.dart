@@ -72,8 +72,43 @@ class ExternalMediaState {
       );
 }
 
-/// Maps a player bus name / app ID to a [StreamingProvider].
-StreamingProvider detectProviderFromPlayer(String playerName) {
+StreamingProvider? _providerFromMetadataUrl(
+  String? raw, {
+  required bool allowArtworkCdn,
+}) {
+  if (raw == null) return null;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+    return null;
+  }
+  final host = uri.host.toLowerCase();
+  if (host.isEmpty) return null;
+  if (host == 'music.apple.com' ||
+      host == 'beta.music.apple.com' ||
+      (allowArtworkCdn &&
+          (host == 'mzstatic.com' || host.endsWith('.mzstatic.com')))) {
+    return StreamingProvider.appleMusic;
+  }
+  if (host == 'open.spotify.com' ||
+      host == 'play.spotify.com' ||
+      (allowArtworkCdn && (host == 'scdn.co' || host.endsWith('.scdn.co')))) {
+    return StreamingProvider.spotify;
+  }
+  if (!allowArtworkCdn && host.startsWith('music.amazon.')) {
+    return StreamingProvider.amazonMusic;
+  }
+  return null;
+}
+
+/// Maps a player bus name / app ID (plus optional metadata URL/artwork host)
+/// to a [StreamingProvider].
+StreamingProvider detectProviderFromPlayer(
+  String playerName, {
+  String? url,
+  String? artworkUrl,
+}) {
   final lower = playerName.toLowerCase();
   if (lower.contains('spotify') || lower.contains('librespot')) {
     return StreamingProvider.spotify;
@@ -86,7 +121,9 @@ StreamingProvider detectProviderFromPlayer(String playerName) {
   if (lower.contains('amazon')) {
     return StreamingProvider.amazonMusic;
   }
-  return StreamingProvider.mpris;
+  return _providerFromMetadataUrl(url, allowArtworkCdn: false) ??
+      _providerFromMetadataUrl(artworkUrl, allowArtworkCdn: true) ??
+      StreamingProvider.mpris;
 }
 
 /// Opens a validated `https://`, `http://`, `spotify:`, or `apple:` URI in the OS handler.
@@ -192,7 +229,7 @@ class UniversalMediaBridge {
             player,
             'metadata',
             '--format',
-            '{{status}}\t{{title}}\t{{artist}}\t{{album}}\t{{mpris:artUrl}}\t{{mpris:trackid}}',
+            '{{status}}\t{{title}}\t{{artist}}\t{{album}}\t{{mpris:artUrl}}\t{{mpris:trackid}}\t{{xesam:url}}',
           ]).timeout(const Duration(seconds: 2));
           if (metaRes.exitCode == 0) {
             final parts = (metaRes.stdout as String).trimRight().split('\t');
@@ -204,10 +241,15 @@ class UniversalMediaBridge {
               final album = parts.length > 3 ? parts[3].trim() : '';
               final art = parts.length > 4 ? parts[4].trim() : '';
               final trackId = parts.length > 5 ? parts[5].trim() : '';
+              final mediaUrl = parts.length > 6 ? parts[6].trim() : '';
               final state = ExternalMediaState(
                 playerName: player,
                 playerIdentity: player.split('.').first,
-                provider: detectProviderFromPlayer(player),
+                provider: detectProviderFromPlayer(
+                  player,
+                  url: mediaUrl,
+                  artworkUrl: art,
+                ),
                 status: status.isEmpty ? 'Paused' : status,
                 title: title.isEmpty ? player : title,
                 artist: artist,
@@ -264,13 +306,18 @@ class UniversalMediaBridge {
         final artist = extractGVariantString(raw, 'xesam:artist');
         final album = extractGVariantString(raw, 'xesam:album');
         final art = extractGVariantString(raw, 'mpris:artUrl');
+        final mediaUrl = extractGVariantString(raw, 'xesam:url');
         final resolvedStatus = status.isEmpty ? 'Paused' : status;
         if (title.isEmpty && resolvedStatus.toLowerCase() == 'stopped') continue;
         final shortName = bus.replaceFirst('org.mpris.MediaPlayer2.', '');
         final state = ExternalMediaState(
           playerName: shortName,
           playerIdentity: shortName.split('.').first,
-          provider: detectProviderFromPlayer(shortName),
+          provider: detectProviderFromPlayer(
+            shortName,
+            url: mediaUrl,
+            artworkUrl: art,
+          ),
           status: resolvedStatus,
           title: title.isEmpty ? shortName : title,
           artist: artist,
@@ -342,7 +389,7 @@ class UniversalMediaBridge {
       return ExternalMediaState(
         playerName: player,
         playerIdentity: player,
-        provider: detectProviderFromPlayer(player),
+        provider: detectProviderFromPlayer(player, artworkUrl: art),
         status: (map['status'] as String? ?? 'Paused').trim(),
         title: title,
         artist: (map['artist'] as String? ?? '').trim(),
