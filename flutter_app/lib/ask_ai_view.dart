@@ -7,6 +7,7 @@ import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'ai_destination.dart';
 import 'programme_answer_card.dart';
 import 'radio_model.dart';
+import 'streaming/streaming_view.dart';
 import 'theme.dart';
 
 /// Interactive Ask AI workspace for Maprisma Radio: Topics scout, Station finder,
@@ -106,6 +107,7 @@ class _AskAiViewState extends State<AskAiView> {
   IconData _categoryIcon(RadioAiCategory cat) => switch (cat) {
     RadioAiCategory.topics => Icons.travel_explore_rounded,
     RadioAiCategory.podcasts => Icons.podcasts_rounded,
+    RadioAiCategory.playlists => Icons.queue_music_rounded,
     RadioAiCategory.stations => Icons.public_rounded,
     RadioAiCategory.nowPlaying => Icons.radio_rounded,
     RadioAiCategory.briefing => Icons.newspaper_rounded,
@@ -118,6 +120,9 @@ class _AskAiViewState extends State<AskAiView> {
     ),
     RadioAiCategory.podcasts => tr(
       'Discover podcast shows and search podcast episodes by topic, then jump straight into the Podcasts tab.',
+    ),
+    RadioAiCategory.playlists => tr(
+      'Create, rename, sort, add to, or clean up mixed playlists combining podcasts and music streaming items.',
     ),
     RadioAiCategory.stations => tr(
       'Find live radio stations by mood, genre, region, or HD quality and jump straight to the globe.',
@@ -139,6 +144,9 @@ class _AskAiViewState extends State<AskAiView> {
     ),
     RadioAiCategory.podcasts => tr(
       'Ask for podcast recommendations or episodes on a specific topic…',
+    ),
+    RadioAiCategory.playlists => tr(
+      'Ask to create, sort, expand, rename, or clean up a playlist…',
     ),
     RadioAiCategory.stations => tr(
       'Describe a mood, genre, city, or region to tune into…',
@@ -166,6 +174,12 @@ class _AskAiViewState extends State<AskAiView> {
       tr('Podcast episodes about Linux desktop and open-source AI'),
       tr('History and investigative storytelling podcasts'),
       tr('Daily news and tech briefing podcasts'),
+    ],
+    RadioAiCategory.playlists => [
+      tr('Create a Morning Mix playlist with science news and calm jazz'),
+      tr('Sort my playlist so podcast episodes play first'),
+      tr('Add two space podcast episodes to my existing playlist'),
+      tr('Suggest ways to organize my saved playlists'),
     ],
     RadioAiCategory.stations => [
       tr('Calm late-night jazz and lo-fi stations in HD'),
@@ -816,6 +830,7 @@ class _AskAiViewState extends State<AskAiView> {
                 if (model.aiAnswer case final answer?) ...[
                   const SizedBox(height: 10),
                   _AnswerCard(
+                    model: model,
                     question: model.aiQuestion,
                     answer: answer,
                     onCopy: () {
@@ -826,6 +841,30 @@ class _AskAiViewState extends State<AskAiView> {
                     onRunTopicAction: widget.onRunTopicAction,
                     onRunPodcastAction: widget.onRunPodcastAction,
                     onRunStationAction: widget.onRunStationAction,
+                  ),
+                ],
+                if (model.aiStreamingHits.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Card(
+                    key: const ValueKey('ask-ai-streaming-hits'),
+                    margin: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            tr('Music Services'),
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          for (final item in model.aiStreamingHits)
+                            StreamingItemTile(item: item, model: model),
+                        ],
+                      ),
+                    ),
                   ),
                 ],
               ],
@@ -1135,8 +1174,9 @@ class _TokenHintCard extends StatelessWidget {
   }
 }
 
-class _AnswerCard extends StatelessWidget {
+class _AnswerCard extends StatefulWidget {
   const _AnswerCard({
+    required this.model,
     required this.question,
     required this.answer,
     required this.onCopy,
@@ -1146,6 +1186,7 @@ class _AnswerCard extends StatelessWidget {
     required this.onRunStationAction,
   });
 
+  final RadioModel model;
   final String? question;
   final RadioAiAnswer answer;
   final VoidCallback onCopy;
@@ -1155,7 +1196,78 @@ class _AnswerCard extends StatelessWidget {
   final void Function(RadioAiStationAction action) onRunStationAction;
 
   @override
+  State<_AnswerCard> createState() => _AnswerCardState();
+}
+
+class _AnswerCardState extends State<_AnswerCard> {
+  final Set<int> _applying = {};
+  final Set<int> _applied = {};
+
+  @override
+  void didUpdateWidget(covariant _AnswerCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.answer, widget.answer)) {
+      _applying.clear();
+      _applied.clear();
+    }
+  }
+
+  Future<void> _applyPlaylistAction(int idx, RadioAiPlaylistAction action) async {
+    if (_applying.contains(idx)) return;
+    if (action.kind == RadioAiPlaylistActionKind.delete ||
+        action.kind == RadioAiPlaylistActionKind.removeItems) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(tr('Confirm playlist change')),
+          content: Text(action.label),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(tr('Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(tr('Apply')),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    setState(() => _applying.add(idx));
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final res = await widget.model.applyAiPlaylistAction(action);
+    if (!mounted) return;
+    setState(() {
+      _applying.remove(idx);
+      if (res.ok) _applied.add(idx);
+    });
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(res.message),
+        action: res.undo != null
+            ? SnackBarAction(
+                label: tr('Undo'),
+                onPressed: () {
+                  res.undo!();
+                  if (mounted) setState(() => _applied.remove(idx));
+                },
+              )
+            : null,
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final question = widget.question;
+    final answer = widget.answer;
+    final onCopy = widget.onCopy;
+    final onClear = widget.onClear;
+    final onRunTopicAction = widget.onRunTopicAction;
+    final onRunPodcastAction = widget.onRunPodcastAction;
+    final onRunStationAction = widget.onRunStationAction;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final radii = cornerSizes(context);
@@ -1294,7 +1406,7 @@ class _AnswerCard extends StatelessWidget {
                       ),
                       label: Text(answer.podcastSearches[i].label),
                       onPressed: () =>
-                          onRunPodcastAction!(answer.podcastSearches[i]),
+                          onRunPodcastAction(answer.podcastSearches[i]),
                     ),
                   ),
               ],
@@ -1336,6 +1448,97 @@ class _AnswerCard extends StatelessWidget {
                       label: Text(answer.stationFilters[i].label),
                       onPressed: () =>
                           onRunStationAction(answer.stationFilters[i]),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (answer.playlistActions.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              tr('Playlist actions'),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Column(
+              key: const ValueKey('ask-ai-playlist-actions'),
+              children: [
+                for (var i = 0; i < answer.playlistActions.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                        borderRadius: BorderRadius.circular(radii.control),
+                        border: Border.all(color: scheme.outlineVariant),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            switch (answer.playlistActions[i].kind) {
+                              RadioAiPlaylistActionKind.create =>
+                                Icons.playlist_add_rounded,
+                              RadioAiPlaylistActionKind.rename =>
+                                Icons.edit_outlined,
+                              RadioAiPlaylistActionKind.delete =>
+                                Icons.delete_outline_rounded,
+                              RadioAiPlaylistActionKind.addItems =>
+                                Icons.add_to_queue_rounded,
+                              RadioAiPlaylistActionKind.removeItems =>
+                                Icons.playlist_remove_rounded,
+                              RadioAiPlaylistActionKind.reorder =>
+                                Icons.sort_rounded,
+                            },
+                            size: 18,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              answer.playlistActions[i].label,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.tonal(
+                            key: ValueKey('ask-ai-apply-pl-$i'),
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: _applying.contains(i) || _applied.contains(i)
+                                ? null
+                                : () => unawaited(
+                                      _applyPlaylistAction(
+                                        i,
+                                        answer.playlistActions[i],
+                                      ),
+                                    ),
+                            child: _applying.contains(i)
+                                ? const SizedBox.square(
+                                    dimension: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : Text(
+                                    _applied.contains(i)
+                                        ? tr('Applied')
+                                        : tr('Apply'),
+                                  ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
               ],

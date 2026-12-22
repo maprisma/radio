@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +11,9 @@ import 'package:maprisma_ui/update.dart';
 import 'ai_destination.dart';
 import 'guide_updates_section.dart';
 import 'radio_model.dart';
+import 'streaming/media_bridge.dart';
+import 'streaming/spotify_client.dart';
+import 'widget_background.dart';
 
 /// Maprisma-standard settings page for Maprisma Radio.
 class RadioSettingsPage extends StatefulWidget {
@@ -49,6 +53,19 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
 
   final TextEditingController _transModelSearchCtrl = TextEditingController();
   final TextEditingController _transAskCtrl = TextEditingController();
+  late final TextEditingController _spotifyClientIdCtrl = TextEditingController(
+    text: widget.model.streamingAuth.spotifyClientId,
+  );
+  late final TextEditingController _appleDevTokenCtrl = TextEditingController(
+    text: widget.model.streamingAuth.appleDeveloperToken,
+  );
+  late final TextEditingController _appleUserTokenCtrl = TextEditingController(
+    text: widget.model.streamingAuth.appleUserToken,
+  );
+  bool _spotifySigningIn = false;
+  String? _spotifyAuthError;
+  bool _showAppleDevToken = false;
+  bool _showAppleUserToken = false;
   List<TranslationModelSpec> _transModelResults = translationModelCatalog;
   bool _searchingTransModels = false;
   String? _installingTransModelId;
@@ -71,6 +88,9 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
     }
     _transModelSearchCtrl.dispose();
     _transAskCtrl.dispose();
+    _spotifyClientIdCtrl.dispose();
+    _appleDevTokenCtrl.dispose();
+    _appleUserTokenCtrl.dispose();
     super.dispose();
   }
 
@@ -362,6 +382,23 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
         ? rawDefaultView!
         : (startSmallView ? 'small' : 'full');
     final hideMap = settings['hide_map'] == true;
+    final widgetAlwaysOnTop = settings['widget_always_on_top'] == true;
+    final widgetAnimations = settings['widget_animations'] != false;
+    final widgetBackground = normalizeWidgetBackground(
+      settings['widget_background'] as String?,
+    );
+    final widgetBackgroundColor = normalizeWidgetBackgroundColor(
+      settings['widget_background_color'] as String?,
+    );
+    final widgetSkinRaw = settings['widget_skin'] as String? ?? 'follow_app';
+    final widgetSkin =
+        (widgetSkinRaw == 'follow_app' || widgetSkinRaw == 'follow')
+            ? 'follow_app'
+            : normalizeAppSkin(widgetSkinRaw);
+    final widgetCornersRaw = settings['widget_corners'] as String? ?? 'follow';
+    final widgetCorners = widgetCornerModes.contains(widgetCornersRaw)
+        ? widgetCornersRaw
+        : 'follow';
 
     final rawAiEnabled = settings['ai_enabled'];
     final aiMode = rawAiEnabled == true
@@ -455,6 +492,11 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
         icon: Icons.podcasts_rounded,
       ),
       (
+        id: 'music',
+        label: tr('Music Services'),
+        icon: Icons.library_music_rounded,
+      ),
+      (
         id: 'translation',
         label: tr('Live Translation'),
         icon: Icons.translate_rounded,
@@ -474,175 +516,278 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
         .firstWhere((c) => c.id == activeCategory)
         .label;
 
-    final sectionWindow = SettingsSection(
-      title: tr('Window'),
-                children: [
-                  SettingsChoice<String>(
-                    title: tr('Language'),
-                    description: tr('Interface language for Maprisma Radio'),
-                    value: lang,
-                    choices: [
-                      ('auto', tr('System default')),
-                      for (final e in languageNames.entries) (e.key, e.value),
-                    ],
-                    onChanged: (v) => onSetting('language', v),
-                  ),
-                  SettingsChoice<String>(
-                    title: tr('Appearance'),
-                    description: tr(
-                      'Follow the desktop theme or switch light and dark',
+    final sectionApp = SettingsSection(
+      title: tr('App'),
+      children: [
+        SettingsChoice<String>(
+          title: tr('Language'),
+          description: tr('Interface language for Maprisma Radio'),
+          value: lang,
+          choices: [
+            ('auto', tr('System default')),
+            for (final e in languageNames.entries) (e.key, e.value),
+          ],
+          onChanged: (v) => onSetting('language', v),
+        ),
+        SettingsChoice<String>(
+          title: tr('Appearance'),
+          description: tr('Follow the desktop theme or switch light and dark'),
+          value: appearance,
+          choices: [
+            ('desktop', tr('Follow the desktop')),
+            ('light', tr('Light')),
+            ('dark', tr('Dark')),
+          ],
+          onChanged: (v) => onSetting('appearance', v),
+        ),
+        SettingsChoice<String>(
+          title: tr('Corners'),
+          value: corners,
+          choices: [
+            ('desktop', tr('Follow the desktop')),
+            ('rounded', tr('Rounded')),
+            ('slight', tr('Slightly rounded')),
+            ('square', tr('Square')),
+          ],
+          onChanged: (v) => onSetting('corners', v),
+        ),
+        SettingsChoice<String>(
+          key: const ValueKey('settings-skin'),
+          title: tr('App skin'),
+          description: tr(
+            'Visual accent for cards and borders; Follow Maprisma uses the global skin, Native keeps your desktop theme untouched.',
+          ),
+          value: normalizeAppSkin(settings[skinKey] as String?),
+          choices: [for (final s in perAppSkins) (s, skinLabel(s, tr))],
+          swatch: (s) => skinStyle(s)?.accent,
+          onChanged: (v) => onSetting(skinKey, v),
+        ),
+        SettingsToggle(
+          title: tr('F12 takes a screenshot'),
+          description: tr('Saves the window into Pictures/Maprisma Radio'),
+          value: f12,
+          onChanged: (v) => onSetting('screenshot_key', v),
+        ),
+      ],
+    );
+    final sectionPlayer = SettingsSection(
+      title: tr('Player'),
+      children: [
+        SettingsChoice<String>(
+          key: const ValueKey('settings-default-view'),
+          title: tr('Default view'),
+          description: tr(
+            'Choose whether to open the full workspace, the compact Widget player, or the mini-player',
+          ),
+          value: defaultView,
+          choices: [
+            ('full', tr('Full app')),
+            ('widget', tr('Widget player')),
+            ('small', tr('Mini-player')),
+          ],
+          onChanged: (v) {
+            onSetting('default_view', v);
+            onSetting('start_small_view', v == 'small');
+          },
+        ),
+        SettingsToggle(
+          key: const ValueKey('settings-start-small-view'),
+          title: tr('Start in small view'),
+          description: tr(
+            'Open as a compact mini-player without the map, view tabs, or genre bar',
+          ),
+          value: startSmallView,
+          onChanged: (v) {
+            onSetting('start_small_view', v);
+            if (v) {
+              onSetting('default_view', 'small');
+            } else if (defaultView == 'small') {
+              onSetting('default_view', 'full');
+            }
+          },
+        ),
+        SettingsToggle(
+          key: const ValueKey('settings-widget-always-on-top'),
+          title: tr('Keep widget always on top'),
+          description:
+              (Platform.isLinux &&
+                      (Platform.environment['WAYLAND_DISPLAY']?.isNotEmpty ??
+                          false) &&
+                      (Platform.environment['HYPRLAND_INSTANCE_SIGNATURE']
+                              ?.isEmpty ??
+                          true))
+                  ? tr(
+                      'Not supported on this Wayland desktop (works on Hyprland, X11, and Windows)',
+                    )
+                  : tr(
+                      'Pin the floating Widget player above other windows (where supported)',
                     ),
-                    value: appearance,
-                    choices: [
-                      ('desktop', tr('Follow the desktop')),
-                      ('light', tr('Light')),
-                      ('dark', tr('Dark')),
-                    ],
-                    onChanged: (v) => onSetting('appearance', v),
-                  ),
-                  SettingsChoice<String>(
-                    title: tr('Corners'),
-                    value: corners,
-                    choices: [
-                      ('desktop', tr('Follow the desktop')),
-                      ('rounded', tr('Rounded')),
-                      ('slight', tr('Slightly rounded')),
-                      ('square', tr('Square')),
-                    ],
-                    onChanged: (v) => onSetting('corners', v),
-                  ),
-                  SettingsChoice<String>(
-                    key: const ValueKey('settings-skin'),
-                    title: tr('App skin'),
-                    description: tr(
-                      'Visual accent for cards and borders; Follow Maprisma uses the global skin, Native keeps your desktop theme untouched.',
-                    ),
-                    value: normalizeAppSkin(settings[skinKey] as String?),
-                    choices: [
-                      for (final s in perAppSkins) (s, skinLabel(s, tr)),
-                    ],
-                    swatch: (s) => skinStyle(s)?.accent,
-                    onChanged: (v) => onSetting(skinKey, v),
-                  ),
-                  SettingsToggle(
-                    title: tr('F12 takes a screenshot'),
-                    description: tr(
-                      'Saves the window into Pictures/Maprisma Radio',
-                    ),
-                    value: f12,
-                    onChanged: (v) => onSetting('screenshot_key', v),
-                  ),
-                  SettingsChoice<String>(
-                    key: const ValueKey('settings-default-view'),
-                    title: tr('Default view'),
-                    description: tr(
-                      'Choose whether to open the full workspace, the compact Widget player, or the mini-player',
-                    ),
-                    value: defaultView,
-                    choices: [
-                      ('full', tr('Full app')),
-                      ('widget', tr('Widget player')),
-                      ('small', tr('Mini-player')),
-                    ],
-                    onChanged: (v) {
-                      onSetting('default_view', v);
-                      onSetting('start_small_view', v == 'small');
-                    },
-                  ),
-                  SettingsToggle(
-                    key: const ValueKey('settings-start-small-view'),
-                    title: tr('Start in small view'),
-                    description: tr(
-                      'Open as a compact mini-player without the map, view tabs, or genre bar',
-                    ),
-                    value: startSmallView,
-                    onChanged: (v) {
-                      onSetting('start_small_view', v);
-                      onSetting('default_view', v ? 'small' : 'full');
-                    },
-                  ),
-                  SettingsToggle(
-                    key: const ValueKey('settings-hide-map'),
-                    title: tr('Hide map column'),
-                    description: tr(
-                      'Hide the center map and 3D globe column and show Favorites and Stations side by side',
-                    ),
-                    value: hideMap,
-                    onChanged: (v) => onSetting('hide_map', v),
-                  ),
-                ],
-              );
-    final sectionMap = SettingsSection(
-      title: tr('Map, Globe & Radio Directory'),
-                children: [
-                  SettingsChoice<String>(
-                    title: tr('Map skin'),
-                    description: tr('Default OpenStreetMap & Atlas skin'),
-                    value: mapSkin,
-                    choices: [
-                      ('auto', tr('Automatic (follows theme)')),
-                      for (final s in radioMapSkins) (s.id, tr(s.labelKey)),
-                    ],
-                    onChanged: (v) => onSetting('map_skin', v),
-                  ),
-                  SettingsToggle(
-                    title: tr('Country borders overlay'),
-                    description: tr(
-                      'Draw crisp Natural Earth country borders over every map skin',
-                    ),
-                    value: showBorders,
-                    onChanged: (v) => onSetting('show_borders', v),
-                  ),
-                  SettingsToggle(
-                    title: tr('Gently rotate globe when idle'),
-                    description: tr(
-                      'Pauses automatically while dragging or playing',
-                    ),
-                    value: autoRotate,
-                    onChanged: (v) => onSetting('auto_rotate', v),
-                  ),
-                  SettingsToggle(
-                    title: tr('Live Day/Night terminator'),
-                    description: tr(
-                      'Shade the 3D Earth Atlas using the real-time UTC sun position',
-                    ),
-                    value: dayNight,
-                    onChanged: (v) => onSetting('day_night', v),
-                  ),
-                  SettingsRow(
-                    title: tr('Station directory'),
-                    description: trf('{0} stations loaded · {1}', [
-                      model.allStations.length,
-                      sourceText,
-                    ]),
-                    trailing: OutlinedButton.icon(
-                      onPressed: model.loadingCatalog
-                          ? null
-                          : model.refreshCatalog,
-                      icon: model.loadingCatalog
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.refresh_rounded, size: 17),
-                      label: Text(tr('Refresh now')),
-                    ),
-                  ),
-                  if (onSyncEarthRadioMap != null)
-                    SettingsRow(
-                      title: tr('Shared Favorites'),
-                      description: tr(
-                        'Import saved favorites from Earth Radio Map without duplicating existing entries',
-                      ),
-                      trailing: OutlinedButton.icon(
-                        onPressed: onSyncEarthRadioMap,
-                        icon: const Icon(Icons.sync_rounded, size: 17),
-                        label: Text(tr('Import from Earth Radio Map')),
-                      ),
-                    ),
-                ],
-              );
+          value: widgetAlwaysOnTop,
+          onChanged: (v) => onSetting('widget_always_on_top', v),
+        ),
+        SettingsToggle(
+          key: const ValueKey('settings-widget-animations'),
+          title: tr('Widget animations'),
+          description: tr(
+            'Animate the live beacon, equalizer, and play button in the Widget player',
+          ),
+          value: widgetAnimations,
+          onChanged: (v) => onSetting('widget_animations', v),
+        ),
+        SettingsChoice<String>(
+          key: const ValueKey('settings-widget-skin'),
+          title: tr('Player skin'),
+          description: tr(
+            'Choose a separate colorful skin for the Widget player and mini-player',
+          ),
+          value: widgetSkin,
+          choices: [
+            ('follow_app', tr('Follow app skin')),
+            for (final s in perAppSkins)
+              if (s != 'follow') (s, skinLabel(s, tr)),
+          ],
+          swatch: (s) => s == 'follow_app' ? null : skinStyle(s)?.accent,
+          onChanged: (v) => onSetting('widget_skin', v),
+        ),
+        SettingsChoice<String>(
+          key: const ValueKey('settings-widget-corners'),
+          title: tr('Player corners'),
+          description: tr(
+            'Choose separate corner rounding for the Widget player and mini-player',
+          ),
+          value: widgetCorners,
+          choices: [
+            ('follow', tr('Follow app corners')),
+            ('pill', tr('Extra rounded')),
+            ('rounded', tr('Rounded')),
+            ('slight', tr('Slightly rounded')),
+            ('square', tr('Square')),
+          ],
+          onChanged: (v) => onSetting('widget_corners', v),
+        ),
+        SettingsChoice<String>(
+          key: const ValueKey('settings-widget-background'),
+          title: tr('Widget background'),
+          description: tr(
+            'Colorful animated background behind the Widget player',
+          ),
+          value: widgetBackground,
+          choices: [
+            ('none', tr('None')),
+            ('aurora', tr('Aurora Borealis')),
+            ('mesh', tr('Liquid Mesh')),
+            ('synthwave_grid', tr('Synthwave Grid')),
+            ('crt_wave', tr('CRT Wave')),
+            ('rain', tr('Rain on Glass')),
+            ('vinyl_waves', tr('Vinyl & Waves')),
+            ('confetti_bubbles', tr('Pop Bubbles')),
+            ('starfield_warp', tr('Cosmic Stars')),
+            ('prism_bars', tr('Party Equalizer')),
+          ],
+          onChanged: (v) => onSetting('widget_background', v),
+        ),
+        SettingsChoice<String>(
+          key: const ValueKey('settings-widget-background-color'),
+          title: tr('Background colors'),
+          description: tr(
+            'Pick a fun color palette for the animated player background',
+          ),
+          value: widgetBackgroundColor,
+          choices: [
+            ('rainbow', tr('Rainbow Pop')),
+            ('neon_pop', tr('Neon Pop')),
+            ('sunset', tr('Sunset Glow')),
+            ('ocean', tr('Ocean Wave')),
+            ('candy', tr('Cotton Candy')),
+            ('cyber', tr('Cyber Lime')),
+            ('theme', tr('Follow theme')),
+          ],
+          swatch: widgetBackgroundSwatch,
+          onChanged: (v) => onSetting('widget_background_color', v),
+        ),
+      ],
+    );
+    final sectionMainMap = SettingsSection(
+      title: tr('Main Map'),
+      children: [
+        SettingsToggle(
+          key: const ValueKey('settings-hide-map'),
+          title: tr('Hide map column'),
+          description: tr(
+            'Hide the center map and 3D globe column to focus on stations and directory results',
+          ),
+          value: hideMap,
+          onChanged: (v) => onSetting('hide_map', v),
+        ),
+        SettingsChoice<String>(
+          title: tr('Map skin'),
+          description: tr('Default OpenStreetMap & Atlas skin'),
+          value: mapSkin,
+          choices: [
+            ('auto', tr('Automatic (follows theme)')),
+            for (final s in radioMapSkins) (s.id, tr(s.labelKey)),
+          ],
+          onChanged: (v) => onSetting('map_skin', v),
+        ),
+        SettingsToggle(
+          title: tr('Country borders overlay'),
+          description: tr(
+            'Draw crisp Natural Earth country borders over every map skin',
+          ),
+          value: showBorders,
+          onChanged: (v) => onSetting('show_borders', v),
+        ),
+        SettingsToggle(
+          title: tr('Gently rotate globe when idle'),
+          description: tr('Pauses automatically while dragging or playing'),
+          value: autoRotate,
+          onChanged: (v) => onSetting('auto_rotate', v),
+        ),
+        SettingsToggle(
+          title: tr('Live Day/Night terminator'),
+          description: tr(
+            'Shade the 3D Earth Atlas using the real-time UTC sun position',
+          ),
+          value: dayNight,
+          onChanged: (v) => onSetting('day_night', v),
+        ),
+      ],
+    );
+    final sectionRadio = SettingsSection(
+      title: tr('Radio'),
+      children: [
+        SettingsRow(
+          title: tr('Station directory'),
+          description: trf('{0} stations loaded · {1}', [
+            model.allStations.length,
+            sourceText,
+          ]),
+          trailing: OutlinedButton.icon(
+            onPressed: model.loadingCatalog ? null : model.refreshCatalog,
+            icon: model.loadingCatalog
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh_rounded, size: 17),
+            label: Text(tr('Refresh now')),
+          ),
+        ),
+        if (onSyncEarthRadioMap != null)
+          SettingsRow(
+            title: tr('Shared Favorites'),
+            description: tr(
+              'Import saved favorites from Earth Radio Map without duplicating existing entries',
+            ),
+            trailing: OutlinedButton.icon(
+              onPressed: onSyncEarthRadioMap,
+              icon: const Icon(Icons.sync_rounded, size: 17),
+              label: Text(tr('Import from Earth Radio Map')),
+            ),
+          ),
+      ],
+    );
     final sectionGuides = GuideUpdatesSection(guides: model.guides);
     final sectionPodcasts = SettingsSection(
       title: tr('Podcasts & YouTube'),
@@ -1318,10 +1463,320 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
       ),
     );
 
+    final sectionMusic = SettingsSection(
+      title: tr('Music Services'),
+      children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.graphic_eq_rounded, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Spotify',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (model.isSpotifyConnected)
+                        Chip(
+                          label: Text(tr('Connected')),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    key: const ValueKey('settings-spotify-client-id'),
+                    controller: _spotifyClientIdCtrl,
+                    decoration: InputDecoration(
+                      labelText: tr('Spotify Client ID'),
+                      hintText: tr('Enter your Spotify app Client ID for PKCE sign-in'),
+                      helperText: tr(
+                        'Personal Tier requires Spotify Premium. Add the Redirect URI below in your Spotify Dashboard:',
+                      ),
+                    ),
+                    onChanged: (v) {
+                      if (widget.model.isSpotifyConnected) return;
+                      widget.model.services.streamingAuth.update(
+                        (c) => c.copyWith(spotifyClientId: v.trim()),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SelectableText(
+                          SpotifyClient.preferredRedirectUri,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: tr('Copy Redirect URI'),
+                        icon: const Icon(Icons.copy_rounded, size: 16),
+                        onPressed: () {
+                          unawaited(
+                            Clipboard.setData(
+                              const ClipboardData(
+                                text: SpotifyClient.preferredRedirectUri,
+                              ),
+                            ),
+                          );
+                          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                            SnackBar(
+                              content: Text(tr('Copied Redirect URI')),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                  if (_spotifyAuthError != null) ...[
+                    const SizedBox(height: 6),
+                    Semantics(
+                      container: true,
+                      liveRegion: true,
+                      child: Text(
+                        _spotifyAuthError!,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.error,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        key: const ValueKey('settings-spotify-signin'),
+                        icon: _spotifySigningIn
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.login_rounded, size: 16),
+                        label: Text(tr('Sign in with Spotify (PKCE)')),
+                        onPressed: _spotifySigningIn
+                            ? null
+                            : () async {
+                                final id = _spotifyClientIdCtrl.text.trim();
+                                setState(() {
+                                  _spotifySigningIn = true;
+                                  _spotifyAuthError = null;
+                                });
+                                try {
+                                  await model.signInSpotify(
+                                    id,
+                                    (url) => openExternalStreamingUri(url.toString()),
+                                  );
+                                } on Object catch (e) {
+                                  if (mounted) {
+                                    setState(() => _spotifyAuthError = '$e');
+                                  }
+                                } finally {
+                                  if (mounted) {
+                                    setState(() => _spotifySigningIn = false);
+                                  }
+                                }
+                              },
+                      ),
+                      if (model.isSpotifyConnected)
+                        OutlinedButton.icon(
+                          key: const ValueKey('settings-spotify-signout'),
+                          icon: const Icon(Icons.logout_rounded, size: 16),
+                          label: Text(tr('Sign out')),
+                          onPressed: () {
+                            final ok = model.signOutSpotify();
+                            if (!ok && mounted) {
+                              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    tr('Could not clear Apple Music tokens')
+                                        .replaceAll('Apple Music', 'Spotify'),
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.album_rounded, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Apple Music',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (model.isAppleMusicConnected)
+                        Chip(
+                          label: Text(tr('Connected')),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    key: const ValueKey('settings-apple-dev-token'),
+                    controller: _appleDevTokenCtrl,
+                    obscureText: !_showAppleDevToken,
+                    decoration: InputDecoration(
+                      labelText: tr('Developer Token (JWT)'),
+                      helperText: tr(
+                        'Optional advanced setup: requires an Apple Developer Program MusicKit JWT (ES256).',
+                      ),
+                      suffixIcon: IconButton(
+                        tooltip: _showAppleDevToken
+                            ? tr('Hide token')
+                            : tr('Show token'),
+                        icon: Icon(
+                          _showAppleDevToken
+                              ? Icons.visibility_off_rounded
+                              : Icons.visibility_rounded,
+                          size: 18,
+                        ),
+                        onPressed: () => setState(
+                          () => _showAppleDevToken = !_showAppleDevToken,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    key: const ValueKey('settings-apple-user-token'),
+                    controller: _appleUserTokenCtrl,
+                    obscureText: !_showAppleUserToken,
+                    decoration: InputDecoration(
+                      labelText: tr('Music User Token'),
+                      helperText: tr(
+                        'Optional: required only for your personal Apple Music library playlists.',
+                      ),
+                      suffixIcon: IconButton(
+                        tooltip: _showAppleUserToken
+                            ? tr('Hide token')
+                            : tr('Show token'),
+                        icon: Icon(
+                          _showAppleUserToken
+                              ? Icons.visibility_off_rounded
+                              : Icons.visibility_rounded,
+                          size: 18,
+                        ),
+                        onPressed: () => setState(
+                          () => _showAppleUserToken = !_showAppleUserToken,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        key: const ValueKey('settings-apple-save'),
+                        icon: const Icon(Icons.save_rounded, size: 16),
+                        label: Text(tr('Save')),
+                        onPressed: () {
+                          final ok = model.saveAppleMusicTokens(
+                            developerToken: _appleDevTokenCtrl.text,
+                            userToken: _appleUserTokenCtrl.text,
+                          );
+                          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                ok
+                                    ? tr('Apple Music tokens saved')
+                                    : tr('Could not save Apple Music tokens'),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      if (model.isAppleMusicCatalogConfigured)
+                        OutlinedButton.icon(
+                          key: const ValueKey('settings-apple-signout'),
+                          icon: const Icon(Icons.logout_rounded, size: 16),
+                          label: Text(tr('Sign out')),
+                          onPressed: () {
+                            _appleDevTokenCtrl.clear();
+                            _appleUserTokenCtrl.clear();
+                            final ok = model.signOutAppleMusic();
+                            if (!ok && mounted) {
+                              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    tr('Could not clear Apple Music tokens'),
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.music_video_rounded, size: 20),
+              title: const Text('Amazon Music'),
+              subtitle: Text(
+                tr('Add https://music.amazon.* playlists, albums, or stations in the Music tab to favorite and schedule them.'),
+              ),
+            ),
+            const Divider(height: 1),
+            SwitchListTile(
+              key: const ValueKey('settings-mpris-bridge'),
+              value: model.mprisBridgeEnabled,
+              onChanged: (v) {
+                model.setMprisBridgeEnabled(v);
+                widget.onSetting('mpris_bridge_enabled', v);
+              },
+              title: Text(tr('MPRIS / Media bridge')),
+              subtitle: Text(
+                Platform.isWindows
+                    ? tr(
+                        'Show and control active external players (Spotify, Apple Music, browser) via Windows SMTC.',
+                      )
+                    : tr(
+                        'Show and control active external players (Spotify, Apple Music, browser) via MPRIS on Linux.',
+                      ),
+              ),
+            ),
+      ],
+    );
+
     final activeChildren = switch (activeCategory) {
-      'window' => <Widget>[sectionWindow],
-      'map' => <Widget>[sectionMap, sectionGuides, footerAttribution],
+      'window' => <Widget>[sectionApp, sectionPlayer],
+      'map' => <Widget>[sectionMainMap, sectionRadio, sectionGuides, footerAttribution],
       'podcasts' => <Widget>[sectionPodcasts],
+      'music' => <Widget>[sectionMusic],
       'translation' => <Widget>[sectionTranslation],
       'ai' => <Widget>[sectionAi],
       'updates' => <Widget>[
@@ -1331,7 +1786,7 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
             language: currentLanguage,
           ),
       ],
-      _ => <Widget>[sectionWindow],
+      _ => <Widget>[sectionApp, sectionPlayer],
     };
 
     return Column(

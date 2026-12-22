@@ -1,7 +1,7 @@
 name: maprisma_radio
-description: Maprisma Audio Atlas (formerly Maprisma Radio) — world radio, compact Widget Player with inline schedules & podcasts, topic pools, and live translation on a 3D Earth globe.
+description: Maprisma Audio Atlas — world radio, colorful Widget Player with floating overlay support, mixed audio playlists, Spotify & Apple Podcasts, Ask AI curation, topic pools, and live translation on a 3D Earth globe.
 publish_to: 'none'
-version: 0.12.0+47
+version: 0.13.0+48
 
 environment:
   sdk: ^3.13.5
@@ -25,13 +25,13 @@ dependencies:
       path: packages/maprisma_ui
       tag_pattern: v{{version}}
     version: ^0.8.12
+  crypto: ^3.0.6
   path: ^1.9.1
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
-  crypto: ^3.0.6
 
 flutter:
   uses-material-design: true

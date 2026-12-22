@@ -29,6 +29,7 @@ import 'settings_page.dart';
 import 'station_badge.dart';
 import 'station_drawer.dart';
 import 'station_menu.dart';
+import 'streaming/streaming_view.dart';
 import 'theme.dart';
 import 'topic_search_view.dart';
 import 'up_next_panel.dart';
@@ -47,16 +48,22 @@ class RadioHome extends StatefulWidget {
     required this.settings,
     required this.onSetting,
     this.windowVisible = true,
+    this.playerTheme,
     this.updater,
     this.onViewModeChanged,
+    this.onSnapWidgetSize,
+    this.words = const [],
   });
 
   final RadioModel model;
   final Map<String, dynamic> settings;
   final void Function(String key, Object? value) onSetting;
   final bool windowVisible;
+  final ThemeData? playerTheme;
   final Updater? updater;
   final ValueChanged<String>? onViewModeChanged;
+  final void Function(int width, int height)? onSnapWidgetSize;
+  final List<String> words;
 
   @override
   State<RadioHome> createState() => RadioHomeState();
@@ -66,6 +73,7 @@ class RadioHomeState extends State<RadioHome> {
   final _globeKey = GlobalKey(debugLabel: 'earth-globe');
   final _osmKey = GlobalKey(debugLabel: 'osm-map');
   final _favPanelKey = GlobalKey(debugLabel: 'favorites-panel');
+  final _widgetPlayerKey = GlobalKey<WidgetPlayerViewState>(debugLabel: 'widget-player');
   final _globeController = EarthGlobeController();
   final _osmController = OsmMapController();
   final _searchController = TextEditingController();
@@ -97,7 +105,22 @@ class RadioHomeState extends State<RadioHome> {
   @override
   void initState() {
     super.initState();
-    final defaultView = widget.settings['default_view'] as String?;
+    String? wordMode;
+    for (var i = 0; i < widget.words.length; i++) {
+      final w = widget.words[i];
+      if (w == '--widget') {
+        wordMode = 'widget';
+      } else if (w == '--full') {
+        wordMode = 'full';
+      } else if (w == '--view' && i + 1 < widget.words.length) {
+        final v = widget.words[i + 1].trim().toLowerCase();
+        if (v == 'widget' || v == 'small' || v == 'full') {
+          wordMode = v;
+        }
+        i++;
+      }
+    }
+    final defaultView = wordMode ?? (widget.settings['default_view'] as String?);
     if (defaultView == 'widget') {
       _widgetView = true;
     } else if (defaultView == 'small' ||
@@ -131,17 +154,31 @@ class RadioHomeState extends State<RadioHome> {
     };
     widget.model.addListener(_onModelChanged);
     HardwareKeyboard.instance.addHandler(_onKey);
-    if (_widgetView) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _widgetView) {
-          widget.onViewModeChanged?.call('widget');
-        }
-      });
+    _syncExternalMediaPolling();
+  }
+
+  void _syncExternalMediaPolling() {
+    final isMusic = widget.model.effectiveActiveView(widget.settings).isMusic;
+    widget.model.setExternalMediaPolling(
+      widget.windowVisible &&
+          !_showSettings &&
+          !_showSchedule &&
+          !_showHelp &&
+          (_widgetView || isMusic),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant RadioHome oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.windowVisible != widget.windowVisible) {
+      _syncExternalMediaPolling();
     }
   }
 
   @override
   void dispose() {
+    widget.model.setExternalMediaPolling(false);
     HardwareKeyboard.instance.removeHandler(_onKey);
     widget.model.onAutoStepStation = null;
     widget.model.removeListener(_onModelChanged);
@@ -180,7 +217,9 @@ class RadioHomeState extends State<RadioHome> {
       _previewStation != null ||
       _isRightPanelVisible ||
       widget.model.filter.query.isNotEmpty ||
-      (_widgetView && _widgetSearchFocus.hasFocus);
+      (_widgetView &&
+          (_widgetSearchFocus.hasFocus ||
+              (_widgetPlayerKey.currentState?.hasOpenOverlay ?? false)));
 
   void _closeOverlayReturningIfWidget(void Function() clearOverlay) {
     final restoreWidget = _returnToWidgetAfterOverlay;
@@ -194,11 +233,16 @@ class RadioHomeState extends State<RadioHome> {
     });
     if (restoreWidget) {
       widget.model.setWidgetViewActive(true);
+      _syncExternalMediaPolling();
       widget.onViewModeChanged?.call('widget');
     }
   }
 
   void back() {
+    if (_widgetView &&
+        (_widgetPlayerKey.currentState?.closeOpenOverlay() ?? false)) {
+      return;
+    }
     if (_showHelp) {
       _closeOverlayReturningIfWidget(() => _showHelp = false);
       return;
@@ -272,6 +316,7 @@ class RadioHomeState extends State<RadioHome> {
       }
     });
     widget.model.setWidgetViewActive(_widgetView);
+    _syncExternalMediaPolling();
     widget.onViewModeChanged?.call(nextMode);
   }
 
@@ -330,11 +375,17 @@ class RadioHomeState extends State<RadioHome> {
         ctx.widget is Switch ||
         ctx.widget is Checkbox ||
         ctx.widget is Radio ||
+        ctx.widget is DropdownButton ||
+        ctx.widget is PopupMenuButton ||
+        ctx.widget is MenuAnchor ||
         ctx.findAncestorWidgetOfExactType<ButtonStyleButton>() != null ||
         ctx.findAncestorWidgetOfExactType<RawChip>() != null ||
         ctx.findAncestorWidgetOfExactType<Switch>() != null ||
         ctx.findAncestorWidgetOfExactType<Checkbox>() != null ||
-        ctx.findAncestorWidgetOfExactType<ListTile>() != null;
+        ctx.findAncestorWidgetOfExactType<ListTile>() != null ||
+        ctx.findAncestorWidgetOfExactType<DropdownButton>() != null ||
+        ctx.findAncestorWidgetOfExactType<PopupMenuButton>() != null ||
+        ctx.findAncestorWidgetOfExactType<MenuAnchor>() != null;
   }
 
   bool _isSliderFocused() {
@@ -342,6 +393,20 @@ class RadioHomeState extends State<RadioHome> {
     if (ctx == null) return false;
     return ctx.widget is Slider ||
         ctx.findAncestorWidgetOfExactType<Slider>() != null;
+  }
+
+  bool _isWidgetExternalFocused() {
+    if (!_widgetView) return false;
+    final pb = widget.model.playback;
+    final localBusy =
+        pb.isActive ||
+        pb.status == PlaybackStatus.connecting ||
+        pb.status == PlaybackStatus.buffering;
+    if (localBusy) return false;
+    final ext = widget.model.externalMedia;
+    if (ext == null) return false;
+    final hasLocal = pb.station != null || pb.contribution != null;
+    return ext.isPlaying || !hasLocal || pb.status == PlaybackStatus.stopped;
   }
 
   MapSkin _activeSkin(Brightness brightness) {
@@ -359,6 +424,7 @@ class RadioHomeState extends State<RadioHome> {
     }
     final wasNonOsm =
         widget.model.activeView.isGlobe || widget.model.activeView.isNonMap;
+    final wasWidget = _widgetView;
     setState(() {
       _smallView = false;
       _widgetView = false;
@@ -376,6 +442,10 @@ class RadioHomeState extends State<RadioHome> {
     widget.model.setWidgetViewActive(false);
     widget.model.setActiveView(view.id);
     widget.onSetting('last_view', view.id);
+    _syncExternalMediaPolling();
+    if (wasWidget) {
+      widget.onViewModeChanged?.call('full');
+    }
     if (!view.isGlobe && !view.isNonMap) {
       final skin = _activeSkin(Theme.of(context).brightness);
       if (animate && !wasNonOsm) {
@@ -608,6 +678,10 @@ class RadioHomeState extends State<RadioHome> {
         openSchedulePage();
         return true;
       }
+      if (logical == LogicalKeyboardKey.digit7) {
+        _selectView('music');
+        return true;
+      }
       return false;
     }
 
@@ -636,8 +710,14 @@ class RadioHomeState extends State<RadioHome> {
     final maxOsmZ = skin.maxZoom.toDouble();
 
     if (logical == LogicalKeyboardKey.f1 || event.character == '?') {
-      widget.model.setWidgetViewActive(false);
+      final wasWidget = _widgetView;
+      final wasFloating = _widgetView || _smallView;
+      if (wasFloating) {
+        if (wasWidget) widget.model.setWidgetViewActive(false);
+        widget.onViewModeChanged?.call('full');
+      }
       setState(() {
+        if (wasWidget) _returnToWidgetAfterOverlay = true;
         _smallView = false;
         _widgetView = false;
         _showSettings = false;
@@ -655,11 +735,20 @@ class RadioHomeState extends State<RadioHome> {
       if (_isActionControlFocused()) return false;
       if (_widgetView) {
         final pb = widget.model.playback;
-        if (pb.isActive ||
+        final localBusy =
+            pb.isActive ||
             pb.status == PlaybackStatus.connecting ||
-            pb.status == PlaybackStatus.buffering) {
+            pb.status == PlaybackStatus.buffering;
+        final ext = !localBusy ? widget.model.externalMedia : null;
+        final hasLocal = pb.station != null || pb.contribution != null;
+        final extFocused =
+            ext != null &&
+            (ext.isPlaying || !hasLocal || pb.status == PlaybackStatus.stopped);
+        if (extFocused) {
+          unawaited(widget.model.externalPlayPause());
+        } else if (localBusy) {
           unawaited(widget.model.togglePlayPause());
-        } else if (pb.station != null || pb.contribution != null) {
+        } else if (hasLocal) {
           unawaited(widget.model.resumePlayback());
         } else if (widget.model.favorites.isNotEmpty) {
           unawaited(widget.model.playFavoriteBySlot(0));
@@ -760,8 +849,17 @@ class RadioHomeState extends State<RadioHome> {
       return true;
     }
     if (logical == LogicalKeyboardKey.arrowLeft) {
-      if (_isSliderFocused()) return false;
+      if (_isSliderFocused() ||
+          (_widgetView &&
+              (_isActionControlFocused() ||
+                  (_widgetPlayerKey.currentState?.hasOpenOverlay ?? false)))) {
+        return false;
+      }
       if (isNonMap) {
+        if (_widgetView && _isWidgetExternalFocused()) {
+          unawaited(widget.model.externalPrevious());
+          return true;
+        }
         if (widget.model.playback.isOnDemand) {
           unawaited(widget.model.seekRelative(-15.0));
           return true;
@@ -780,8 +878,17 @@ class RadioHomeState extends State<RadioHome> {
       return true;
     }
     if (logical == LogicalKeyboardKey.arrowRight) {
-      if (_isSliderFocused()) return false;
+      if (_isSliderFocused() ||
+          (_widgetView &&
+              (_isActionControlFocused() ||
+                  (_widgetPlayerKey.currentState?.hasOpenOverlay ?? false)))) {
+        return false;
+      }
       if (isNonMap) {
+        if (_widgetView && _isWidgetExternalFocused()) {
+          unawaited(widget.model.externalNext());
+          return true;
+        }
         if (widget.model.playback.isOnDemand) {
           unawaited(
             widget.model.seekRelative(_widgetView ? 30.0 : 15.0),
@@ -802,7 +909,12 @@ class RadioHomeState extends State<RadioHome> {
       return true;
     }
     if (logical == LogicalKeyboardKey.arrowUp) {
-      if (_isSliderFocused()) return false;
+      if (_isSliderFocused() ||
+          (_widgetView &&
+              (_isActionControlFocused() ||
+                  (_widgetPlayerKey.currentState?.hasOpenOverlay ?? false)))) {
+        return false;
+      }
       if (_widgetView) {
         final pb = widget.model.playback;
         if (pb.muted) {
@@ -823,7 +935,12 @@ class RadioHomeState extends State<RadioHome> {
       }
     }
     if (logical == LogicalKeyboardKey.arrowDown) {
-      if (_isSliderFocused()) return false;
+      if (_isSliderFocused() ||
+          (_widgetView &&
+              (_isActionControlFocused() ||
+                  (_widgetPlayerKey.currentState?.hasOpenOverlay ?? false)))) {
+        return false;
+      }
       if (_widgetView) {
         final pb = widget.model.playback;
         unawaited(
@@ -977,8 +1094,15 @@ class RadioHomeState extends State<RadioHome> {
     return st;
   }
 
+  void _exitSmallView() {
+    if (!_smallView) return;
+    setState(() => _smallView = false);
+    widget.onViewModeChanged?.call('full');
+  }
+
   void openSchedulePage() {
     final fromWidget = _widgetView;
+    final fromSmall = _smallView;
     setState(() {
       _returnToWidgetAfterOverlay = fromWidget || _returnToWidgetAfterOverlay;
       _smallView = false;
@@ -987,8 +1111,8 @@ class RadioHomeState extends State<RadioHome> {
       _showSettings = false;
       _showSchedule = true;
     });
-    if (fromWidget) {
-      widget.model.setWidgetViewActive(false);
+    if (fromWidget || fromSmall) {
+      if (fromWidget) widget.model.setWidgetViewActive(false);
       widget.onViewModeChanged?.call('full');
     }
   }
@@ -1140,6 +1264,7 @@ class RadioHomeState extends State<RadioHome> {
   }
 
   void _flyOnly(RadioStation station) {
+    final wasFloating = _widgetView || _smallView;
     widget.model.setWidgetViewActive(false);
     setState(() {
       _smallView = false;
@@ -1149,6 +1274,7 @@ class RadioHomeState extends State<RadioHome> {
       _showHelp = false;
       _previewStation = station;
     });
+    if (wasFloating) widget.onViewModeChanged?.call('full');
     if (_hideMap) widget.onSetting('hide_map', false);
     if (widget.model.effectiveActiveView(widget.settings).isNonMap) {
       _selectView(_lastMapViewId);
@@ -1585,6 +1711,8 @@ class RadioHomeState extends State<RadioHome> {
         !_showHelp && !_showSettings && !_showSchedule && activeView.isPodcasts;
     final poolsActive =
         !_showHelp && !_showSettings && !_showSchedule && activeView.isPools;
+    final musicActive =
+        !_showHelp && !_showSettings && !_showSchedule && activeView.isMusic;
     final askAiActive =
         !_showHelp && !_showSettings && !_showSchedule && activeView.isAskAi;
 
@@ -1710,6 +1838,14 @@ class RadioHomeState extends State<RadioHome> {
                     label: tr('Pools'),
                     selected: poolsActive,
                     onTap: () => _selectView('pools'),
+                  ),
+                  const SizedBox(height: 3),
+                  item(
+                    key: const ValueKey('view-music'),
+                    icon: Icons.music_note_rounded,
+                    label: tr('Music'),
+                    selected: musicActive,
+                    onTap: () => _selectView('music'),
                   ),
                   const SizedBox(height: 3),
                   item(
@@ -1893,6 +2029,18 @@ class RadioHomeState extends State<RadioHome> {
                         !_showSchedule &&
                         activeView.isPools,
                     onTap: () => _selectView('pools'),
+                  ),
+                  const SizedBox(width: 5),
+                  chip(
+                    key: const ValueKey('view-music'),
+                    icon: Icons.music_note_rounded,
+                    label: tr('Music'),
+                    selected:
+                        !_showHelp &&
+                        !_showSettings &&
+                        !_showSchedule &&
+                        activeView.isMusic,
+                    onTap: () => _selectView('music'),
                   ),
                   if (aiOn) ...[
                     const SizedBox(width: 5),
@@ -2535,9 +2683,22 @@ class RadioHomeState extends State<RadioHome> {
   @override
   Widget build(BuildContext context) {
     if (_widgetView) {
-      return WidgetPlayerView(
+      final child = WidgetPlayerView(
+        key: _widgetPlayerKey,
         model: widget.model,
         searchFocusNode: _widgetSearchFocus,
+        widgetAnimations: widget.settings['widget_animations'] != false,
+        widgetBackground:
+            widget.settings['widget_background'] as String? ?? 'none',
+        widgetBackgroundColor:
+            widget.settings['widget_background_color'] as String? ?? 'rainbow',
+        windowVisible: widget.windowVisible,
+        alwaysOnTop: widget.settings['widget_always_on_top'] == true,
+        onToggleAlwaysOnTop: () => widget.onSetting(
+          'widget_always_on_top',
+          widget.settings['widget_always_on_top'] != true,
+        ),
+        onSnapSize: widget.onSnapWidgetSize,
         onOpenFullApp: () => _applyViewMode('full'),
         onOpenSettings: () => _openSettingsCategory(null),
         onOpenSchedule: openSchedulePage,
@@ -2547,9 +2708,17 @@ class RadioHomeState extends State<RadioHome> {
         onPlayStation: (st) => unawaited(widget.model.playStation(st)),
         onToggleFavorite: _toggleFavoriteWithUndo,
       );
+      if (widget.playerTheme != null) {
+        return Theme(data: widget.playerTheme!, child: child);
+      }
+      return child;
     }
     if (_smallView) {
-      return _buildSmallView(context);
+      final small = _buildSmallView(context);
+      if (widget.playerTheme != null) {
+        return Theme(data: widget.playerTheme!, child: small);
+      }
+      return small;
     }
 
     final theme = Theme.of(context);
@@ -2575,6 +2744,7 @@ class RadioHomeState extends State<RadioHome> {
     final isTopics = activeView.isTopics;
     final isPodcasts = activeView.isPodcasts;
     final isPools = activeView.isPools;
+    final isMusic = activeView.isMusic;
     final isAskAi = activeView.isAskAi;
     final isExplore =
         !_showHelp && !_showSettings && !_showSchedule && !activeView.isNonMap;
@@ -2990,6 +3160,9 @@ class RadioHomeState extends State<RadioHome> {
                               onPlayContribution: (c) => unawaited(
                                 widget.model.playContribution(c),
                               ),
+                              onAskAiPlaylists: () => _openAskAi(
+                                category: RadioAiCategory.playlists,
+                              ),
                               onRemoved: _onFavoriteRemoved,
                             )
                           : (isTopics
@@ -3035,7 +3208,15 @@ class RadioHomeState extends State<RadioHome> {
                                                     .toggleTopicQueue(c),
                                                 onOpenQueue: _openQueuePanel,
                                               )
-                                            : (isAskAi
+                                            : (isMusic
+                                                  ? StreamingView(
+                                                      model: widget.model,
+                                                      onOpenMusicSettings: () =>
+                                                          _openSettingsCategory(
+                                                            'music',
+                                                          ),
+                                                    )
+                                                  : (isAskAi
                                                   ? AskAiView(
                                                       model: widget.model,
                                                       settings: widget.settings,
@@ -3077,7 +3258,7 @@ class RadioHomeState extends State<RadioHome> {
                                                                       null,
                                                                     ),
                                                           )
-                                                        : globeStage)))));
+                                                        : globeStage))))));
 
                       final showRight = _isRightPanelVisible;
                       final dockRight = showRight && !narrowStage;
@@ -3318,8 +3499,7 @@ class RadioHomeState extends State<RadioHome> {
                           ? IconButton.outlined(
                               key: const ValueKey('expand-full-view'),
                               visualDensity: VisualDensity.compact,
-                              onPressed: () =>
-                                  setState(() => _smallView = false),
+                              onPressed: _exitSmallView,
                               icon: const Icon(
                                 Icons.open_in_full_rounded,
                                 size: 18,
@@ -3327,8 +3507,7 @@ class RadioHomeState extends State<RadioHome> {
                             )
                           : OutlinedButton.icon(
                               key: const ValueKey('expand-full-view'),
-                              onPressed: () =>
-                                  setState(() => _smallView = false),
+                              onPressed: _exitSmallView,
                               icon: const Icon(
                                 Icons.open_in_full_rounded,
                                 size: 16,
@@ -3340,7 +3519,7 @@ class RadioHomeState extends State<RadioHome> {
                       UpdateHeaderButton(
                         updater: updater,
                         onOpenSettings: () {
-                          setState(() => _smallView = false);
+                          _exitSmallView();
                           _openSettingsCategory(null);
                         },
                         language: currentLanguage,
@@ -3351,7 +3530,7 @@ class RadioHomeState extends State<RadioHome> {
                       tooltip: tr('Settings'),
                       visualDensity: VisualDensity.compact,
                       onPressed: () {
-                        setState(() => _smallView = false);
+                        _exitSmallView();
                         _openSettingsCategory(null);
                       },
                       icon: const Icon(Icons.settings_rounded),
@@ -3447,7 +3626,7 @@ class RadioHomeState extends State<RadioHome> {
                     onSetting: widget.onSetting,
                     onHide: () => setState(() => _liveCaptionHidden = true),
                     onOpenSettings: () {
-                      setState(() => _smallView = false);
+                      _exitSmallView();
                       _openSettingsCategory('translation');
                     },
                   ),
@@ -3468,7 +3647,7 @@ class RadioHomeState extends State<RadioHome> {
                   onOpenQueue: _openQueuePanel,
                   onAskAi: aiOn && widget.model.playback.station != null
                       ? () {
-                          setState(() => _smallView = false);
+                          _exitSmallView();
                           _askAiAboutNowPlaying();
                         }
                       : null,

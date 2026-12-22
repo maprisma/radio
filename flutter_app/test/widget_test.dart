@@ -224,7 +224,8 @@ void main() {
     expect(find.byKey(const ValueKey('settings-sidebar-nav')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('settings-nav-map')));
     await tester.pump(const Duration(milliseconds: 50));
-    expect(find.text('Map, Globe & Radio Directory'), findsOneWidget);
+    expect(find.text('Main Map'), findsOneWidget);
+    expect(find.text('Radio'), findsOneWidget);
     expect(find.text('Map skin'), findsOneWidget);
     expect(find.text('Country borders overlay'), findsOneWidget);
 

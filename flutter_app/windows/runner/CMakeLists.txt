@@ -30,10 +30,17 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTT
 # Disable Windows macros that collide with C++ standard library functions.
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
+# Separate C++/WinRT helper library (built with C++ exceptions enabled).
+add_library(smtc_bridge STATIC "smtc_bridge.cpp")
+target_compile_features(smtc_bridge PUBLIC cxx_std_17)
+target_compile_options(smtc_bridge PRIVATE /EHsc)
+target_compile_definitions(smtc_bridge PRIVATE "NOMINMAX" "UNICODE" "_UNICODE")
+target_link_libraries(smtc_bridge PRIVATE "windowsapp.lib")
+
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
-target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app smtc_bridge)
+target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "shell32.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

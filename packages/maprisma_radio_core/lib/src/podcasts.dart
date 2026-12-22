@@ -389,9 +389,92 @@ class PodcastFeedResult {
   final bool fromCache;
 }
 
+/// Parsed reference to an Apple Podcasts show/episode URL.
+class ApplePodcastRef {
+  const ApplePodcastRef({
+    required this.podcastId,
+    this.countryCode,
+    this.episodeId,
+    required this.canonicalUrl,
+  });
+
+  final String podcastId;
+  final String? countryCode;
+  final String? episodeId;
+  final String canonicalUrl;
+}
+
+/// Result of resolving an Apple Podcasts URL via Apple's public iTunes Lookup API.
+class ApplePodcastResolution {
+  const ApplePodcastResolution({
+    this.show,
+    this.episodeId,
+    this.webFallbackUrl,
+    this.error,
+  });
+
+  final PodcastShow? show;
+  final String? episodeId;
+  final String? webFallbackUrl;
+  final String? error;
+}
+
+final RegExp _applePodcastIdRe = RegExp(r'/id(\d{4,15})(?:[/?#]|$)');
+final RegExp _applePodcastCountryRe = RegExp(r'^/([a-zA-Z]{2})/podcast/');
+final RegExp _appleEpisodeIdRe = RegExp(r'^\d{4,18}$');
+
+/// Parses an HTTPS `podcasts.apple.com` (or `itunes.apple.com/.../podcast/...`) URL.
+/// Returns null if the URL is not a valid Apple Podcasts link.
+ApplePodcastRef? parseApplePodcastUrl(String rawUrl) {
+  final trimmed = rawUrl.trim();
+  if (trimmed.isEmpty || trimmed.length > 1024) return null;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null ||
+      uri.scheme.toLowerCase() != 'https' ||
+      uri.userInfo.isNotEmpty) {
+    return null;
+  }
+  final host = uri.host.toLowerCase();
+  final path = uri.path;
+  final isPodcastsHost = host == 'podcasts.apple.com';
+  final isItunesPodcast =
+      host == 'itunes.apple.com' && path.toLowerCase().contains('/podcast/');
+  if (!isPodcastsHost && !isItunesPodcast) return null;
+  if (!isSafeStreamUrl(trimmed)) return null;
+
+  final idMatch = _applePodcastIdRe.firstMatch(path);
+  if (idMatch == null) return null;
+  final podcastId = idMatch.group(1)!;
+  final countryMatch = _applePodcastCountryRe.firstMatch(path);
+  final countryCode = countryMatch?.group(1)?.toLowerCase();
+  final rawEp = uri.queryParameters['i']?.trim() ?? '';
+  final episodeId = _appleEpisodeIdRe.hasMatch(rawEp) ? rawEp : null;
+
+  final canonicalPath = countryCode != null
+      ? '/$countryCode/podcast/id$podcastId'
+      : '/podcast/id$podcastId';
+  final canonicalUri = Uri.https(
+    'podcasts.apple.com',
+    canonicalPath,
+    episodeId != null ? {'i': episodeId} : null,
+  );
+  return ApplePodcastRef(
+    podcastId: podcastId,
+    countryCode: countryCode,
+    episodeId: episodeId,
+    canonicalUrl: canonicalUri.toString(),
+  );
+}
+
 class _CachedFeed {
   const _CachedFeed(this.result, this.storedAt);
   final PodcastFeedResult result;
+  final DateTime storedAt;
+}
+
+class _CachedAppleLookup {
+  const _CachedAppleLookup(this.resolution, this.storedAt);
+  final ApplePodcastResolution resolution;
   final DateTime storedAt;
 }
 
@@ -409,6 +492,146 @@ class PodcastClient {
   final ItunesPodcastProvider _episodesProvider;
   final DateTime Function() _clock;
   final Map<String, _CachedFeed> _feedCache = <String, _CachedFeed>{};
+  final Map<String, _CachedAppleLookup> _appleLookupCache =
+      <String, _CachedAppleLookup>{};
+
+  /// Resolves an Apple Podcasts URL to a subscribable RSS [PodcastShow] using
+  /// the public iTunes Lookup API (no API key or Apple Music token needed).
+  Future<ApplePodcastResolution> resolveApplePodcastUrl(String rawUrl) async {
+    final ref = parseApplePodcastUrl(rawUrl);
+    if (ref == null) {
+      return const ApplePodcastResolution(
+        error: 'Not a valid https://podcasts.apple.com/ link.',
+      );
+    }
+    final cacheKey = '${ref.countryCode ?? ''}:${ref.podcastId}';
+    final now = _clock();
+    final cached = _appleLookupCache[cacheKey];
+    if (cached != null && now.difference(cached.storedAt) < podcastFeedCacheTtl) {
+      return ApplePodcastResolution(
+        show: cached.resolution.show,
+        episodeId: ref.episodeId,
+        webFallbackUrl: cached.resolution.webFallbackUrl,
+        error: cached.resolution.error,
+      );
+    }
+
+    final query = <String, String>{
+      'id': ref.podcastId,
+      'entity': 'podcast',
+      if (ref.countryCode != null) 'country': ref.countryCode!.toUpperCase(),
+    };
+    final uri = Uri.https('itunes.apple.com', '/lookup', query);
+    final res = await _http.get(
+      uri,
+      headers: const {HttpHeaders.acceptHeader: 'application/json'},
+      timeout: const Duration(seconds: 10),
+      maxBytes: maxTopicResponseBytes,
+    );
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw TopicSearchException(
+        TopicErrorKind.network,
+        'Apple Podcasts lookup HTTP ${res.statusCode}',
+        statusCode: res.statusCode,
+      );
+    }
+
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(res.body);
+    } on FormatException catch (e) {
+      throw TopicSearchException(
+        TopicErrorKind.parse,
+        'Invalid Apple Podcasts lookup JSON: ${e.message}',
+      );
+    }
+    final results = decoded is Map ? decoded['results'] : null;
+    if (results is! List || results.isEmpty) {
+      return ApplePodcastResolution(
+        episodeId: ref.episodeId,
+        webFallbackUrl: ref.canonicalUrl,
+        error: 'Podcast not found on Apple Podcasts.',
+      );
+    }
+
+    Map? match;
+    for (final raw in results) {
+      if (raw is! Map) continue;
+      final kind = raw['kind']?.toString().toLowerCase() ?? '';
+      final wrapper = raw['wrapperType']?.toString().toLowerCase() ?? '';
+      if (kind == 'podcast' || wrapper == 'track') {
+        match = raw;
+        break;
+      }
+    }
+    if (match == null) {
+      return ApplePodcastResolution(
+        episodeId: ref.episodeId,
+        webFallbackUrl: ref.canonicalUrl,
+        error: 'Podcast not found on Apple Podcasts.',
+      );
+    }
+
+    final feedUrl = _validHttpsUrl(match['feedUrl']?.toString());
+    if (feedUrl == null) {
+      final fallback = ApplePodcastResolution(
+        episodeId: ref.episodeId,
+        webFallbackUrl:
+            _validHttpsUrl(match['collectionViewUrl']?.toString()) ??
+            ref.canonicalUrl,
+        error: 'This Apple Podcast does not publish a public RSS feed.',
+      );
+      _cacheAppleLookup(cacheKey, fallback, now);
+      return fallback;
+    }
+
+    final title = _capText(
+      (match['collectionName'] ?? match['trackName'])?.toString(),
+      200,
+    );
+    final genresRaw = match['genres'];
+    final genres = <String>[
+      if (genresRaw is List)
+        for (final g in genresRaw.take(6))
+          if (_capText(g?.toString(), 40).isNotEmpty &&
+              g?.toString().toLowerCase() != 'podcasts')
+            _capText(g?.toString(), 40),
+    ];
+    final show = PodcastShow(
+      id: 'apple_${ref.podcastId}',
+      title: title.isNotEmpty ? title : 'Apple Podcast ${ref.podcastId}',
+      feedUrl: feedUrl,
+      author: _capText(match['artistName']?.toString(), 150),
+      coverUrl: _validMediaUrl(
+        (match['artworkUrl600'] ?? match['artworkUrl100'])?.toString(),
+      ),
+      websiteUrl:
+          _validHttpsUrl(match['collectionViewUrl']?.toString()) ??
+          ref.canonicalUrl,
+      genres: genres,
+      episodeCount: _safeInt(match['trackCount']),
+      countryCode: (ref.countryCode ?? '').toUpperCase(),
+    ).bounded();
+    final resolved = ApplePodcastResolution(
+      show: show,
+      episodeId: ref.episodeId,
+      webFallbackUrl: show.websiteUrl,
+    );
+    _cacheAppleLookup(cacheKey, resolved, now);
+    return resolved;
+  }
+
+  void _cacheAppleLookup(
+    String key,
+    ApplePodcastResolution resolution,
+    DateTime now,
+  ) {
+    if (_appleLookupCache.length >= maxPodcastFeedCacheEntries) {
+      final oldestKey = _appleLookupCache.keys.first;
+      _appleLookupCache.remove(oldestKey);
+    }
+    _appleLookupCache[key] = _CachedAppleLookup(resolution, now);
+  }
 
   /// Search podcast shows via the free iTunes Search API (same storefront
   /// mapping as [ItunesPodcastProvider]).

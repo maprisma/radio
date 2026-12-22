@@ -29,15 +29,27 @@ class _LiveEqualizerState extends State<_LiveEqualizer>
   @override
   void initState() {
     super.initState();
-    if (widget.playing) _ctrl.repeat();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncEq();
   }
 
   @override
   void didUpdateWidget(covariant _LiveEqualizer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.playing && !_ctrl.isAnimating) {
-      _ctrl.repeat();
-    } else if (!widget.playing && _ctrl.isAnimating) {
+    _syncEq();
+  }
+
+  void _syncEq() {
+    final reduced =
+        MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.accessibleNavigationOf(context);
+    if (widget.playing && !reduced) {
+      if (!_ctrl.isAnimating) _ctrl.repeat();
+    } else if (_ctrl.isAnimating) {
       _ctrl.stop();
     }
   }
@@ -51,13 +63,21 @@ class _LiveEqualizerState extends State<_LiveEqualizer>
   @override
   Widget build(BuildContext context) {
     if (!widget.playing) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: AnimatedBuilder(
-        animation: _ctrl,
-        builder: (_, _) => CustomPaint(
-          size: const Size(18, 12),
-          painter: _EqPainter(phase: _ctrl.value * 2 * math.pi, color: widget.color),
+    final reduced =
+        MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.accessibleNavigationOf(context);
+    return ExcludeSemantics(
+      child: Padding(
+        padding: const EdgeInsets.only(right: 6),
+        child: AnimatedBuilder(
+          animation: _ctrl,
+          builder: (_, _) => CustomPaint(
+            size: const Size(18, 12),
+            painter: _EqPainter(
+              phase: reduced ? 0.8 : _ctrl.value * 2 * math.pi,
+              color: widget.color,
+            ),
+          ),
         ),
       ),
     );

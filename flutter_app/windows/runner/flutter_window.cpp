@@ -1,17 +1,23 @@
 #include "flutter_window.h"
 
 #include <flutter_windows.h>
+#include <shellapi.h>
 #include <windows.h>
+
+#include "smtc_bridge.h"
 
 #include <algorithm>
 #include <cmath>
 #include <optional>
 #include <string>
+#include <thread>
 #include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
 
 namespace {
+
+constexpr UINT kWmSmtcCallback = WM_APP + 101;
 
 void SetTitlebarDarkMode(HWND hwnd, bool dark) {
   if (!hwnd) return;
@@ -42,12 +48,55 @@ std::wstring Utf8ToWide(const std::string& utf8) {
   return wide;
 }
 
-double WindowScale(HWND hwnd) {
-  if (!hwnd) return 1.0;
+bool IsSafeExternalUri(const std::string& uri) {
+  if (uri.empty() || uri.size() > 2048) return false;
+  for (unsigned char c : uri) {
+    if (c <= 0x20 || c == 0x7f || c == '"' || c == '\'' || c == '`' ||
+        c == '\\') {
+      return false;
+    }
+  }
+  auto has_prefix = [&](const char* p) {
+    const size_t n = std::char_traits<char>::length(p);
+    return uri.size() > n && uri.compare(0, n, p) == 0;
+  };
+  return has_prefix("https://") || has_prefix("http://") ||
+         has_prefix("spotify:") || has_prefix("apple:");
+}
+
+UINT WindowDpi(HWND hwnd) {
+  if (!hwnd) return 96;
   const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-  if (!monitor) return 1.0;
+  if (!monitor) return 96;
   const UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
-  return dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
+  return dpi > 0 ? dpi : 96;
+}
+
+SIZE ClientToWindowSize(HWND hwnd, int client_phys_w, int client_phys_h,
+                        UINT dpi) {
+  RECT r{0, 0, client_phys_w, client_phys_h};
+  if (hwnd) {
+    const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
+    const DWORD ex_style =
+        static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+    AdjustWindowRectExForDpi(&r, style, FALSE, ex_style, dpi);
+  }
+  return SIZE{r.right - r.left, r.bottom - r.top};
+}
+
+SIZE WindowToClientSize(HWND hwnd, int outer_phys_w, int outer_phys_h,
+                        UINT dpi) {
+  RECT zero{0, 0, 0, 0};
+  if (hwnd) {
+    const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
+    const DWORD ex_style =
+        static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+    AdjustWindowRectExForDpi(&zero, style, FALSE, ex_style, dpi);
+  }
+  const int frame_w = zero.right - zero.left;
+  const int frame_h = zero.bottom - zero.top;
+  return SIZE{std::max(0, outer_phys_w - frame_w),
+              std::max(0, outer_phys_h - frame_h)};
 }
 
 void ResizeToLogical(HWND hwnd, int logical_w, int logical_h,
@@ -55,17 +104,40 @@ void ResizeToLogical(HWND hwnd, int logical_w, int logical_h,
   if (!hwnd) return;
   const int clamped_w = std::max(min_logical_w, logical_w);
   const int clamped_h = std::max(min_logical_h, logical_h);
-  const double scale = WindowScale(hwnd);
-  const int phys_w = static_cast<int>(std::lround(clamped_w * scale));
-  const int phys_h = static_cast<int>(std::lround(clamped_h * scale));
-  SetWindowPos(hwnd, nullptr, 0, 0, phys_w, phys_h,
+  const UINT dpi = WindowDpi(hwnd);
+  const double scale = static_cast<double>(dpi) / 96.0;
+  const SIZE outer = ClientToWindowSize(
+      hwnd, static_cast<int>(std::lround(clamped_w * scale)),
+      static_cast<int>(std::lround(clamped_h * scale)), dpi);
+  SetWindowPos(hwnd, nullptr, 0, 0, outer.cx, outer.cy,
                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void ClampToMonitorWorkArea(HWND hwnd, int& x, int& y, int w, int h) {
+  POINT pt{x, y};
+  HMONITOR monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+  if (!monitor) return;
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (!GetMonitorInfoW(monitor, &mi)) return;
+  const RECT& work = mi.rcWork;
+  const int max_x = std::max<int>(work.left, work.right - w);
+  const int max_y = std::max<int>(work.top, work.bottom - h);
+  x = std::clamp<int>(x, work.left, max_x);
+  y = std::clamp<int>(y, work.top, max_y);
 }
 
 }  // namespace
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project,
+                             bool start_floating,
+                             bool start_small)
+    : project_(project), floating_(start_floating) {
+  if (start_floating) {
+    min_width_ = start_small ? 320 : 300;
+    min_height_ = start_small ? 360 : 110;
+  }
+}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -143,21 +215,21 @@ bool FlutterWindow::OnCreate() {
                 std::holds_alternative<int>(list[0]) &&
                 std::holds_alternative<int>(list[1])) {
               min_width_ = std::max(300, std::get<int>(list[0]));
-              min_height_ = std::max(320, std::get<int>(list[1]));
+              min_height_ = std::max(110, std::get<int>(list[1]));
               if (hwnd && !IsZoomed(hwnd) && !IsIconic(hwnd)) {
                 RECT rect{};
                 if (GetWindowRect(hwnd, &rect)) {
-                  const double scale = WindowScale(hwnd);
-                  const int min_phys_w =
-                      static_cast<int>(std::lround(min_width_ * scale));
-                  const int min_phys_h =
-                      static_cast<int>(std::lround(min_height_ * scale));
+                  const UINT dpi = WindowDpi(hwnd);
+                  const double scale = static_cast<double>(dpi) / 96.0;
+                  const SIZE min_outer = ClientToWindowSize(
+                      hwnd, static_cast<int>(std::lround(min_width_ * scale)),
+                      static_cast<int>(std::lround(min_height_ * scale)), dpi);
                   const int cur_w = rect.right - rect.left;
                   const int cur_h = rect.bottom - rect.top;
-                  if (cur_w < min_phys_w || cur_h < min_phys_h) {
+                  if (cur_w < min_outer.cx || cur_h < min_outer.cy) {
                     SetWindowPos(hwnd, nullptr, 0, 0,
-                                 std::max(cur_w, min_phys_w),
-                                 std::max(cur_h, min_phys_h),
+                                 std::max(cur_w, static_cast<int>(min_outer.cx)),
+                                 std::max(cur_h, static_cast<int>(min_outer.cy)),
                                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                   }
                 }
@@ -177,6 +249,57 @@ bool FlutterWindow::OnCreate() {
             }
           }
           result->Success();
+        } else if (method == "float") {
+          if (args && std::holds_alternative<bool>(*args)) {
+            const bool is_float = std::get<bool>(*args);
+            floating_ = is_float;
+            if (is_float && hwnd && IsZoomed(hwnd)) {
+              ShowWindow(hwnd, SW_RESTORE);
+            }
+          }
+          result->Success();
+        } else if (method == "topmost") {
+          if (hwnd && args && std::holds_alternative<bool>(*args)) {
+            const bool topmost = std::get<bool>(*args);
+            topmost_ = topmost;
+            SetWindowPos(hwnd, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0,
+                         0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+          }
+          result->Success();
+        } else if (method == "open_external") {
+          bool ok = false;
+          if (args && std::holds_alternative<std::string>(*args)) {
+            const auto& uri = std::get<std::string>(*args);
+            if (IsSafeExternalUri(uri)) {
+              const std::wstring wide = Utf8ToWide(uri);
+              if (!wide.empty()) {
+                const INT_PTR rc = reinterpret_cast<INT_PTR>(ShellExecuteW(
+                    hwnd, L"open", wide.c_str(), nullptr, nullptr,
+                    SW_SHOWNORMAL));
+                ok = rc > 32;
+              }
+            }
+          }
+          result->Success(flutter::EncodableValue(ok));
+        } else if (method == "position") {
+          if (hwnd && args &&
+              std::holds_alternative<flutter::EncodableList>(*args)) {
+            const auto& list = std::get<flutter::EncodableList>(*args);
+            if (list.size() == 2 &&
+                std::holds_alternative<int>(list[0]) &&
+                std::holds_alternative<int>(list[1])) {
+              RECT rect{};
+              GetWindowRect(hwnd, &rect);
+              int phys_x = std::get<int>(list[0]);
+              int phys_y = std::get<int>(list[1]);
+              const int cur_w = std::max<int>(1, rect.right - rect.left);
+              const int cur_h = std::max<int>(1, rect.bottom - rect.top);
+              ClampToMonitorWorkArea(hwnd, phys_x, phys_y, cur_w, cur_h);
+              SetWindowPos(hwnd, nullptr, phys_x, phys_y, 0, 0,
+                           SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+          }
+          result->Success();
         } else if (method == "geometry") {
           if (!hwnd) {
             result->Success(flutter::EncodableValue());
@@ -187,21 +310,140 @@ bool FlutterWindow::OnCreate() {
             result->Success(flutter::EncodableValue());
             return;
           }
-          const double scale = WindowScale(hwnd);
+          const UINT dpi = WindowDpi(hwnd);
+          const double scale = static_cast<double>(dpi) / 96.0;
+          const SIZE client_phys = WindowToClientSize(
+              hwnd, rect.right - rect.left, rect.bottom - rect.top, dpi);
           const int logical_w = static_cast<int>(
-              std::lround(static_cast<double>(rect.right - rect.left) / scale));
+              std::lround(static_cast<double>(client_phys.cx) / scale));
           const int logical_h = static_cast<int>(
-              std::lround(static_cast<double>(rect.bottom - rect.top) / scale));
+              std::lround(static_cast<double>(client_phys.cy) / scale));
           const bool free_window = !IsZoomed(hwnd) && !IsIconic(hwnd);
           flutter::EncodableMap map{
               {flutter::EncodableValue("width"),
                flutter::EncodableValue(logical_w)},
               {flutter::EncodableValue("height"),
                flutter::EncodableValue(logical_h)},
+              {flutter::EncodableValue("x"),
+               flutter::EncodableValue(static_cast<int>(rect.left))},
+              {flutter::EncodableValue("y"),
+               flutter::EncodableValue(static_cast<int>(rect.top))},
               {flutter::EncodableValue("free"),
                flutter::EncodableValue(free_window)},
           };
           result->Success(flutter::EncodableValue(map));
+        } else {
+          result->NotImplemented();
+        }
+      });
+
+  smtc_state_ = std::make_shared<SmtcDispatchState>();
+  smtc_state_->hwnd = GetHandle();
+  smtc_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "com.maprisma.radio/smtc",
+          &flutter::StandardMethodCodec::GetInstance());
+  std::shared_ptr<SmtcDispatchState> smtc_state = smtc_state_;
+  smtc_channel_->SetMethodCallHandler(
+      [smtc_state](
+          const flutter::MethodCall<flutter::EncodableValue>& call,
+          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+              result) {
+        const auto& method = call.method_name();
+        if (method == "getCurrentMedia") {
+          if (smtc_state->poll_in_flight.exchange(true)) {
+            result->Success(flutter::EncodableValue());
+            return;
+          }
+          uint64_t req_id = 0;
+          {
+            std::lock_guard<std::mutex> lock(smtc_state->mu);
+            if (!smtc_state->alive || !smtc_state->hwnd) return;
+            req_id = smtc_state->next_id++;
+            smtc_state->results.emplace(req_id, std::move(result));
+          }
+          std::thread([smtc_state, req_id]() {
+            SmtcMediaInfo info{};
+            const bool ok = SmtcGetCurrentMedia(&info) && info.valid;
+            smtc_state->poll_in_flight.store(false);
+            HWND target_hwnd = nullptr;
+            {
+              std::lock_guard<std::mutex> lock(smtc_state->mu);
+              if (!smtc_state->alive || !smtc_state->hwnd) return;
+              target_hwnd = smtc_state->hwnd;
+              smtc_state->pending.push_back([smtc_state, req_id, ok, info]() {
+                std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                    res;
+                {
+                  std::lock_guard<std::mutex> lock(smtc_state->mu);
+                  auto it = smtc_state->results.find(req_id);
+                  if (it == smtc_state->results.end()) return;
+                  res = std::move(it->second);
+                  smtc_state->results.erase(it);
+                }
+                if (!ok) {
+                  res->Success(flutter::EncodableValue());
+                  return;
+                }
+                flutter::EncodableMap map{
+                    {flutter::EncodableValue("playerName"),
+                     flutter::EncodableValue(std::string(info.player_name))},
+                    {flutter::EncodableValue("status"),
+                     flutter::EncodableValue(
+                         std::string(info.playing ? "Playing" : "Paused"))},
+                    {flutter::EncodableValue("title"),
+                     flutter::EncodableValue(std::string(info.title))},
+                    {flutter::EncodableValue("artist"),
+                     flutter::EncodableValue(std::string(info.artist))},
+                    {flutter::EncodableValue("album"),
+                     flutter::EncodableValue(std::string(info.album))},
+                };
+                res->Success(flutter::EncodableValue(map));
+              });
+            }
+            PostMessageW(target_hwnd, kWmSmtcCallback, 0, 0);
+          }).detach();
+        } else if (method == "playPause" || method == "play" ||
+                   method == "pause" || method == "next" ||
+                   method == "previous") {
+          std::string target_player;
+          if (call.arguments()) {
+            if (const auto* s =
+                    std::get_if<std::string>(call.arguments())) {
+              target_player = *s;
+            }
+          }
+          const std::string cmd = method;
+          uint64_t req_id = 0;
+          {
+            std::lock_guard<std::mutex> lock(smtc_state->mu);
+            if (!smtc_state->alive || !smtc_state->hwnd) return;
+            req_id = smtc_state->next_id++;
+            smtc_state->results.emplace(req_id, std::move(result));
+          }
+          std::thread([smtc_state, req_id, cmd, target_player]() {
+            const bool ok = SmtcSendCommand(cmd.c_str(), target_player.c_str());
+            HWND target_hwnd = nullptr;
+            {
+              std::lock_guard<std::mutex> lock(smtc_state->mu);
+              if (!smtc_state->alive || !smtc_state->hwnd) return;
+              target_hwnd = smtc_state->hwnd;
+              smtc_state->pending.push_back([smtc_state, req_id, ok]() {
+                std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                    res;
+                {
+                  std::lock_guard<std::mutex> lock(smtc_state->mu);
+                  auto it = smtc_state->results.find(req_id);
+                  if (it == smtc_state->results.end()) return;
+                  res = std::move(it->second);
+                  smtc_state->results.erase(it);
+                }
+                res->Success(flutter::EncodableValue(ok));
+              });
+            }
+            PostMessageW(target_hwnd, kWmSmtcCallback, 0, 0);
+          }).detach();
         } else {
           result->NotImplemented();
         }
@@ -220,6 +462,17 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (smtc_state_) {
+    std::lock_guard<std::mutex> lock(smtc_state_->mu);
+    smtc_state_->alive = false;
+    smtc_state_->hwnd = nullptr;
+    smtc_state_->pending.clear();
+    smtc_state_->results.clear();
+  }
+  if (smtc_channel_) {
+    smtc_channel_->SetMethodCallHandler(nullptr);
+    smtc_channel_.reset();
+  }
   if (window_channel_) {
     window_channel_->SetMethodCallHandler(nullptr);
     window_channel_.reset();
@@ -246,6 +499,24 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case kWmSmtcCallback: {
+      std::deque<std::function<void()>> batch;
+      if (smtc_state_) {
+        std::lock_guard<std::mutex> lock(smtc_state_->mu);
+        if (!smtc_state_->alive) return 0;
+        batch.swap(smtc_state_->pending);
+      }
+      for (auto& cb : batch) {
+        if (cb) cb();
+      }
+      return 0;
+    }
+    case WM_SHOWWINDOW:
+      if (wparam == TRUE && topmost_) {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      }
+      break;
     case WM_CLOSE:
       if (closing_) {
         closing_ = false;
@@ -258,11 +529,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       break;
     case WM_GETMINMAXINFO: {
       auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
-      const double scale = WindowScale(hwnd);
-      mmi->ptMinTrackSize.x =
-          static_cast<LONG>(std::lround(min_width_ * scale));
-      mmi->ptMinTrackSize.y =
-          static_cast<LONG>(std::lround(min_height_ * scale));
+      const UINT dpi = WindowDpi(hwnd);
+      const double scale = static_cast<double>(dpi) / 96.0;
+      const SIZE min_outer = ClientToWindowSize(
+          hwnd, static_cast<int>(std::lround(min_width_ * scale)),
+          static_cast<int>(std::lround(min_height_ * scale)), dpi);
+      mmi->ptMinTrackSize.x = static_cast<LONG>(min_outer.cx);
+      mmi->ptMinTrackSize.y = static_cast<LONG>(min_outer.cy);
       return 0;
     }
     case WM_FONTCHANGE:

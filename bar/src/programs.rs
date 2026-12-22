@@ -30,11 +30,11 @@ impl Programs {
     }
 
     pub fn toggle(&self) -> Command {
-        self.window_with(&["--toggle"])
+        self.window_with(&["--toggle", "--widget"])
     }
 
     pub fn open(&self) -> Command {
-        self.window_with(&[])
+        self.window_with(&["--widget"])
     }
 
     pub fn open_widget(&self) -> Command {
@@ -84,8 +84,8 @@ mod tests {
     fn commands() {
         let p = Programs { window: "w".into() };
         let args = |c: Command| (c.program.to_string_lossy().into_owned(), c.args.join(" "));
-        assert_eq!(args(p.toggle()), ("w".into(), "--toggle".into()));
-        assert_eq!(args(p.open()), ("w".into(), String::new()));
+        assert_eq!(args(p.toggle()), ("w".into(), "--toggle --widget".into()));
+        assert_eq!(args(p.open()), ("w".into(), "--widget".into()));
         assert_eq!(args(p.open_widget()), ("w".into(), "--view widget".into()));
         assert_eq!(args(p.open_full()), ("w".into(), "--view full".into()));
         assert_eq!(args(p.play()), ("w".into(), "--control play".into()));

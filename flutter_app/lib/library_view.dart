@@ -24,6 +24,7 @@ class LibraryView extends StatelessWidget {
     this.onExportJson,
     this.onSyncEarthRadioMap,
     this.onPlayContribution,
+    this.onAskAiPlaylists,
     required this.onRemoved,
     this.searchFocusNode,
     this.searchTrigger = 0,
@@ -42,6 +43,7 @@ class LibraryView extends StatelessWidget {
   final VoidCallback? onExportJson;
   final VoidCallback? onSyncEarthRadioMap;
   final void Function(AudioContribution contribution)? onPlayContribution;
+  final VoidCallback? onAskAiPlaylists;
   final void Function(int index, RadioStation station) onRemoved;
   final FocusNode? searchFocusNode;
   final int searchTrigger;
@@ -68,6 +70,7 @@ class LibraryView extends StatelessWidget {
       onExportJson: onExportJson,
       onSyncEarthRadioMap: onSyncEarthRadioMap,
       onPlayContribution: onPlayContribution,
+      onAskAiPlaylists: onAskAiPlaylists,
       onRemoved: onRemoved,
     );
   }

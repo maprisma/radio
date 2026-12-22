@@ -1,19 +1,30 @@
 # Maprisma Audio Atlas
 
-**World Radio, Compact Widget Player, Podcasts, Topic Knowledge Pools & Live Translation on an interactive 3D Earth globe** — formerly *Maprisma Radio*, built for Linux and Windows desktops in the Maprisma app family.
+**World Radio, Colorful Floating Widget Player, Mixed Audio Playlists, Spotify & Apple Podcasts, Ask AI Curation, Topic Knowledge Pools & Live Translation on an interactive 3D Earth globe** — formerly *Maprisma Radio*, built for Linux and Windows desktops in the Maprisma app family.
 
 ## Screenshots
 
-| Explore 3D Earth Globe | Compact Widget Player (Schedules & Podcasts) |
+| Explore 3D Earth Globe | Colorful Widget Player (Skins, Pill Corners & Playlists) |
 | :---: | :---: |
 | ![Explore 3D Earth Globe](docs/screenshots/radio-atlas-globe.webp) | ![Compact Widget Player](docs/screenshots/radio-atlas-widget.webp) |
 
-| Library (Favorites & Continue Listening) | Topic Knowledge Pools & Session Planner |
+| Mixed Audio Playlists (Podcasts + Streaming) | Music & Podcasts Hub (Spotify & Apple Podcasts) |
 | :---: | :---: |
-| ![Library](docs/screenshots/radio-atlas-library.webp) | ![Knowledge Pools](docs/screenshots/radio-atlas-pools.webp) |
+| ![Mixed Audio Playlists](docs/screenshots/radio-atlas-playlists.webp) | ![Music and Podcasts Hub](docs/screenshots/radio-atlas-music.webp) |
+
+| Ask AI › Playlists (Apply, Confirm & Undo) | Library (Favorites & Continue Listening) |
+| :---: | :---: |
+| ![Ask AI Playlists](docs/screenshots/radio-atlas-ask-ai.webp) | ![Library](docs/screenshots/radio-atlas-library.webp) |
 
 ## Features
 
+- **Mixed Audio Playlists, Streaming & Colorful Widget Player (`v0.13.0`)**:
+  - **Unified Mixed Playlists (`Library › Playlists`)**: Create and drag-reorder playlists (`playlists.json`, private `0600` atomic storage, cross-provider dedupe) combining RSS podcast episodes, Spotify tracks/episodes, Apple Music, and Amazon Music links with auto-advance on EOF, sort options (`Podcasts first`, `Streaming first`, `Shortest`/`Longest`), **Send to Spotify Queue**, and a **Playlists** filter chip right inside the Widget Player.
+  - **Spotify Podcasts & Queue**: Added `user-read-playback-position` OAuth scope, podcast **Episodes** search & saved episodes, expandable **Show episodes**, `additional_types=track,episode` now-playing parsing, and one-click `+Q` / `+PL` buttons.
+  - **Apple Podcasts (No Sign-In Needed)**: Paste any `podcasts.apple.com` show or episode link to resolve its public RSS feed via iTunes Lookup with strict HTTPS and public-IP validation (plus **Open in Apple Podcasts** web fallback when no public feed is exposed).
+  - **Ask AI › Playlists**: Ask your AI helper to create, rename, fill, sort/reorder, or clean up playlists with strict opt-in privacy consent, URL-free validated actions, deterministic local labels, exact-title removal matching, **Confirm** dialog for destructive actions (`delete` / `remove_items`), and **Undo** SnackBars.
+  - **Colorful Animated Player Backgrounds & Separate Player Look**: 10 animated styles (`Pop Bubbles`, `Synthwave Grid`, `Aurora`, `Mesh`, `CRT Wave`, `Rain`, `Vinyl Waves`, `Starfield Warp`, `Prism Bars`, `None`), 7 vivid color palettes (`Rainbow Pop`, `Neon Pop`, `Sunset`, `Ocean`, `Cotton Candy`, `Cyber Lime`, `Theme`), plus independent **Player skin** (`Follow app` or per-player skin) and **Player corners** (`Follow`, `Pill` 22px, `Rounded`, `Slight`, `Square`) settings.
+  - **Floating Overlay Widget & Windows Parity**: Opens cleanly as a floating overlay widget across KDE/Hyprland/Linux (including bar icon launch) and includes a native Windows SMTC media controls bridge (`smtc_bridge.cpp`).
 - **Compact Widget Player (`v0.12.0`)**: Single-column day-to-day player reachable from the navigation rail, `--widget` CLI flag, or **Settings → Default view** (`full | widget | small`). Dynamically lowers minimum window size (`340×420` Linux & Windows) and includes:
   - Pulsing live beacon, 4-bar equalizer, tactile play/favorite micro-animations (full reduced-motion compliance), scroll-wheel volume (±5%, unmuting when scrolling up), drag-safe podcast seek bar, muted volume unmute-on-drag, Stop enabled while paused, sleep timer chip, and click-to-copy track.
   - **Inline Schedule Controls**: header alarm pill, next-schedule strip with countdown and `+N` badge, collapsible inline drawer (enable switches, **Pause all / Resume**, **Add**, **Manage**), and per-station schedule badges.

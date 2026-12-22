@@ -4,8 +4,13 @@
 #include "maprisma_window.h"
 #include "mpris.h"
 
+#include <fcntl.h>
 #include <flutter_linux/flutter_linux.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
 #include <glib/gstdio.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -28,6 +33,10 @@ struct _MyApplication {
   gboolean closing;
   gboolean starting;
   gboolean hide_on_first_frame;
+  gboolean floating;
+  gboolean topmost;
+  guint hypr_sync_timer;
+  gint hypr_sync_tries;
   gint min_width;
   gint min_height;
 };
@@ -42,8 +51,248 @@ static GtkWindow* main_window(GApplication* application) {
 // Smallest window the Flutter layout supports without cut-off or overflowing
 // controls: 600x480 for the Flutter view, plus room for the GTK header bar
 // (tiling window managers may still give the window less).
+// Minimum full-window size (600x540 logical px, incl. room for the GTK header bar).
 static constexpr gint kMinWidth = 600;
 static constexpr gint kMinHeight = 540;
+static constexpr const gchar* kWidgetAppId = "com.maprisma.Radio.Widget";
+
+// Find the end of a JSON string starting at opening quote `p`.
+static const gchar* json_skip_string(const gchar* p) {
+  if (*p != '"') return p;
+  p++;
+  while (*p != '\0') {
+    if (*p == '\\' && p[1] != '\0') {
+      p += 2;
+      continue;
+    }
+    if (*p == '"') return p + 1;
+    p++;
+  }
+  return p;
+}
+
+// Find a top-level key (at brace depth 1 inside `obj_start..obj_end`) and return
+// a pointer to the first non-whitespace byte of its value, or nullptr.
+static const gchar* json_obj_top_value(const gchar* obj_start, const gchar* obj_end,
+                                       const gchar* key) {
+  const gsize key_len = strlen(key);
+  gint depth = 0;
+  const gchar* p = obj_start;
+  while (p < obj_end) {
+    const gchar c = *p;
+    if (c == '"') {
+      const gchar* s_start = p + 1;
+      const gchar* after = json_skip_string(p);
+      if (depth == 1 && after > s_start && (gsize)(after - 1 - s_start) == key_len &&
+          strncmp(s_start, key, key_len) == 0) {
+        const gchar* q = after;
+        while (q < obj_end && g_ascii_isspace(*q)) q++;
+        if (q < obj_end && *q == ':') {
+          q++;
+          while (q < obj_end && g_ascii_isspace(*q)) q++;
+          return q < obj_end ? q : nullptr;
+        }
+      }
+      p = after;
+      continue;
+    }
+    if (c == '{' || c == '[') depth++;
+    else if (c == '}' || c == ']') depth--;
+    p++;
+  }
+  return nullptr;
+}
+
+static gboolean hyprctl_find_client(gchar** out_address, gboolean* out_pinned,
+                                    gboolean* out_floating) {
+  if (out_address != nullptr) *out_address = nullptr;
+  if (out_pinned != nullptr) *out_pinned = FALSE;
+  if (out_floating != nullptr) *out_floating = FALSE;
+  g_autofree gchar* hyprctl = g_find_program_in_path("hyprctl");
+  if (hyprctl == nullptr) return FALSE;
+  const gchar* argv[] = {hyprctl, "-j", "clients", nullptr};
+  g_autofree gchar* stdout_buf = nullptr;
+  gint exit_status = 0;
+  if (!g_spawn_sync(nullptr, const_cast<gchar**>(argv), nullptr,
+                    G_SPAWN_STDERR_TO_DEV_NULL, nullptr, nullptr, &stdout_buf,
+                    nullptr, &exit_status, nullptr) ||
+      exit_status != 0 || stdout_buf == nullptr) {
+    return FALSE;
+  }
+  const gint self_pid = (gint)getpid();
+  gint array_depth = 0;
+  const gchar* p = stdout_buf;
+  while (*p != '\0') {
+    if (*p == '"') {
+      p = json_skip_string(p);
+      continue;
+    }
+    if (*p == '[') {
+      array_depth++;
+      p++;
+      continue;
+    }
+    if (*p == ']') {
+      array_depth--;
+      p++;
+      continue;
+    }
+    if (*p == '{' && array_depth == 1) {
+      const gchar* obj_start = p;
+      gint obj_depth = 0;
+      while (*p != '\0') {
+        if (*p == '"') {
+          p = json_skip_string(p);
+          continue;
+        }
+        if (*p == '{' || *p == '[') obj_depth++;
+        else if (*p == '}' || *p == ']') {
+          obj_depth--;
+          if (obj_depth == 0) {
+            p++;
+            break;
+          }
+        }
+        p++;
+      }
+      const gchar* obj_end = p;
+      const gchar* pid_val = json_obj_top_value(obj_start, obj_end, "pid");
+      if (pid_val == nullptr) continue;
+      char* endptr = nullptr;
+      const long pid = strtol(pid_val, &endptr, 10);
+      if (endptr == pid_val || pid != self_pid) continue;
+      const gchar* addr_val = json_obj_top_value(obj_start, obj_end, "address");
+      if (addr_val == nullptr || *addr_val != '"') continue;
+      const gchar* addr_end = json_skip_string(addr_val);
+      if (addr_end <= addr_val + 2) continue;
+      if (out_address != nullptr) {
+        *out_address = g_strndup(addr_val + 1, (gsize)(addr_end - addr_val - 2));
+      }
+      if (out_pinned != nullptr) {
+        const gchar* pin_val = json_obj_top_value(obj_start, obj_end, "pinned");
+        *out_pinned = pin_val != nullptr && g_str_has_prefix(pin_val, "true");
+      }
+      if (out_floating != nullptr) {
+        const gchar* flt_val = json_obj_top_value(obj_start, obj_end, "floating");
+        *out_floating = flt_val != nullptr && g_str_has_prefix(flt_val, "true");
+      }
+      return TRUE;
+    }
+    p++;
+  }
+  return FALSE;
+}
+
+static void hyprctl_dispatch(const gchar* dispatcher, const gchar* arg) {
+  g_autofree gchar* hyprctl = g_find_program_in_path("hyprctl");
+  if (hyprctl == nullptr) return;
+  const gchar* argv[] = {hyprctl, "dispatch", dispatcher, arg, nullptr};
+  g_spawn_sync(nullptr, const_cast<gchar**>(argv), nullptr,
+               static_cast<GSpawnFlags>(G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL),
+               nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+}
+
+static void apply_wayland_app_id(GtkWindow* window, const gchar* app_id) {
+  g_set_prgname(app_id);
+#ifdef GDK_WINDOWING_WAYLAND
+  if (window == nullptr) return;
+  GdkWindow* gdk_win = gtk_widget_get_window(GTK_WIDGET(window));
+  if (gdk_win != nullptr && GDK_IS_WAYLAND_WINDOW(gdk_win)) {
+    gdk_wayland_window_set_application_id(gdk_win, app_id);
+    gdk_display_flush(gdk_window_get_display(gdk_win));
+  }
+#else
+  (void)window;
+#endif
+}
+
+static gboolean settings_default_view_is_floating() {
+  const gchar* xdg = g_getenv("XDG_CONFIG_HOME");
+  g_autofree gchar* path = (xdg != nullptr && xdg[0] == '/')
+      ? g_build_filename(xdg, "maprisma-radio", "settings.json", nullptr)
+      : g_build_filename(g_get_home_dir(), ".config", "maprisma-radio", "settings.json", nullptr);
+  const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return FALSE;
+  struct stat st = {};
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+      st.st_size > 64 * 1024) {
+    close(fd);
+    return FALSE;
+  }
+  const gsize cap = (gsize)st.st_size;
+  g_autofree gchar* contents = (gchar*)g_malloc(cap + 1);
+  gsize total = 0;
+  while (total < cap) {
+    const ssize_t n = read(fd, contents + total, cap - total);
+    if (n <= 0) break;
+    total += (gsize)n;
+  }
+  close(fd);
+  contents[total] = '\0';
+  if (strstr(contents, "\"default_view\"") != nullptr) {
+    return strstr(contents, "\"default_view\":\"widget\"") != nullptr ||
+           strstr(contents, "\"default_view\": \"widget\"") != nullptr ||
+           strstr(contents, "\"default_view\":\"small\"") != nullptr ||
+           strstr(contents, "\"default_view\": \"small\"") != nullptr;
+  }
+  return strstr(contents, "\"start_small_view\":true") != nullptr ||
+         strstr(contents, "\"start_small_view\": true") != nullptr;
+}
+
+static gboolean point_on_any_monitor(gint x, gint y) {
+  GdkDisplay* display = gdk_display_get_default();
+  if (display == nullptr) return TRUE;
+  const gint n = gdk_display_get_n_monitors(display);
+  if (n <= 0) return TRUE;
+  for (gint i = 0; i < n; i++) {
+    GdkMonitor* mon = gdk_display_get_monitor(display, i);
+    if (mon == nullptr) continue;
+    GdkRectangle area = {};
+    gdk_monitor_get_geometry(mon, &area);
+    // Require at least 48px inside monitor bounds so titlebar stays reachable.
+    if (x >= area.x && x < area.x + area.width - 48 &&
+        y >= area.y && y < area.y + area.height - 48) {
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+static gboolean hypr_sync_retry_cb(gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  if (!maprisma_on_hyprland()) {
+    self->hypr_sync_timer = 0;
+    return G_SOURCE_REMOVE;
+  }
+  g_autofree gchar* addr = nullptr;
+  gboolean pinned = FALSE;
+  gboolean floating = FALSE;
+  if (hyprctl_find_client(&addr, &pinned, &floating)) {
+    g_autofree gchar* target = g_strdup_printf("address:%s", addr);
+    if (self->floating && !floating) hyprctl_dispatch("setfloating", target);
+    if (pinned != self->topmost) hyprctl_dispatch("pin", target);
+    self->hypr_sync_timer = 0;
+    return G_SOURCE_REMOVE;
+  }
+  if (++self->hypr_sync_tries >= 6) {
+    self->hypr_sync_timer = 0;
+    return G_SOURCE_REMOVE;
+  }
+  return G_SOURCE_CONTINUE;
+}
+
+static void schedule_hypr_sync(MyApplication* self) {
+  if (!maprisma_on_hyprland()) return;
+  if (!self->floating && !self->topmost) return;
+  if (self->hypr_sync_timer != 0) {
+    g_source_remove(self->hypr_sync_timer);
+    self->hypr_sync_timer = 0;
+  }
+  self->hypr_sync_tries = 0;
+  if (hypr_sync_retry_cb(self) == G_SOURCE_CONTINUE) {
+    self->hypr_sync_timer = g_timeout_add(120, hypr_sync_retry_cb, self);
+  }
+}
 
 static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
                            gpointer user_data) {
@@ -90,7 +339,7 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
         fl_value_get_type(fl_value_get_list_value(args, 0)) == FL_VALUE_TYPE_INT &&
         fl_value_get_type(fl_value_get_list_value(args, 1)) == FL_VALUE_TYPE_INT) {
       const gint next_w = MAX(300, (gint)fl_value_get_int(fl_value_get_list_value(args, 0)));
-      const gint next_h = MAX(320, (gint)fl_value_get_int(fl_value_get_list_value(args, 1)));
+      const gint next_h = MAX(110, (gint)fl_value_get_int(fl_value_get_list_value(args, 1)));
       self->min_width = next_w;
       self->min_height = next_h;
       if (window != nullptr) {
@@ -122,6 +371,69 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
       gtk_window_set_title(window, title);
       GtkWidget* bar = gtk_window_get_titlebar(window);
       if (bar != nullptr && GTK_IS_HEADER_BAR(bar)) gtk_header_bar_set_title(GTK_HEADER_BAR(bar), title);
+    }
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(name, "float") == 0) {
+    MyApplication* self = MY_APPLICATION(user_data);
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) {
+      const gboolean is_float = fl_value_get_bool(args);
+      self->floating = is_float;
+      GtkWindow* window = main_window(g_application_get_default());
+      apply_wayland_app_id(window, is_float ? kWidgetAppId : APPLICATION_ID);
+      if (maprisma_on_hyprland()) {
+        g_autofree gchar* addr = nullptr;
+        if (hyprctl_find_client(&addr, nullptr, nullptr)) {
+          g_autofree gchar* target = g_strdup_printf("address:%s", addr);
+          hyprctl_dispatch(is_float ? "setfloating" : "settiled", target);
+        }
+      }
+    }
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(name, "position") == 0) {
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_LIST &&
+        fl_value_get_length(args) == 2 &&
+        fl_value_get_type(fl_value_get_list_value(args, 0)) == FL_VALUE_TYPE_INT &&
+        fl_value_get_type(fl_value_get_list_value(args, 1)) == FL_VALUE_TYPE_INT) {
+      const gint x = (gint)fl_value_get_int(fl_value_get_list_value(args, 0));
+      const gint y = (gint)fl_value_get_int(fl_value_get_list_value(args, 1));
+      if (maprisma_on_hyprland()) {
+        if (point_on_any_monitor(x, y)) {
+          g_autofree gchar* addr = nullptr;
+          if (hyprctl_find_client(&addr, nullptr, nullptr)) {
+            g_autofree gchar* cmd_arg = g_strdup_printf("exact %d %d,address:%s", x, y, addr);
+            hyprctl_dispatch("movewindowpixel", cmd_arg);
+          }
+        }
+      } else if (g_getenv("WAYLAND_DISPLAY") == nullptr) {
+        if (point_on_any_monitor(x, y)) {
+          GtkWindow* window = main_window(g_application_get_default());
+          if (window != nullptr) gtk_window_move(window, x, y);
+        }
+      }
+    }
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(name, "topmost") == 0) {
+    MyApplication* self = MY_APPLICATION(user_data);
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) {
+      const gboolean topmost = fl_value_get_bool(args);
+      self->topmost = topmost;
+      GtkWindow* window = main_window(g_application_get_default());
+      if (maprisma_on_hyprland()) {
+        g_autofree gchar* addr = nullptr;
+        gboolean pinned = FALSE;
+        gboolean floating = FALSE;
+        if (hyprctl_find_client(&addr, &pinned, &floating)) {
+          g_autofree gchar* target = g_strdup_printf("address:%s", addr);
+          if (topmost && !floating) {
+            hyprctl_dispatch("setfloating", target);
+          }
+          if (pinned != topmost) {
+            hyprctl_dispatch("pin", target);
+          }
+        }
+      } else if (window != nullptr) {
+        gtk_window_set_keep_above(window, topmost);
+      }
     }
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (g_strcmp0(name, "geometry") == 0) {
@@ -177,6 +489,12 @@ static guint64 own_start_time() {
 }
 
 static void window_mapped_cb(GtkWidget* widget, gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  if (self != nullptr && GTK_IS_WINDOW(widget)) {
+    apply_wayland_app_id(GTK_WINDOW(widget),
+                         self->floating ? kWidgetAppId : APPLICATION_ID);
+    schedule_hypr_sync(self);
+  }
   g_autofree gchar* path = pid_file_path();
   guint64 start = own_start_time();
   if (path == nullptr || start == 0) return;
@@ -230,7 +548,13 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
   gtk_window_set_title(window, "Maprisma Radio");
   gtk_window_set_resizable(window, TRUE);
-  gtk_window_set_default_size(window, 1240, 780);
+  if (self->floating) {
+    self->min_width = 300;
+    self->min_height = 110;
+    gtk_window_set_default_size(window, 380, 520);
+  } else {
+    gtk_window_set_default_size(window, 1240, 780);
+  }
 
   // Enforce a sensible minimum size without any upper bound so the window resizes freely.
   GdkGeometry hints = {};
@@ -239,9 +563,11 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_geometry_hints(window, nullptr, &hints, GDK_HINT_MIN_SIZE);
 
   g_signal_connect(window, "delete-event", G_CALLBACK(delete_event_cb), self);
-  g_signal_connect(window, "map", G_CALLBACK(window_mapped_cb), nullptr);
+  g_signal_connect(window, "map", G_CALLBACK(window_mapped_cb), self);
   g_signal_connect(window, "unmap", G_CALLBACK(window_unmapped_cb), nullptr);
   gtk_window_set_icon_name(window, APPLICATION_ID);
+  gtk_widget_realize(GTK_WIDGET(window));
+  apply_wayland_app_id(window, self->floating ? kWidgetAppId : APPLICATION_ID);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
@@ -277,11 +603,33 @@ static gboolean my_application_local_command_line(GApplication* application,
                                                   int* exit_status) {
   MyApplication* self = MY_APPLICATION(application);
   gboolean toggle = FALSE;
+  gboolean force_widget = FALSE;
+  gboolean force_full = FALSE;
   g_autofree gchar* control = nullptr;
   g_autoptr(GPtrArray) words = g_ptr_array_new_with_free_func(g_free);
   for (gchar** arg = *arguments + 1; *arg != nullptr; arg++) {
     if (g_strcmp0(*arg, "--toggle") == 0) {
       toggle = TRUE;
+    } else if (g_strcmp0(*arg, "--widget") == 0) {
+      force_widget = TRUE;
+      force_full = FALSE;
+      g_ptr_array_add(words, g_strdup(*arg));
+    } else if (g_strcmp0(*arg, "--full") == 0) {
+      force_full = TRUE;
+      force_widget = FALSE;
+      g_ptr_array_add(words, g_strdup(*arg));
+    } else if (g_strcmp0(*arg, "--view") == 0 && *(arg + 1) != nullptr) {
+      const gchar* v = *(arg + 1);
+      if (g_strcmp0(v, "widget") == 0 || g_strcmp0(v, "small") == 0) {
+        force_widget = TRUE;
+        force_full = FALSE;
+      } else if (g_strcmp0(v, "full") == 0) {
+        force_full = TRUE;
+        force_widget = FALSE;
+      }
+      g_ptr_array_add(words, g_strdup("--view"));
+      g_ptr_array_add(words, g_strdup(v));
+      arg++;
     } else if (g_strcmp0(*arg, "--control") == 0 && *(arg + 1) != nullptr) {
       g_free(control);
       control = g_strdup(*(arg + 1));
@@ -306,6 +654,8 @@ static gboolean my_application_local_command_line(GApplication* application,
     if (control != nullptr) {
       g_action_group_activate_action(G_ACTION_GROUP(application), "control",
                                      g_variant_new_string(control));
+    } else if (toggle && force_widget) {
+      g_action_group_activate_action(G_ACTION_GROUP(application), "toggle-widget", nullptr);
     } else if (toggle) {
       g_action_group_activate_action(G_ACTION_GROUP(application), "toggle", nullptr);
     } else if (g_strv_length(self->dart_entrypoint_arguments) > 0) {
@@ -340,6 +690,8 @@ static gboolean my_application_local_command_line(GApplication* application,
     return TRUE;
   }
 
+  self->floating = !force_full && (force_widget || settings_default_view_is_floating());
+  g_set_prgname(self->floating ? kWidgetAppId : APPLICATION_ID);
   g_application_activate(application);
   *exit_status = 0;
   return TRUE;
@@ -360,14 +712,80 @@ static void toggle_activated(GSimpleAction* action, GVariant* parameter, gpointe
   g_application_activate(application);
 }
 
+static void toggle_widget_activated(GSimpleAction* action, GVariant* parameter, gpointer user_data) {
+  GApplication* application = G_APPLICATION(user_data);
+  MyApplication* self = MY_APPLICATION(user_data);
+  GtkWindow* window = main_window(application);
+  if (window != nullptr && self->starting) {
+    self->floating = TRUE;
+    apply_wayland_app_id(window, kWidgetAppId);
+    if (self->window_channel != nullptr) {
+      g_autoptr(FlValue) list = fl_value_new_list();
+      fl_value_append_take(list, fl_value_new_string("--widget"));
+      fl_method_channel_invoke_method(self->window_channel, "open", list, nullptr, nullptr, nullptr);
+    }
+    self->hide_on_first_frame = !self->hide_on_first_frame;
+    return;
+  }
+  if (window != nullptr && gtk_widget_get_visible(GTK_WIDGET(window))) {
+    gtk_widget_hide(GTK_WIDGET(window));
+    return;
+  }
+  self->floating = TRUE;
+  apply_wayland_app_id(window, kWidgetAppId);
+  g_application_activate(application);
+  if (self->window_channel != nullptr) {
+    g_autoptr(FlValue) list = fl_value_new_list();
+    fl_value_append_take(list, fl_value_new_string("--widget"));
+    fl_method_channel_invoke_method(self->window_channel, "open", list, nullptr, nullptr, nullptr);
+  }
+}
+
 static void open_activated(GSimpleAction* action, GVariant* parameter, gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
+  g_autoptr(FlValue) list = fl_value_new_list();
+  gboolean want_widget = FALSE;
+  gboolean want_full = FALSE;
+  if (parameter != nullptr) {
+    gsize n = 0;
+    g_autofree const gchar** strv = g_variant_get_strv(parameter, &n);
+    for (gsize i = 0; i < n; i++) {
+      const gchar* arg = strv[i];
+      if (g_strcmp0(arg, "--widget") == 0) {
+        want_widget = TRUE;
+        want_full = FALSE;
+      } else if (g_strcmp0(arg, "--full") == 0) {
+        want_full = TRUE;
+        want_widget = FALSE;
+      } else if (g_strcmp0(arg, "--view") == 0 && i + 1 < n) {
+        const gchar* v = strv[i + 1];
+        if (g_strcmp0(v, "widget") == 0 || g_strcmp0(v, "small") == 0) {
+          want_widget = TRUE;
+          want_full = FALSE;
+        } else if (g_strcmp0(v, "full") == 0) {
+          want_full = TRUE;
+          want_widget = FALSE;
+        }
+      } else if (g_strcmp0(arg, "--page") == 0 && i + 1 < n) {
+        const gchar* p = strv[i + 1];
+        if (g_strcmp0(p, "settings") == 0 || g_strcmp0(p, "schedule") == 0) {
+          want_full = TRUE;
+          want_widget = FALSE;
+        }
+      }
+      fl_value_append_take(list, fl_value_new_string(arg));
+    }
+  }
+  GtkWindow* existing = main_window(G_APPLICATION(self));
+  if (want_widget) {
+    self->floating = TRUE;
+    apply_wayland_app_id(existing, kWidgetAppId);
+  } else if (want_full) {
+    self->floating = FALSE;
+    apply_wayland_app_id(existing, APPLICATION_ID);
+  }
   g_application_activate(G_APPLICATION(self));
   if (self->window_channel == nullptr || parameter == nullptr) return;
-  g_autoptr(FlValue) list = fl_value_new_list();
-  gsize n = 0;
-  g_autofree const gchar** strv = g_variant_get_strv(parameter, &n);
-  for (gsize i = 0; i < n; i++) fl_value_append_take(list, fl_value_new_string(strv[i]));
   fl_method_channel_invoke_method(self->window_channel, "open", list, nullptr, nullptr, nullptr);
 }
 
@@ -386,6 +804,9 @@ static void my_application_startup(GApplication* application) {
   g_autoptr(GSimpleAction) toggle = g_simple_action_new("toggle", nullptr);
   g_signal_connect(toggle, "activate", G_CALLBACK(toggle_activated), application);
   g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(toggle));
+  g_autoptr(GSimpleAction) toggle_widget = g_simple_action_new("toggle-widget", nullptr);
+  g_signal_connect(toggle_widget, "activate", G_CALLBACK(toggle_widget_activated), application);
+  g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(toggle_widget));
   g_autoptr(GSimpleAction) open = g_simple_action_new("open", G_VARIANT_TYPE_STRING_ARRAY);
   g_signal_connect(open, "activate", G_CALLBACK(open_activated), application);
   g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(open));
@@ -401,6 +822,10 @@ static void my_application_shutdown(GApplication* application) {
 
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  if (self->hypr_sync_timer != 0) {
+    g_source_remove(self->hypr_sync_timer);
+    self->hypr_sync_timer = 0;
+  }
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   g_clear_pointer(&self->mpris, mpris_bridge_free);
   g_clear_object(&self->window_channel);
@@ -416,6 +841,10 @@ static void my_application_class_init(MyApplicationClass* klass) {
 }
 
 static void my_application_init(MyApplication* self) {
+  self->floating = FALSE;
+  self->topmost = FALSE;
+  self->hypr_sync_timer = 0;
+  self->hypr_sync_tries = 0;
   self->min_width = kMinWidth;
   self->min_height = kMinHeight;
 }

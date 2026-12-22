@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:maprisma_core_kit/files.dart';
 
 import 'station.dart';
+import 'streaming_service.dart';
 
 /// Largest `schedules.json` that is read or written.
 const int maxScheduleFileBytes = 256 * 1024;
@@ -486,6 +487,9 @@ class ScheduleEntry {
     String label = '',
     int durationMin = 0,
     this.programme,
+    this.streamingUri,
+    this.streamingTitle,
+    this.streamingProvider,
     this.nextFireEpoch = 0,
     this.createdAt = 0,
     this.lastFiredAt = 0,
@@ -503,6 +507,9 @@ class ScheduleEntry {
   /// 0 = keep playing; 1..720 = stop after that many minutes (10 s fade).
   final int durationMin;
   final ProgrammeRef? programme;
+  final String? streamingUri;
+  final String? streamingTitle;
+  final String? streamingProvider;
 
   /// Precomputed UTC seconds of the next start, 0 = none (disabled or done).
   final int nextFireEpoch;
@@ -510,8 +517,14 @@ class ScheduleEntry {
   final int lastFiredAt;
   final ScheduleStatus lastStatus;
 
-  /// Label for lists and notifications: the label, else the station name.
-  String get title => label.isNotEmpty ? label : station.displayName;
+  bool get isStreaming => streamingUri != null && streamingUri!.isNotEmpty;
+
+  /// Label for lists and notifications: the label, else streamingTitle, else the station name.
+  String get title => label.isNotEmpty
+      ? label
+      : (streamingTitle != null && streamingTitle!.isNotEmpty
+          ? streamingTitle!
+          : station.displayName);
 
   ScheduleEntry copyWith({
     bool? enabled,
@@ -522,6 +535,10 @@ class ScheduleEntry {
     int? durationMin,
     ProgrammeRef? programme,
     bool clearProgramme = false,
+    String? streamingUri,
+    String? streamingTitle,
+    String? streamingProvider,
+    bool clearStreaming = false,
     int? nextFireEpoch,
     int? createdAt,
     int? lastFiredAt,
@@ -535,6 +552,9 @@ class ScheduleEntry {
     rule: rule ?? this.rule,
     durationMin: durationMin ?? this.durationMin,
     programme: clearProgramme ? null : (programme ?? this.programme),
+    streamingUri: clearStreaming ? null : (streamingUri ?? this.streamingUri),
+    streamingTitle: clearStreaming ? null : (streamingTitle ?? this.streamingTitle),
+    streamingProvider: clearStreaming ? null : (streamingProvider ?? this.streamingProvider),
     nextFireEpoch: nextFireEpoch ?? this.nextFireEpoch,
     createdAt: createdAt ?? this.createdAt,
     lastFiredAt: lastFiredAt ?? this.lastFiredAt,
@@ -553,6 +573,10 @@ class ScheduleEntry {
     'schedule': rule.toJson(),
     'duration_min': durationMin,
     'programme': programme?.toJson(),
+    if (streamingUri != null && streamingUri!.isNotEmpty) 'streaming_uri': streamingUri,
+    if (streamingTitle != null && streamingTitle!.isNotEmpty) 'streaming_title': streamingTitle,
+    if (streamingProvider != null && streamingProvider!.isNotEmpty)
+      'streaming_provider': streamingProvider,
     'next_fire_epoch': nextFireEpoch,
     'created_at': createdAt,
     'last_fired_at': lastFiredAt,
@@ -574,6 +598,21 @@ class ScheduleEntry {
       if (rule == null) return null;
       final label = raw['label'];
       final duration = raw['duration_min'];
+      final rawStreamUri = raw['streaming_uri'];
+      final streamingUri =
+          rawStreamUri is String && isSafeStreamingUri(rawStreamUri)
+              ? rawStreamUri.trim()
+              : null;
+      final rawStreamTitle = raw['streaming_title'];
+      final streamingTitle =
+          rawStreamTitle is String && rawStreamTitle.trim().isNotEmpty
+              ? cleanLabelText(rawStreamTitle, maxLength: maxScheduleLabelLength)
+              : null;
+      final rawStreamProvider = raw['streaming_provider'];
+      final streamingProvider =
+          rawStreamProvider is String && rawStreamProvider.trim().isNotEmpty
+              ? rawStreamProvider.trim()
+              : null;
       return ScheduleEntry(
         id: id,
         enabled: raw['enabled'] == true,
@@ -583,6 +622,9 @@ class ScheduleEntry {
         rule: rule,
         durationMin: duration is num && duration.isFinite ? duration.toInt() : 0,
         programme: ProgrammeRef.fromJson(raw['programme']),
+        streamingUri: streamingUri,
+        streamingTitle: streamingTitle,
+        streamingProvider: streamingProvider,
         nextFireEpoch: _epochField(raw['next_fire_epoch']),
         createdAt: _epochField(raw['created_at']),
         lastFiredAt: _epochField(raw['last_fired_at']),
@@ -702,6 +744,9 @@ bool sameScheduleSettings(ScheduleEntry a, ScheduleEntry b) {
   return a.id == b.id &&
       a.station.uuid == b.station.uuid &&
       a.station.streamUrl == b.station.streamUrl &&
+      a.streamingUri == b.streamingUri &&
+      a.streamingTitle == b.streamingTitle &&
+      a.streamingProvider == b.streamingProvider &&
       a.rule == b.rule &&
       a.durationMin == b.durationMin &&
       a.enabled == b.enabled &&
@@ -791,6 +836,9 @@ class ScheduleStore {
     String label = '',
     int durationMin = 0,
     ProgrammeRef? programme,
+    String? streamingUri,
+    String? streamingTitle,
+    String? streamingProvider,
   }) {
     final now = clock();
     return ScheduleEntry(
@@ -801,6 +849,9 @@ class ScheduleStore {
       label: label,
       durationMin: durationMin,
       programme: programme,
+      streamingUri: streamingUri,
+      streamingTitle: streamingTitle,
+      streamingProvider: streamingProvider,
       createdAt: now,
       nextFireEpoch: rule.nextAfter(now, zone),
     );

@@ -10,6 +10,7 @@ import 'package:maprisma_radio/earth_globe.dart';
 import 'package:maprisma_radio/now_playing_bar.dart';
 import 'package:maprisma_radio/services.dart';
 import 'package:maprisma_radio/settings_store.dart';
+import 'package:maprisma_radio/streaming/media_bridge.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:path/path.dart' as p;
 
@@ -112,6 +113,7 @@ void main() {
       podcastStore: podcastStore,
       schedules: schedules,
       askAi: FakeRadioAskRunner(),
+      mediaBridge: UniversalMediaBridge(disabled: true),
       readLook: () async => const {},
       autoLoadCatalog: autoLoadCatalog,
     );
@@ -250,8 +252,13 @@ void main() {
     await pumpUi(tester);
     expect(services.settings.read()['start_small_view'], isTrue);
 
+    await tester.tap(find.byKey(const ValueKey('settings-nav-map')));
+    await pumpUi(tester);
     await tester.ensureVisible(hideMapToggle);
-    await tester.tap(hideMapToggle);
+    await pumpUi(tester);
+    await tester.tap(
+      find.descendant(of: hideMapToggle, matching: find.byType(Switch)),
+    );
     await pumpUi(tester);
     expect(services.settings.read()['hide_map'], isTrue);
 

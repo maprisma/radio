@@ -16,6 +16,7 @@ class ContinentView {
     this.isPools = false,
     this.isAskAi = false,
     this.isLibrary = false,
+    this.isMusic = false,
     required this.shortcutIndex,
   });
 
@@ -31,10 +32,11 @@ class ContinentView {
   final bool isPools;
   final bool isAskAi;
   final bool isLibrary;
+  final bool isMusic;
   final int shortcutIndex;
 
   bool get isNonMap =>
-      isTopics || isPodcasts || isPools || isAskAi || isLibrary;
+      isTopics || isPodcasts || isPools || isAskAi || isLibrary || isMusic;
 }
 
 const List<ContinentView> radioViewTabs = [
@@ -152,6 +154,16 @@ const List<ContinentView> radioViewTabs = [
     osmZoom: 2.0,
     isLibrary: true,
     shortcutIndex: 12,
+  ),
+  ContinentView(
+    id: 'music',
+    labelKey: 'Music',
+    shortLabel: 'Music',
+    centerLat: 0.0,
+    centerLon: 0.0,
+    osmZoom: 2.0,
+    isMusic: true,
+    shortcutIndex: 13,
   ),
   ContinentView(
     id: 'ask_ai',

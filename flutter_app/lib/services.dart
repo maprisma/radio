@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
 import 'settings_store.dart';
+import 'streaming/apple_music_client.dart';
+import 'streaming/media_bridge.dart';
+import 'streaming/spotify_client.dart';
 
 /// Dependency container for Maprisma Radio (enables clean headless widget tests).
 class RadioServices {
@@ -20,6 +23,7 @@ class RadioServices {
     MapTileCache? tileCache,
     TopicSearchAggregator? topicSearch,
     TopicQueueStore? topicQueue,
+    AudioPlaylistStore? playlists,
     PodcastClient? podcasts,
     PodcastStore? podcastStore,
     YouTubeClient? youtube,
@@ -30,6 +34,11 @@ class RadioServices {
     ScheduleStore? schedules,
     ProgrammeService? programmes,
     GuideStore? guides,
+    StreamingFavoritesStore? streamingFavorites,
+    StreamingAuthStore? streamingAuth,
+    SpotifyClient? spotify,
+    AppleMusicClient? appleMusic,
+    UniversalMediaBridge? mediaBridge,
     Future<List<RadioStation>> Function(String countryCode, int limit)? fetchCountryStations,
     this.scheduleTimer,
     this.notifier = const SilentNotifier(),
@@ -59,6 +68,7 @@ class RadioServices {
            topicSearch ??
            TopicSearchAggregator(cacheFilePath: paths.topicCacheFile),
        topicQueue = topicQueue ?? TopicQueueStore(paths.topicQueueFile),
+       playlists = playlists ?? AudioPlaylistStore(paths.playlistsFile),
        podcasts = podcasts ?? PodcastClient(),
        podcastStore = podcastStore ?? PodcastStore(paths.podcastsFile),
        youtube = youtube ?? YouTubeClient(),
@@ -77,7 +87,27 @@ class RadioServices {
            MapTileCache(
              cacheDir: paths.tilesCacheDir,
              allowNetwork: autoLoadCatalog,
-           );
+           ),
+       streamingFavorites =
+           streamingFavorites ??
+           StreamingFavoritesStore(paths.streamingFavoritesFile),
+       streamingAuth =
+           streamingAuth ?? StreamingAuthStore(paths.streamingAuthFile) {
+    this.spotify =
+        spotify ??
+        SpotifyClient(
+          authStore: this.streamingAuth,
+          offline: !autoLoadCatalog,
+        );
+    this.appleMusic =
+        appleMusic ??
+        AppleMusicClient(
+          authStore: this.streamingAuth,
+          offline: !autoLoadCatalog,
+        );
+    this.mediaBridge =
+        mediaBridge ?? UniversalMediaBridge(disabled: !autoLoadCatalog);
+  }
 
   final RadioPaths paths;
   final SettingsStore settings;
@@ -91,6 +121,7 @@ class RadioServices {
   final MapTileCache tileCache;
   final TopicSearchAggregator topicSearch;
   final TopicQueueStore topicQueue;
+  final AudioPlaylistStore playlists;
   final PodcastClient podcasts;
   final PodcastStore podcastStore;
   final YouTubeClient youtube;
@@ -98,6 +129,11 @@ class RadioServices {
   final KnowledgePoolStore knowledgePools;
   final LiveTranslator liveTranslator;
   final RadioAskRunner askAi;
+  final StreamingFavoritesStore streamingFavorites;
+  final StreamingAuthStore streamingAuth;
+  late final SpotifyClient spotify;
+  late final AppleMusicClient appleMusic;
+  late final UniversalMediaBridge mediaBridge;
 
   /// Scheduled starts (`schedules.json`).
   final ScheduleStore schedules;

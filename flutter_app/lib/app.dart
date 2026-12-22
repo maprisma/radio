@@ -19,6 +19,7 @@ import 'mpris_bridge.dart';
 import 'radio_model.dart';
 import 'services.dart';
 import 'theme.dart';
+import 'widget_background.dart';
 import 'window.dart';
 
 /// Captures the whole window (including dialogs) for F12 screenshots.
@@ -116,24 +117,71 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     onBack: () => home.currentState?.back(),
   );
 
-  /// The window's size (rule 5a) in settings.json's window_size; Maprisma Tiling on KDE sizes
-  /// the window without GTK knowing.
-  late final _windowSize = WindowSizeController(
-    window: window,
-    read: (key) => settings[key],
-    write: widget.services.settings.set,
-    tilingAppId: 'com.maprisma.Radio',
-    environment: widget.windowEnvironment,
-    processRunner: widget.windowProcessRunner,
-  );
+  static const List<int> defaultWidgetSize = [380, 520];
+  static const List<int> widgetMinSize = [300, 110];
+  static const List<int> smallMinSize = [320, 360];
+  static const List<int> fullMinSize = [600, 540];
 
-  /// Hyprland: the window's place (window_position), kept and put back each time it shows.
-  late final _windowPlace = WindowPlaceController(
-    read: (key) => settings[key],
-    write: widget.services.settings.set,
-    environment: widget.windowEnvironment,
-    processRunner: widget.windowProcessRunner,
-  );
+  bool _isWidgetMode = false;
+  bool _isSmallMode = false;
+  Future<void> _modeSwitchChain = Future<void>.value();
+
+  void _writeWindowSetting(String key, Object? value) {
+    widget.services.settings.set(key, value);
+    settings[key] = value;
+  }
+
+  WindowSizeController _createFullSizeController() => WindowSizeController(
+        window: window,
+        read: (key) => settings[key],
+        write: _writeWindowSetting,
+        key: 'window_size',
+        tilingAppId: 'com.maprisma.Radio',
+        environment: widget.windowEnvironment,
+        processRunner: widget.windowProcessRunner,
+      );
+
+  WindowPlaceController _createPlaceController(bool widgetMode) =>
+      WindowPlaceController(
+        read: (key) => settings[key],
+        write: _writeWindowSetting,
+        key: widgetMode ? 'widget_position' : 'window_position',
+        environment: widget.windowEnvironment,
+        processRunner: widget.windowProcessRunner,
+      );
+
+  Timer? _widgetResizeTimer;
+
+  Future<void> _saveWidgetSizeNow() async {
+    _widgetResizeTimer?.cancel();
+    _widgetResizeTimer = null;
+    if (!_isWidgetMode) return;
+    try {
+      final geo = await window.geometry();
+      if (geo is! Map || geo['free'] != true) return;
+      final w = geo['width'];
+      final h = geo['height'];
+      if (w is! num || h is! num) return;
+      final iw = w.round();
+      final ih = h.round();
+      if (iw < widgetMinSize[0] || ih < widgetMinSize[1]) return;
+      if (await hyprlandSizeNotUsers(
+        environment: widget.windowEnvironment,
+        processRunner: widget.windowProcessRunner,
+      )) {
+        return;
+      }
+      _writeWindowSetting('widget_size', [iw, ih]);
+    } on Object {
+      // Ignore if runner geometry is unavailable.
+    }
+  }
+
+  /// The window's size (rule 5a) in settings.json's window_size (full/small mode).
+  late WindowSizeController _windowSize;
+
+  /// Hyprland: the window's place (window_position / widget_position), kept and put back each time it shows.
+  late WindowPlaceController _windowPlace;
 
   /// The title bar follows the palette (dark or light, plus the GTK header bar colours).
   late final _titlebarSync = TitlebarSync(
@@ -142,9 +190,40 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     colors: true,
   );
 
+  static String _initialViewMode(
+    List<String> words,
+    Map<String, dynamic> settings,
+  ) {
+    String? explicit;
+    for (var i = 0; i < words.length; i++) {
+      final w = words[i];
+      if (w == '--widget') {
+        explicit = 'widget';
+      } else if (w == '--full') {
+        explicit = 'full';
+      } else if (w == '--view' && i + 1 < words.length) {
+        final v = words[i + 1].trim().toLowerCase();
+        if (v == 'widget' || v == 'small' || v == 'full') {
+          explicit = v;
+        }
+        i++;
+      }
+    }
+    if (explicit != null) return explicit;
+    final def = settings['default_view'] as String?;
+    if (def != null) return def;
+    if (settings['start_small_view'] == true) return 'small';
+    return 'full';
+  }
+
   @override
   void initState() {
     super.initState();
+    final initMode = _initialViewMode(widget.words, settings);
+    _isSmallMode = initMode == 'small';
+    _isWidgetMode = initMode == 'widget' || initMode == 'small';
+    _windowSize = _createFullSizeController();
+    _windowPlace = _createPlaceController(_isWidgetMode);
     configureLanguage(settings['language'] as String?);
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
@@ -197,12 +276,17 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     _events = AppWindowEvents(
       window,
       onCloseRequest: () async {
-        await _windowSize.flush();
+        await (_isWidgetMode ? _saveWidgetSizeNow() : _windowSize.flush());
+        await _windowPlace.flush();
+        if (_isWidgetMode) {
+          await _saveFallbackPosition('widget_position');
+        }
         home.currentState?.resetForClose();
         // Keep playing smoothly in the background on Linux when the window is closed while
-        // a station is playing (the tray can reopen it). On Windows there is no tray icon yet,
-        // so always quit cleanly and dispose child audio processes.
-        if (!Platform.isWindows && model.playback.isActive) {
+        // a station is playing or a Spotify auto-stop timer is pending (the tray can reopen it).
+        // On Windows there is no tray icon yet, so always quit cleanly and dispose child audio processes.
+        if (!Platform.isWindows &&
+            (model.playback.isActive || model.hasActiveStreamingAutoStop)) {
           await window.hide();
           return;
         }
@@ -228,7 +312,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     unawaited(window.guard(true));
     _shots.attach();
     _windowPlace.start();
-    _windowSize.start();
+    if (!_isWidgetMode) _windowSize.start();
     _looks.start();
     if (widget.relook != null) {
       _globalSkin = GlobalSkinWatcher(env: widget.windowEnvironment)
@@ -271,6 +355,13 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => home.currentState?.openWords(widget.words),
       );
+    }
+    if (_isWidgetMode) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _isWidgetMode) {
+          unawaited(_applyWidgetWindowHints());
+        }
+      });
     }
     _updates = UpdaterStarter(
       given: widget.updater,
@@ -315,7 +406,10 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     // the timer sync skipped at start-up, now with the advanced entries; awaited, so the
     // next start is armed (or the units removed) before the app quits
     await model.settleScheduleTimer(force: true);
-    if (outcome != ScheduleRunOutcome.fired && !_everShown && mounted) {
+    final shouldQuit =
+        outcome != ScheduleRunOutcome.fired ||
+        (!model.playback.isActive && !model.hasActiveStreamingAutoStop);
+    if (shouldQuit && !_everShown && mounted) {
       await _quitCleanly();
     }
   }
@@ -337,7 +431,11 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   }
 
   Future<void> _quitCleanly() async {
-    await _windowSize.flush();
+    await (_isWidgetMode ? _saveWidgetSizeNow() : _windowSize.flush());
+    await _windowPlace.flush();
+    if (_isWidgetMode) {
+      await _saveFallbackPosition('widget_position');
+    }
     await model.cancelAndCleanupAskAi();
     await model.stopPlayback();
     await model.settleScheduleTimer(atQuit: true);
@@ -359,7 +457,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     if (_syncBusyInitialized && model.aiHelpersLoaded && !model.aiHelpersLoading) {
       _reconcileFavoritesConsent();
     }
-    final active = model.playback.isActive;
+    final active = model.playback.isActive || model.hasActiveStreamingAutoStop;
     if (active != _busy) {
       _busy = active;
       unawaited(window.busy(_busy));
@@ -395,6 +493,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     model.removeListener(_syncBusy);
     model.dispose();
     _updates.dispose();
+    _widgetResizeTimer?.cancel();
     _windowSize.dispose();
     _windowPlace.dispose();
     _looks.dispose();
@@ -406,6 +505,17 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
 
   // The window's size, place and look follow metrics, lifecycle and brightness themselves
   // (WindowSizeController, WindowPlaceController, LookRefresher).
+  @override
+  void didChangeMetrics() {
+    if (_isWidgetMode) {
+      _widgetResizeTimer?.cancel();
+      _widgetResizeTimer = Timer(
+        const Duration(milliseconds: 500),
+        () => unawaited(_saveWidgetSizeNow()),
+      );
+    }
+  }
+
   @override
   void didChangePlatformBrightness() {
     if (!mounted) return;
@@ -432,17 +542,74 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
         env: widget.windowEnvironment,
       );
 
-  ThemeData theme(Brightness platform, double radius) => applySkin(
-        appearanceTheme(
-          platform,
-          look['colors'] as Map? ?? {},
-          radius,
-          settings['appearance'] as String? ?? 'desktop',
-          fonts: look['fonts'] as Map?,
+  String get _effectivePlayerSkin {
+    final override = settings['widget_skin'] as String?;
+    if (override == null ||
+        override.isEmpty ||
+        override == 'follow_app' ||
+        override == 'follow') {
+      return _effectiveSkin;
+    }
+    return resolveAppSkin(
+      override,
+      globalSkin: _globalSkin?.value ??
+          (widget.relook == null && widget.windowEnvironment == null
+              ? 'native'
+              : null),
+      env: widget.windowEnvironment,
+    );
+  }
+
+  ThemeData _buildSkinnedTheme(
+    Brightness platform,
+    double radius,
+    String skinId,
+  ) {
+    final base = appearanceTheme(
+      platform,
+      look['colors'] as Map? ?? {},
+      radius,
+      settings['appearance'] as String? ?? 'desktop',
+      fonts: look['fonts'] as Map?,
+    );
+    final skinned = applySkin(
+      base,
+      skinId,
+      radius: radius,
+      tweaks: const SkinTweaks(readableAccent: true),
+    );
+    if (skinId == 'native') return skinned;
+    final s = skinned.colorScheme;
+    final pt = readableAccent(
+      s.primary,
+      [s.surface, s.surfaceContainerLow, s.surfaceContainerHigh],
+      s.onSurface,
+    );
+    return skinned.copyWith(
+      extensions: [...skinned.extensions.values, AccentText(pt)],
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: skinned.outlinedButtonTheme.style?.copyWith(
+          foregroundColor: WidgetStatePropertyAll(pt),
         ),
-        _effectiveSkin,
-        radius: radius,
-      );
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: skinned.textButtonTheme.style?.copyWith(
+          foregroundColor: WidgetStatePropertyAll(pt),
+        ),
+      ),
+    );
+  }
+
+  ThemeData theme(Brightness platform, double radius) =>
+      _buildSkinnedTheme(platform, radius, _effectiveSkin);
+
+  ThemeData playerTheme(Brightness platform, double appRadius) {
+    final pRadius = playerCornerRadius(
+      settings['widget_corners'] as String?,
+      appRadius,
+    );
+    return _buildSkinnedTheme(platform, pRadius, _effectivePlayerSkin);
+  }
 
   void _onGlobalSkinChanged() {
     if (!mounted) return;
@@ -452,16 +619,140 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
 
   void _titlebar() => unawaited(_titlebarSync.sync());
 
-  Future<void> _syncWindowMinSize(String mode) async {
+  Future<void> _safeWindowCall(String method, [Object? arguments]) async {
     try {
-      await window.call(
-        'min_size',
-        mode == 'widget' ? const [340, 420] : const [600, 540],
-      );
+      await window.call(method, arguments);
     } on MissingPluginException {
-      // Older runner or test fake without min_size support.
+      // Older runner or test fake without support for this method.
     } on PlatformException {
       // Ignore unsupported window hints on this platform.
+    }
+  }
+
+  Future<void> _saveFallbackPosition(String key) async {
+    // GTK3 always returns (0, 0) on Wayland; Hyprland positions are saved by WindowPlaceController.
+    if (Platform.isLinux) {
+      final env = widget.windowEnvironment ?? Platform.environment;
+      if ((env['WAYLAND_DISPLAY']?.isNotEmpty ?? false) ||
+          (env['HYPRLAND_INSTANCE_SIGNATURE']?.isNotEmpty ?? false)) {
+        return;
+      }
+    }
+    try {
+      final geo = await window.geometry();
+      if (geo is! Map || geo['free'] == false) return;
+      final x = geo['x'];
+      final y = geo['y'];
+      if (x is int && y is int) {
+        _writeWindowSetting(key, [x, y]);
+      }
+    } on Object {
+      // Ignore if runner doesn't provide x/y.
+    }
+  }
+
+  Future<void> _restorePosition(String key) async {
+    final pos = parseWindowPosition(settings[key]);
+    if (pos != null) {
+      await _safeWindowCall('position', [pos.$1, pos.$2]);
+    }
+  }
+
+  void _onViewModeChanged(String mode) {
+    _modeSwitchChain = _modeSwitchChain.then((_) => _applyViewModeWindow(mode));
+  }
+
+  Future<void> _restoreWidgetSize(Object? value, {bool small = false}) async {
+    var w = defaultWidgetSize[0];
+    var h = defaultWidgetSize[1];
+    final minSz = small ? smallMinSize : widgetMinSize;
+    if (value is List &&
+        value.length == 2 &&
+        value[0] is num &&
+        value[1] is num) {
+      final pw = (value[0] as num).round().clamp(minSz[0], 4000);
+      final ph = (value[1] as num).round().clamp(minSz[1], 4000);
+      w = pw;
+      h = ph;
+    }
+    try {
+      await window.resize(w, h);
+    } on MissingPluginException {
+      // Ignore in tests.
+    } on PlatformException {
+      // Ignore unsupported resize.
+    }
+  }
+
+  Future<void> _applyWidgetWindowHints() async {
+    await _safeWindowCall('float', true);
+    await _safeWindowCall('min_size', _isSmallMode ? smallMinSize : widgetMinSize);
+    await _restoreWidgetSize(settings['widget_size'], small: _isSmallMode);
+    await _restorePosition('widget_position');
+    if (settings['widget_always_on_top'] == true) {
+      await _safeWindowCall('topmost', true);
+    }
+  }
+
+  Future<void> _applyViewModeWindow(String mode) async {
+    final nextIsSmall = mode == 'small';
+    final nextIsWidget = mode == 'widget' || nextIsSmall;
+    final wasWidget = _isWidgetMode;
+    final wasSmall = _isSmallMode;
+
+    if (wasWidget == nextIsWidget) {
+      if (nextIsWidget && wasSmall != nextIsSmall) {
+        _isSmallMode = nextIsSmall;
+        await _safeWindowCall(
+          'min_size',
+          nextIsSmall ? smallMinSize : widgetMinSize,
+        );
+        await _restoreWidgetSize(settings['widget_size'], small: nextIsSmall);
+      }
+      return;
+    }
+
+    await (wasWidget ? _saveWidgetSizeNow() : _windowSize.flush());
+    await _windowPlace.flush();
+    await _saveFallbackPosition(
+      wasWidget ? 'widget_position' : 'window_position',
+    );
+    _windowSize.dispose();
+    _windowPlace.dispose();
+    _isWidgetMode = nextIsWidget;
+    _isSmallMode = nextIsSmall;
+    _windowSize = _createFullSizeController();
+    if (!nextIsWidget) _windowSize.start();
+    _windowPlace = _createPlaceController(nextIsWidget)..start();
+
+    if (nextIsWidget) {
+      await _safeWindowCall('float', true);
+      await _safeWindowCall(
+        'min_size',
+        nextIsSmall ? smallMinSize : widgetMinSize,
+      );
+      await _restoreWidgetSize(settings['widget_size'], small: nextIsSmall);
+      await _restorePosition('widget_position');
+      if (settings['widget_always_on_top'] == true) {
+        await _safeWindowCall('topmost', true);
+      }
+    } else {
+      await _safeWindowCall('topmost', false);
+      await _safeWindowCall('min_size', fullMinSize);
+      await _safeWindowCall('float', false);
+      await WindowSizeController.restore(window, settings['window_size']);
+      await _restorePosition('window_position');
+    }
+  }
+
+  Future<void> _snapWidgetSize(int width, int height) async {
+    _writeWindowSetting('widget_size', [width, height]);
+    try {
+      await window.resize(width, height);
+    } on MissingPluginException {
+      // Ignore in tests.
+    } on PlatformException {
+      // Ignore unsupported resize.
     }
   }
 
@@ -517,6 +808,9 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
       model.resetTokenHintDismissed();
     }
     if (key == 'appearance' || key == skinKey) _titlebar();
+    if (key == 'widget_always_on_top' && _isWidgetMode) {
+      unawaited(_safeWindowCall('topmost', value == true));
+    }
   }
 
   // --- F12 ------------------------------------------------------------------
@@ -573,8 +867,14 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
         settings: settings,
         onSetting: setSetting,
         windowVisible: _windowVisible,
+        playerTheme: withWindowAlpha(
+          playerTheme(MediaQuery.platformBrightnessOf(context), radius),
+          alpha,
+        ),
         updater: _updates.updater,
-        onViewModeChanged: (mode) => unawaited(_syncWindowMinSize(mode)),
+        onViewModeChanged: _onViewModeChanged,
+        onSnapWidgetSize: (w, h) => unawaited(_snapWidgetSize(w, h)),
+        words: widget.words,
       ),
     );
   }

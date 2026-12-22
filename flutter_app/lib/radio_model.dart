@@ -8,6 +8,9 @@ import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'guide_updates.dart';
 import 'programme_ask.dart';
 import 'services.dart';
+import 'streaming/amazon_music_helper.dart';
+import 'streaming/media_bridge.dart';
+import 'streaming/spotify_client.dart';
 
 enum CatalogSource { seed, cache, live }
 
@@ -21,9 +24,12 @@ class RadioModel extends ChangeNotifier {
   /// after the dispatcher ran (a forced sync first would arm it for the stale due entry).
   RadioModel(this.services, {bool deferTimerSync = false}) {
     _favorites = services.favorites..load();
+    _streamingFavorites = services.streamingFavorites..load();
+    _streamingAuth = services.streamingAuth.load();
     _history = services.history..load();
     _songLog = services.songLog..load();
     _topicQueue = services.topicQueue..load();
+    _playlists = services.playlists..load();
     _podcasts = services.podcastStore..load();
     _allStations = buildSeedStations();
     _applyFilter();
@@ -98,11 +104,13 @@ class RadioModel extends ChangeNotifier {
       if (metaChanged) {
         services.playbackPublisher.publish(snap);
       }
-      // a scheduled "stop after" ends when the user stops, pauses or switches stations
+      // a scheduled "stop after" ends when the user stops, pauses or switches stations/episodes
       final autoStop = _autoStopUuid;
+      final activeId = snap.isOnDemand
+          ? (snap.contribution?.id ?? st?.uuid)
+          : st?.uuid;
       if (autoStop != null &&
-          (st?.uuid != autoStop ||
-              snap.isOnDemand ||
+          (activeId != autoStop ||
               snap.status == PlaybackStatus.stopped ||
               snap.status == PlaybackStatus.paused ||
               snap.status == PlaybackStatus.error)) {
@@ -121,6 +129,32 @@ class RadioModel extends ChangeNotifier {
       _lastSavedProgressKey = null;
       _lastSavedProgressSec = 0;
       notifyListeners();
+      // Active mixed playlist takes precedence over Up Next queue.
+      if (_activePlaylistId != null && _activePlaylistEntryId != null) {
+        final pl = _playlists.byId(_activePlaylistId!);
+        final activeEntry = pl?.items
+            .where((e) => e.id == _activePlaylistEntryId)
+            .firstOrNull;
+        final contrib = activeEntry?.contribution;
+        if (contrib != null &&
+            (contrib.id == ended.id ||
+                podcastProgressKey(contrib) == podcastProgressKey(ended))) {
+          final nextEntry = _playlists.nextAfter(
+            _activePlaylistId!,
+            _activePlaylistEntryId!,
+          );
+          if (nextEntry != null) {
+            if (_youtubeResolvingVideoId == null) {
+              unawaited(playPlaylistEntry(_activePlaylistId!, nextEntry.id));
+            }
+            return;
+          }
+          _activePlaylistId = null;
+          _activePlaylistEntryId = null;
+          notifyListeners();
+          return;
+        }
+      }
       final next = _topicQueue.nextAfter(
         ended.id,
         progressKey: podcastProgressKey(ended),
@@ -139,9 +173,17 @@ class RadioModel extends ChangeNotifier {
 
   final RadioServices services;
   late final FavoritesStore _favorites;
+  late final StreamingFavoritesStore _streamingFavorites;
+  StreamingAuthData _streamingAuth = const StreamingAuthData();
+  ExternalMediaState? _externalMedia;
+  List<StreamingItem> _aiStreamingHits = const [];
   late final HistoryStore _history;
   late final SongLogStore _songLog;
   late final TopicQueueStore _topicQueue;
+  late final AudioPlaylistStore _playlists;
+  String? _activePlaylistId;
+  String? _activePlaylistEntryId;
+  String? _lastApplePodcastFallbackUrl;
   late final PodcastStore _podcasts;
   ({AudioContribution item, double pos, double dur})? _lastConfirmedOnDemand;
   String? _lastSavedProgressKey;
@@ -210,8 +252,14 @@ class RadioModel extends ChangeNotifier {
   bool _remoteSearching = false;
   int _remoteSearchSeq = 0;
   bool _widgetViewActive = false;
+  Timer? _externalMediaPollTimer;
+  int _externalMediaPollSeq = 0;
+  bool _externalMediaPollInFlight = false;
+  Timer? _streamingStopTimer;
   String? _catalogError;
   bool _disposed = false;
+
+  bool get hasActiveStreamingAutoStop => _streamingStopTimer?.isActive ?? false;
 
   // --- Read-only getters ---
   RadioPlayer get player => services.player;
@@ -435,6 +483,7 @@ class RadioModel extends ChangeNotifier {
     _aiBusy = true;
     _aiAnswer = null;
     _aiError = null;
+    _aiStreamingHits = const [];
     _aiQuestion = trimmed;
     _programmeAnswer = null;
     _programmeProgress = null;
@@ -465,6 +514,11 @@ class RadioModel extends ChangeNotifier {
     };
 
     try {
+      // Never leak Ask AI prompts to remote Spotify/Apple APIs without explicit consent;
+      // match only local saved streaming favorites when typed-only mode is off.
+      final streamingHits = !typedOnly && _streamingFavorites.items.isNotEmpty
+          ? _searchLocalStreamingFavorites(trimmed)
+          : const <StreamingItem>[];
       final answer = await services.askAi.ask(
         helperId: helper.id,
         helperName: helper.name,
@@ -476,13 +530,32 @@ class RadioModel extends ChangeNotifier {
         recentHistory: typedOnly ? const [] : _history.items,
         recentSongs: typedOnly ? const [] : _songLog.items,
         topicQueue: typedOnly ? const [] : _topicQueue.items,
+        playlists:
+            (!typedOnly &&
+                    shareFavorites &&
+                    category == RadioAiCategory.playlists)
+                ? _playlists.playlists
+                : const [],
+        streamingFavorites:
+            (!typedOnly &&
+                    shareFavorites &&
+                    category == RadioAiCategory.playlists)
+                ? _streamingFavorites.items
+                : const [],
         typedOnly: typedOnly,
-        includeFavorites: false,
-        includePrivateNames: false,
+        includeFavorites:
+            shareFavorites && category == RadioAiCategory.playlists,
+        includePrivateNames:
+            shareFavorites && category == RadioAiCategory.playlists,
         verifiedStations: verifiedPublic,
+        favoritesApprovedFor:
+            (shareFavorites && category == RadioAiCategory.playlists)
+                ? approvedFavoritesHelperId(cfg)
+                : null,
       );
       if (_disposed || seq != _aiAskSeq) return;
       _aiAnswer = answer;
+      _aiStreamingHits = streamingHits;
       _aiError = null;
     } on RadioAiError catch (e) {
       if (_disposed || seq != _aiAskSeq) return;
@@ -519,12 +592,14 @@ class RadioModel extends ChangeNotifier {
         _aiError == null &&
         _aiQuestion == null &&
         _programmeAnswer == null &&
-        _programmeAsk == null) {
+        _programmeAsk == null &&
+        _aiStreamingHits.isEmpty) {
       return;
     }
     _aiAnswer = null;
     _aiQuestion = null;
     _aiError = null;
+    _aiStreamingHits = const [];
     _programmeAnswer = null;
     _programmeAsk = null;
     _programmeProgress = null;
@@ -1562,14 +1637,20 @@ class RadioModel extends ChangeNotifier {
   }
 
   Future<void> openPodcastFeedUrl(String feedUrl) async {
+    final trimmed = feedUrl.trim();
+    if (parseApplePodcastUrl(trimmed) != null) {
+      await openApplePodcastUrl(trimmed);
+      return;
+    }
     final seq = ++_podcastFeedSeq;
     _loadingPodcastShowId = null;
     _podcastFeedLoading = true;
     _podcastFeedError = null;
+    _lastApplePodcastFallbackUrl = null;
     notifyListeners();
     try {
       final result = await services.podcasts.loadFeed(
-        feedUrl,
+        trimmed,
         forceRefresh: true,
       );
       if (_disposed || seq != _podcastFeedSeq) return;
@@ -1584,6 +1665,55 @@ class RadioModel extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  /// Resolves an Apple Podcasts URL via Apple's public iTunes Lookup API and
+  /// opens the resulting RSS feed in the Podcasts workspace (no token needed).
+  Future<ApplePodcastResolution> openApplePodcastUrl(String rawUrl) async {
+    final seq = ++_podcastFeedSeq;
+    _loadingPodcastShowId = null;
+    _podcastFeedLoading = true;
+    _podcastFeedError = null;
+    _lastApplePodcastFallbackUrl = null;
+    notifyListeners();
+    try {
+      final resolved = await services.podcasts.resolveApplePodcastUrl(rawUrl);
+      if (_disposed || seq != _podcastFeedSeq) return resolved;
+      final show = resolved.show;
+      if (show == null) {
+        _podcastFeedLoading = false;
+        _lastApplePodcastFallbackUrl = resolved.webFallbackUrl;
+        _podcastFeedError = resolved.error ??
+            tr('This Apple Podcast does not publish a public RSS feed.');
+        notifyListeners();
+        return resolved;
+      }
+      final feed = await services.podcasts.loadFeed(
+        show.feedUrl,
+        fallbackShow: show,
+        forceRefresh: true,
+      );
+      if (_disposed || seq != _podcastFeedSeq) return resolved;
+      _selectedPodcastShow = feed.show;
+      _selectedPodcastEpisodes = feed.episodes;
+      _podcastFeedLoading = false;
+      notifyListeners();
+      return resolved;
+    } on Object {
+      if (_disposed || seq != _podcastFeedSeq) {
+        return const ApplePodcastResolution(
+          error: 'Cancelled',
+        );
+      }
+      _podcastFeedLoading = false;
+      _podcastFeedError = tr('Could not resolve this Apple Podcasts link.');
+      notifyListeners();
+      return ApplePodcastResolution(
+        error: tr('Could not resolve this Apple Podcasts link.'),
+      );
+    }
+  }
+
+  String? get lastApplePodcastFallbackUrl => _lastApplePodcastFallbackUrl;
 
   bool subscribePodcast(PodcastShow show) {
     final ok = _podcasts.subscribe(show);
@@ -2212,6 +2342,14 @@ class RadioModel extends ChangeNotifier {
     }
     final saved = fromBeginning ? null : _podcasts.progressFor(playable);
     final startAt = saved != null && saved.canResume ? saved.positionSec : 0.0;
+    final hadStreamingStop = _streamingStopTimer != null;
+    _streamingStopTimer?.cancel();
+    _streamingStopTimer = null;
+    if (hadStreamingStop && isSpotifyConnected) {
+      unawaited(services.spotify.pause());
+    } else if (_externalMedia?.isPlaying == true) {
+      unawaited(_pauseExternalMediaQuietly());
+    }
     await services.player.playContribution(playable, startAtSec: startAt);
   }
 
@@ -2243,12 +2381,22 @@ class RadioModel extends ChangeNotifier {
 
   // --- Playback controls ---
   Future<void> playStation(RadioStation station) async {
+    _activePlaylistId = null;
+    _activePlaylistEntryId = null;
     _flushPodcastProgress();
     _lastConfirmedOnDemand = null;
     _youtubeResolveSeq++;
     _youtubeResolvingVideoId = null;
     services.lastStation.save(station);
     _history.record(station);
+    final hadStreamingStop = _streamingStopTimer != null;
+    _streamingStopTimer?.cancel();
+    _streamingStopTimer = null;
+    if (hadStreamingStop && isSpotifyConnected) {
+      unawaited(services.spotify.pause());
+    } else if (_externalMedia?.isPlaying == true) {
+      unawaited(_pauseExternalMediaQuietly());
+    }
     notifyListeners();
     unawaited(services.client.reportClick(station.uuid));
     await services.player.play(station);
@@ -2618,6 +2766,9 @@ class RadioModel extends ChangeNotifier {
     String label = '',
     int durationMin = 0,
     ProgrammeRef? programme,
+    String? streamingUri,
+    String? streamingTitle,
+    String? streamingProvider,
   }) => services.schedules.draft(
     station: station,
     rule: rule,
@@ -2625,6 +2776,9 @@ class RadioModel extends ChangeNotifier {
     label: label,
     durationMin: durationMin,
     programme: programme,
+    streamingUri: streamingUri,
+    streamingTitle: streamingTitle,
+    streamingProvider: streamingProvider,
   );
 
   /// Saves a new entry; null on failure ([scheduleError] says why).
@@ -2749,7 +2903,7 @@ class RadioModel extends ChangeNotifier {
       if (dispatch.missed.isNotEmpty) {
         final first = dispatch.missed.first;
         var text = trf('Missed scheduled start: {0} at {1}', [
-          first.station.displayName,
+          first.title,
           formatLocalHm(_dueOf(first), scheduleZone),
         ]);
         if (dispatch.missed.length > 1) text = '$text (+${dispatch.missed.length - 1})';
@@ -2790,7 +2944,112 @@ class RadioModel extends ChangeNotifier {
   }
 
   Future<bool> _startScheduled(ScheduledFire fire) async {
+    if (fire.entry.isStreaming) {
+      final uri = fire.entry.streamingUri!;
+      final provider = StreamingProvider.fromWire(fire.entry.streamingProvider);
+      final title = fire.entry.title;
+      final outcome = await playStreamingUriWithOutcome(uri, provider: provider);
+      if (_disposed) return false;
+      if (outcome == StreamingPlayOutcome.failed) {
+        try {
+          markScheduleOutcome(services.schedules, fire.entry.id, ScheduleStatus.error);
+        } on Object {
+          // status only
+        }
+        _reloadSchedules();
+        await _notice(
+          ScheduleNotice(
+            ScheduleNoticeKind.failed,
+            trf('Scheduled start failed: {0}', [title]),
+          ),
+        );
+        return false;
+      }
+      _streamingStopTimer?.cancel();
+      _streamingStopTimer = null;
+      if (outcome == StreamingPlayOutcome.playing &&
+          fire.stopAfterSeconds > 0 &&
+          provider == StreamingProvider.spotify &&
+          isSpotifyConnected) {
+        _streamingStopTimer = Timer(
+          Duration(seconds: fire.stopAfterSeconds),
+          () {
+            if (_disposed) return;
+            _streamingStopTimer = null;
+            unawaited(
+              services.spotify.pause().whenComplete(() {
+                if (!_disposed) {
+                  notifyListeners();
+                  onScheduledStopDone?.call();
+                }
+              }),
+            );
+          },
+        );
+      }
+      await _notice(
+        ScheduleNotice(
+          ScheduleNoticeKind.started,
+          trf('Scheduled start: {0}', [title]),
+        ),
+      );
+      return outcome != StreamingPlayOutcome.failed;
+    }
+
     final st = fire.entry.station;
+    if (st.uuid.startsWith('podcast:')) {
+      try {
+        final feed = await services.podcasts.loadFeed(st.streamUrl);
+        if (_disposed) return false;
+        if (feed.episodes.isEmpty) {
+          throw StateError('Empty podcast feed');
+        }
+        AudioContribution? target;
+        for (final ep in feed.episodes) {
+          final prog = _podcasts.progressFor(ep);
+          if (prog != null && prog.canResume) {
+            target = ep;
+            break;
+          }
+        }
+        target ??= feed.episodes.first;
+        await playContribution(target);
+        final started = await _awaitStreamStart(target.id, isOnDemand: true);
+        if (_disposed) return false;
+        if (!started) {
+          throw StateError('Podcast playback failed');
+        }
+        if (fire.stopAfterSeconds > 0) {
+          _autoStopUuid = target.id;
+          _armSleepTimer(fire.stopAfterSeconds);
+        }
+        await _notice(
+          ScheduleNotice(
+            ScheduleNoticeKind.started,
+            trf('Scheduled start: {0}', [st.displayName]),
+          ),
+        );
+        return true;
+      } on Object {
+        try {
+          markScheduleOutcome(
+            services.schedules,
+            fire.entry.id,
+            ScheduleStatus.error,
+          );
+        } on Object {
+          // status only
+        }
+        _reloadSchedules();
+        await _notice(
+          ScheduleNotice(
+            ScheduleNoticeKind.failed,
+            trf('Scheduled start failed: {0}', [st.displayName]),
+          ),
+        );
+        return false;
+      }
+    }
     final pb = _playback;
     if (pb.station?.uuid == st.uuid && pb.isActive && !pb.isOnDemand) {
       return true; // already playing it: nothing to do
@@ -2839,9 +3098,12 @@ class RadioModel extends ChangeNotifier {
   }
 
   /// true = playing (or the user took over), false = stream error or no start in time.
-  Future<bool> _awaitStreamStart(String uuid) async {
+  Future<bool> _awaitStreamStart(String id, {bool isOnDemand = false}) async {
     bool? verdict(PlaybackSnapshot s) {
-      if (s.station?.uuid != uuid || s.isOnDemand) return true; // user switched
+      final activeId = isOnDemand
+          ? (s.contribution?.id ?? s.station?.uuid)
+          : s.station?.uuid;
+      if (activeId != id || s.isOnDemand != isOnDemand) return true; // user switched
       return switch (s.status) {
         PlaybackStatus.playing || PlaybackStatus.paused || PlaybackStatus.stopped => true,
         PlaybackStatus.error => false,
@@ -2953,6 +3215,741 @@ class RadioModel extends ChangeNotifier {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Music Streaming Services & Universal MPRIS/SMTC Bridge
+  // ---------------------------------------------------------------------------
+
+  List<StreamingItem> get streamingFavorites => _streamingFavorites.items;
+
+  List<StreamingItem> get filteredStreamingFavorites {
+    final q = normalizeSearchText(_favoritesQuery);
+    if (q.isEmpty) return _streamingFavorites.items;
+    return [
+      for (final item in _streamingFavorites.items)
+        if (normalizeSearchText('${item.title} ${item.subtitle} ${item.provider.label}')
+            .contains(q))
+          item,
+    ];
+  }
+
+  bool isStreamingFavorite(String id) => _streamingFavorites.contains(id);
+
+  bool addStreamingFavorite(StreamingItem item) {
+    final added = _streamingFavorites.add(item);
+    if (added) notifyListeners();
+    return added;
+  }
+
+  bool removeStreamingFavorite(String id) {
+    final removed = _streamingFavorites.remove(id);
+    if (removed) notifyListeners();
+    return removed;
+  }
+
+  bool toggleStreamingFavorite(StreamingItem item) {
+    final added = _streamingFavorites.toggle(item);
+    notifyListeners();
+    return added;
+  }
+
+  StreamingAuthData get streamingAuth => _streamingAuth;
+  bool get isSpotifyConnected => _streamingAuth.isSpotifyConnected;
+  bool get isAppleMusicConnected => _streamingAuth.isAppleMusicConnected;
+  bool get isAppleMusicCatalogConfigured =>
+      _streamingAuth.appleDeveloperToken.isNotEmpty;
+
+  bool get mprisBridgeEnabled =>
+      services.settings.read()['mpris_bridge_enabled'] != false;
+
+  void setMprisBridgeEnabled(bool enabled) {
+    try {
+      services.settings.set('mpris_bridge_enabled', enabled);
+    } on Object {
+      // Ignore settings write failure.
+    }
+    if (!enabled) {
+      _externalMediaPollSeq++;
+      _externalMedia = null;
+      _externalMediaPollTimer?.cancel();
+      _externalMediaPollTimer = null;
+    }
+    notifyListeners();
+  }
+
+  /// Starts or stops lightweight external media polling while visible UI needs it.
+  void setExternalMediaPolling(bool active) {
+    if (!active || _disposed || !services.autoLoadCatalog) {
+      _externalMediaPollTimer?.cancel();
+      _externalMediaPollTimer = null;
+      return;
+    }
+    if (!mprisBridgeEnabled && !isSpotifyConnected) {
+      _externalMediaPollTimer?.cancel();
+      _externalMediaPollTimer = null;
+      return;
+    }
+    if (services.mediaBridge.disabled && !isSpotifyConnected) {
+      _externalMediaPollTimer?.cancel();
+      _externalMediaPollTimer = null;
+      return;
+    }
+    if (_externalMediaPollTimer != null) return;
+    unawaited(refreshExternalMedia());
+    _externalMediaPollTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) {
+        if (_disposed || (!mprisBridgeEnabled && !isSpotifyConnected)) {
+          _externalMediaPollTimer?.cancel();
+          _externalMediaPollTimer = null;
+          return;
+        }
+        if (_externalMediaPollInFlight) return;
+        unawaited(refreshExternalMedia());
+      },
+    );
+  }
+
+  Future<void> _pauseExternalMediaQuietly() async {
+    final media = _externalMedia;
+    if (media == null || !media.isPlaying) return;
+    try {
+      if (media.playerName == 'spotify_connect') {
+        await services.spotify.pause();
+      } else if (mprisBridgeEnabled) {
+        await services.mediaBridge.pause(media.playerName);
+      }
+    } on Object {
+      // Best-effort handoff.
+    }
+  }
+
+  ExternalMediaState? get externalMedia => _externalMedia;
+  List<StreamingItem> get aiStreamingHits => _aiStreamingHits;
+
+  Future<void> refreshExternalMedia() async {
+    if (_disposed) return;
+    final seq = ++_externalMediaPollSeq;
+    _externalMediaPollInFlight = true;
+    try {
+      final mprisOn = mprisBridgeEnabled;
+      final spotifyOn = isSpotifyConnected && services.autoLoadCatalog;
+      ExternalMediaState? next;
+      if (mprisOn) {
+        next = await services.mediaBridge.queryActivePlayer();
+      }
+      if (spotifyOn && (next == null || !next.isPlaying)) {
+        final sp = await services.spotify.currentlyPlaying();
+        if (sp != null && (next == null || sp.isPlaying)) {
+          next = sp;
+        }
+      }
+      if (_disposed || seq != _externalMediaPollSeq) return;
+      if (next != _externalMedia) {
+        _externalMedia = next;
+        notifyListeners();
+      }
+    } finally {
+      if (seq == _externalMediaPollSeq) {
+        _externalMediaPollInFlight = false;
+      }
+    }
+  }
+
+  Future<bool> externalPlayPause() async {
+    final media = _externalMedia;
+    bool ok = false;
+    if (media != null && media.playerName == 'spotify_connect') {
+      ok = media.isPlaying
+          ? await services.spotify.pause()
+          : await services.spotify.resume();
+    } else if (mprisBridgeEnabled) {
+      ok = await services.mediaBridge.playPause(media?.playerName);
+    }
+    if (ok) unawaited(refreshExternalMedia());
+    return ok;
+  }
+
+  Future<bool> externalNext() async {
+    final media = _externalMedia;
+    final ok = media != null && media.playerName == 'spotify_connect'
+        ? await services.spotify.next()
+        : (mprisBridgeEnabled
+            ? await services.mediaBridge.next(media?.playerName)
+            : false);
+    if (ok) unawaited(refreshExternalMedia());
+    return ok;
+  }
+
+  Future<bool> externalPrevious() async {
+    final media = _externalMedia;
+    final ok = media != null && media.playerName == 'spotify_connect'
+        ? await services.spotify.previous()
+        : (mprisBridgeEnabled
+            ? await services.mediaBridge.previous(media?.playerName)
+            : false);
+    if (ok) unawaited(refreshExternalMedia());
+    return ok;
+  }
+
+  // --- Unified Mixed Playlists (Podcasts + Streaming) ---
+  List<AudioPlaylist> get audioPlaylists => _playlists.playlists;
+  String? get activePlaylistId => _activePlaylistId;
+  String? get activePlaylistEntryId => _activePlaylistEntryId;
+
+  AudioPlaylist? audioPlaylistById(String id) => _playlists.byId(id);
+
+  AudioPlaylist? createAudioPlaylist(String name) {
+    final created = _playlists.createPlaylist(name);
+    if (created != null) notifyListeners();
+    return created;
+  }
+
+  bool renameAudioPlaylist(String id, String newName) {
+    final ok = _playlists.renamePlaylist(id, newName);
+    if (ok) notifyListeners();
+    return ok;
+  }
+
+  ({int index, AudioPlaylist playlist})? deleteAudioPlaylist(String id) {
+    final removed = _playlists.deletePlaylist(id);
+    if (removed != null) {
+      if (_activePlaylistId == id) {
+        _activePlaylistId = null;
+        _activePlaylistEntryId = null;
+      }
+      notifyListeners();
+    }
+    return removed;
+  }
+
+  bool restoreAudioPlaylist(AudioPlaylist playlist, {int? index}) {
+    final ok = _playlists.restorePlaylist(playlist, index: index);
+    if (ok) notifyListeners();
+    return ok;
+  }
+
+  bool addPodcastEpisodeToPlaylist(
+    String playlistId,
+    AudioContribution contribution,
+  ) {
+    final ok = _playlists.addPodcastEpisode(playlistId, contribution);
+    if (ok) notifyListeners();
+    return ok;
+  }
+
+  bool addStreamingItemToPlaylist(String playlistId, StreamingItem item) {
+    final ok = _playlists.addStreamingItem(playlistId, item);
+    if (ok) notifyListeners();
+    return ok;
+  }
+
+  ({int index, AudioPlaylistEntry entry})? removePlaylistEntry(
+    String playlistId,
+    String entryId,
+  ) {
+    final removed = _playlists.removeEntry(playlistId, entryId);
+    if (removed != null) {
+      if (_activePlaylistId == playlistId &&
+          _activePlaylistEntryId == entryId) {
+        _activePlaylistEntryId = null;
+      }
+      notifyListeners();
+    }
+    return removed;
+  }
+
+  bool insertPlaylistEntry(
+    String playlistId,
+    int index,
+    AudioPlaylistEntry entry,
+  ) {
+    final ok = _playlists.insertEntry(playlistId, index, entry);
+    if (ok) notifyListeners();
+    return ok;
+  }
+
+  bool movePlaylistEntry(
+    String playlistId,
+    int oldIndex,
+    int newIndex, {
+    bool reorderableListViewSemantics = false,
+  }) {
+    final ok = _playlists.moveEntry(
+      playlistId,
+      oldIndex,
+      newIndex,
+      reorderableListViewSemantics: reorderableListViewSemantics,
+    );
+    if (ok) notifyListeners();
+    return ok;
+  }
+
+  List<AudioPlaylistEntry>? sortPlaylistEntries(
+    String playlistId,
+    RadioAiPlaylistSortOrder order,
+  ) {
+    final prev = _playlists.sortEntries(playlistId, order.wire);
+    if (prev != null) notifyListeners();
+    return prev;
+  }
+
+  bool replacePlaylistEntries(
+    String playlistId,
+    List<AudioPlaylistEntry> entries,
+  ) {
+    final ok = _playlists.replaceEntries(playlistId, entries);
+    if (ok) notifyListeners();
+    return ok;
+  }
+
+  AudioPlaylist? _findPlaylistByName(String name) {
+    final norm = name.trim().toLowerCase();
+    if (norm.isEmpty) return null;
+    for (final pl in _playlists.playlists) {
+      if (pl.name.trim().toLowerCase() == norm) return pl;
+    }
+    return null;
+  }
+
+  /// Applies a single validated [RadioAiPlaylistAction] explicitly confirmed by the user.
+  /// Returns an outcome message and an optional Undo callback.
+  Future<({bool ok, String message, void Function()? undo})>
+  applyAiPlaylistAction(RadioAiPlaylistAction action) async {
+    Future<int> populateQueries(
+      String playlistId,
+      List<String> podQs,
+      List<String> streamQs,
+    ) async {
+      var added = 0;
+      for (final q in podQs) {
+        if (added >= 10) break;
+        try {
+          final eps = await services.podcasts.searchEpisodes(q, limit: 2);
+          for (final ep in eps.take(2)) {
+            if (added >= 10) break;
+            if (addPodcastEpisodeToPlaylist(playlistId, ep)) added++;
+          }
+        } on Object {
+          // Skip transient lookup failures for individual queries.
+        }
+      }
+      for (final q in streamQs) {
+        if (added >= 10) break;
+        try {
+          final hits = await searchConfiguredStreaming(q);
+          for (final item in hits.take(2)) {
+            if (added >= 10) break;
+            if (addStreamingItemToPlaylist(playlistId, item)) added++;
+          }
+        } on Object {
+          // Skip transient streaming failures for individual queries.
+        }
+      }
+      return added;
+    }
+
+    switch (action.kind) {
+      case RadioAiPlaylistActionKind.create:
+        final created = createAudioPlaylist(action.name);
+        if (created == null) {
+          return (
+            ok: false,
+            message: tr('Could not create playlist.'),
+            undo: null,
+          );
+        }
+        final added = await populateQueries(
+          created.id,
+          action.podcastQueries,
+          action.streamingQueries,
+        );
+        final msg = added > 0
+            ? trf('Created "{0}" ({1} items)', [created.name, added])
+            : trf('Created "{0}"', [created.name]);
+        return (
+          ok: true,
+          message: msg,
+          undo: () {
+            deleteAudioPlaylist(created.id);
+          },
+        );
+      case RadioAiPlaylistActionKind.rename:
+        final pl = _findPlaylistByName(action.targetPlaylist);
+        if (pl == null) {
+          return (
+            ok: false,
+            message: trf('Playlist "{0}" not found.', [action.targetPlaylist]),
+            undo: null,
+          );
+        }
+        final oldName = pl.name;
+        final ok = renameAudioPlaylist(pl.id, action.newName);
+        return (
+          ok: ok,
+          message: ok
+              ? trf('Renamed "{0}" to "{1}"', [oldName, action.newName])
+              : tr('Could not rename playlist.'),
+          undo: ok ? () => renameAudioPlaylist(pl.id, oldName) : null,
+        );
+      case RadioAiPlaylistActionKind.delete:
+        final pl = _findPlaylistByName(action.targetPlaylist);
+        if (pl == null) {
+          return (
+            ok: false,
+            message: trf('Playlist "{0}" not found.', [action.targetPlaylist]),
+            undo: null,
+          );
+        }
+        final removed = deleteAudioPlaylist(pl.id);
+        if (removed == null) {
+          return (
+            ok: false,
+            message: tr('Could not delete playlist.'),
+            undo: null,
+          );
+        }
+        return (
+          ok: true,
+          message: trf('Deleted "{0}"', [removed.playlist.name]),
+          undo: () =>
+              restoreAudioPlaylist(removed.playlist, index: removed.index),
+        );
+      case RadioAiPlaylistActionKind.addItems:
+        var pl = _findPlaylistByName(action.targetPlaylist);
+        var createdNew = false;
+        if (pl == null) {
+          pl = createAudioPlaylist(action.targetPlaylist);
+          if (pl == null) {
+            return (
+              ok: false,
+              message: tr('Could not create playlist.'),
+              undo: null,
+            );
+          }
+          createdNew = true;
+        }
+        final prevSnapshot = pl.items;
+        final added = await populateQueries(
+          pl.id,
+          action.podcastQueries,
+          action.streamingQueries,
+        );
+        return (
+          ok: added > 0 || createdNew,
+          message: added > 0
+              ? trf('Added {0} items to "{1}"', [added, pl.name])
+              : tr('No matching items found to add.'),
+          undo: createdNew
+              ? () => deleteAudioPlaylist(pl!.id)
+              : (added > 0
+                    ? () => replacePlaylistEntries(pl!.id, prevSnapshot)
+                    : null),
+        );
+      case RadioAiPlaylistActionKind.removeItems:
+        final pl = _findPlaylistByName(action.targetPlaylist);
+        if (pl == null) {
+          return (
+            ok: false,
+            message: trf('Playlist "{0}" not found.', [action.targetPlaylist]),
+            undo: null,
+          );
+        }
+        final prevSnapshot = pl.items;
+        final needles = {
+          for (final t in action.itemTitles) t.trim().toLowerCase(),
+        }..remove('');
+        final kept = [
+          for (final e in pl.items)
+            if (!needles.contains(e.title.trim().toLowerCase())) e,
+        ];
+        final removedCount = pl.items.length - kept.length;
+        if (removedCount == 0) {
+          return (
+            ok: false,
+            message: tr('No matching items found to remove.'),
+            undo: null,
+          );
+        }
+        final ok = replacePlaylistEntries(pl.id, kept);
+        return (
+          ok: ok,
+          message: ok
+              ? trf('Removed {0} items from "{1}"', [removedCount, pl.name])
+              : tr('Could not update playlist.'),
+          undo: ok ? () => replacePlaylistEntries(pl.id, prevSnapshot) : null,
+        );
+      case RadioAiPlaylistActionKind.reorder:
+        final pl = _findPlaylistByName(action.targetPlaylist);
+        final order = action.order;
+        if (pl == null || order == null) {
+          return (
+            ok: false,
+            message: trf('Playlist "{0}" not found.', [action.targetPlaylist]),
+            undo: null,
+          );
+        }
+        final prevSnapshot = sortPlaylistEntries(pl.id, order);
+        if (prevSnapshot == null) {
+          return (
+            ok: false,
+            message: tr('Playlist already has fewer than 2 items.'),
+            undo: null,
+          );
+        }
+        return (
+          ok: true,
+          message: trf('Sorted "{0}"', [pl.name]),
+          undo: () => replacePlaylistEntries(pl.id, prevSnapshot),
+        );
+    }
+  }
+
+  void clearActivePlaylist() {
+    if (_activePlaylistId == null && _activePlaylistEntryId == null) return;
+    _activePlaylistId = null;
+    _activePlaylistEntryId = null;
+    notifyListeners();
+  }
+
+  Future<bool> playPlaylist(String playlistId, {int startIndex = 0}) async {
+    final pl = _playlists.byId(playlistId);
+    if (pl == null || pl.items.isEmpty) return false;
+    final idx = startIndex.clamp(0, pl.items.length - 1);
+    return playPlaylistEntry(playlistId, pl.items[idx].id);
+  }
+
+  Future<bool> playPlaylistEntry(String playlistId, String entryId) async {
+    final pl = _playlists.byId(playlistId);
+    if (pl == null) return false;
+    final entry = pl.items.where((e) => e.id == entryId).firstOrNull;
+    if (entry == null) return false;
+    _activePlaylistId = playlistId;
+    _activePlaylistEntryId = entry.id;
+    notifyListeners();
+    switch (entry.kind) {
+      case AudioPlaylistEntryKind.podcastEpisode:
+        final contrib = entry.contribution;
+        if (contrib == null) return false;
+        await playContribution(contrib);
+        return true;
+      case AudioPlaylistEntryKind.streaming:
+        final item = entry.streaming;
+        if (item == null) return false;
+        final ok = await playStreamingItem(item);
+        if (!ok) {
+          notifyListeners();
+        }
+        return ok;
+    }
+  }
+
+  Future<bool> playNextInPlaylist() async {
+    final plId = _activePlaylistId;
+    final entId = _activePlaylistEntryId;
+    if (plId == null || entId == null) return false;
+    final next = _playlists.nextAfter(plId, entId);
+    if (next == null) return false;
+    return playPlaylistEntry(plId, next.id);
+  }
+
+  Future<bool> playPreviousInPlaylist() async {
+    final plId = _activePlaylistId;
+    final entId = _activePlaylistEntryId;
+    if (plId == null || entId == null) return false;
+    final prev = _playlists.previousBefore(plId, entId);
+    if (prev == null) return false;
+    return playPlaylistEntry(plId, prev.id);
+  }
+
+  /// Adds a single Spotify track or episode to the active Spotify Connect queue.
+  Future<bool> addSpotifyItemToQueue(StreamingItem item) async {
+    if (!isSpotifyConnected || item.provider != StreamingProvider.spotify) {
+      return false;
+    }
+    return services.spotify.addToQueue(item.uri);
+  }
+
+  /// Sends up to 25 Spotify tracks/episodes from [playlistId] to Spotify Connect queue.
+  Future<({int queued, int total, bool failed})> sendPlaylistToSpotifyQueue(
+    String playlistId,
+  ) async {
+    final pl = _playlists.byId(playlistId);
+    if (pl == null || !isSpotifyConnected) {
+      return (queued: 0, total: 0, failed: true);
+    }
+    final uris = [
+      for (final e in pl.items)
+        if (e.kind == AudioPlaylistEntryKind.streaming &&
+            e.streaming != null &&
+            e.streaming!.provider == StreamingProvider.spotify &&
+            (e.streaming!.uri.startsWith('spotify:track:') ||
+                e.streaming!.uri.startsWith('spotify:episode:')))
+          e.streaming!.uri,
+    ].take(25).toList();
+    if (uris.isEmpty) return (queued: 0, total: 0, failed: false);
+    var queued = 0;
+    for (final uri in uris) {
+      final ok = await services.spotify.addToQueue(uri);
+      if (!ok) {
+        return (queued: queued, total: uris.length, failed: true);
+      }
+      queued++;
+    }
+    return (queued: queued, total: uris.length, failed: false);
+  }
+
+  Future<bool> playStreamingItem(StreamingItem item) =>
+      playStreamingUri(item.uri, provider: item.provider);
+
+  Future<bool> playStreamingUri(
+    String uri, {
+    StreamingProvider? provider,
+  }) async =>
+      (await playStreamingUriWithOutcome(uri, provider: provider)) !=
+      StreamingPlayOutcome.failed;
+
+  Future<StreamingPlayOutcome> playStreamingUriWithOutcome(
+    String uri, {
+    StreamingProvider? provider,
+  }) async {
+    _streamingStopTimer?.cancel();
+    _streamingStopTimer = null;
+    if (_playback.isActive) {
+      await stopPlayback();
+    }
+    final resolvedProvider = provider ??
+        (uri.startsWith('spotify:') || uri.contains('open.spotify.com')
+            ? StreamingProvider.spotify
+            : uri.startsWith('apple:') || uri.contains('music.apple.com')
+                ? StreamingProvider.appleMusic
+                : uri.contains('music.amazon.')
+                    ? StreamingProvider.amazonMusic
+                    : StreamingProvider.mpris);
+    return switch (resolvedProvider) {
+      StreamingProvider.spotify =>
+        isSpotifyConnected
+            ? services.spotify.playUriWithOutcome(uri)
+            : (await openExternalStreamingUri(
+                  uri.startsWith('spotify:')
+                      ? SpotifyClient.spotifyUriToWebUrl(uri)
+                      : uri,
+                )
+                ? StreamingPlayOutcome.openedExternal
+                : StreamingPlayOutcome.failed),
+      StreamingProvider.appleMusic =>
+        await services.appleMusic.openItem(uri)
+            ? StreamingPlayOutcome.openedExternal
+            : StreamingPlayOutcome.failed,
+      StreamingProvider.amazonMusic =>
+        await AmazonMusicHelper.openUrl(uri)
+            ? StreamingPlayOutcome.openedExternal
+            : StreamingPlayOutcome.failed,
+      StreamingProvider.mpris =>
+        await openExternalStreamingUri(uri)
+            ? StreamingPlayOutcome.openedExternal
+            : StreamingPlayOutcome.failed,
+    };
+  }
+
+  Future<void> signInSpotify(
+    String clientId,
+    Future<bool> Function(Uri authUrl) launchBrowser,
+  ) async {
+    _streamingAuth = await services.spotify.authenticatePkce(
+      clientId: clientId,
+      launchBrowser: launchBrowser,
+    );
+    notifyListeners();
+  }
+
+  bool signOutSpotify() {
+    services.spotify.invalidatePendingAuth();
+    _externalMediaPollSeq++;
+    final (next, saved) = services.streamingAuth.update(
+      (c) => c.copyWith(
+        spotifyAccessToken: '',
+        spotifyRefreshToken: '',
+        spotifyExpiresAt: 0,
+      ),
+    );
+    if (!saved) return false;
+    _streamingStopTimer?.cancel();
+    _streamingStopTimer = null;
+    _streamingAuth = next;
+    if (_externalMedia?.playerName == 'spotify_connect') {
+      _externalMedia = null;
+    }
+    notifyListeners();
+    return true;
+  }
+
+  bool saveAppleMusicTokens({
+    required String developerToken,
+    required String userToken,
+  }) {
+    final dev = developerToken.trim();
+    final usr = userToken.trim();
+    final (next, saved) = services.streamingAuth.update(
+      (c) => c.copyWith(appleDeveloperToken: dev, appleUserToken: usr),
+    );
+    if (saved) _streamingAuth = next;
+    notifyListeners();
+    return saved;
+  }
+
+  bool signOutAppleMusic() {
+    final (next, saved) = services.streamingAuth.update(
+      (c) => c.copyWith(appleDeveloperToken: '', appleUserToken: ''),
+    );
+    if (saved) _streamingAuth = next;
+    notifyListeners();
+    return saved;
+  }
+
+  List<StreamingItem> _searchLocalStreamingFavorites(String query) {
+    final normQ = normalizeSearchText(query);
+    if (normQ.isEmpty) return const [];
+    return [
+      for (final fav in _streamingFavorites.items)
+        if (normalizeSearchText('${fav.title} ${fav.subtitle} ${fav.provider.label}')
+            .contains(normQ))
+          fav,
+    ];
+  }
+
+  /// Searches all configured streaming services (Spotify, Apple Music) and
+  /// saved streaming favorites for [query] (title, artist, album, playlist, show).
+  Future<List<StreamingItem>> searchConfiguredStreaming(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) return const [];
+    final out = <StreamingItem>[];
+    final seen = <String>{};
+
+    void addAll(Iterable<StreamingItem> items) {
+      for (final item in items) {
+        if (seen.add(item.id)) out.add(item);
+      }
+    }
+
+    addAll(_searchLocalStreamingFavorites(q));
+
+    if (isSpotifyConnected) {
+      try {
+        addAll(await services.spotify.search(q, limit: 8));
+      } on Object {
+        // Ignore transient API failures in combined search.
+      }
+    }
+    if (isAppleMusicCatalogConfigured) {
+      try {
+        addAll(await services.appleMusic.search(q, limit: 8));
+      } on Object {
+        // Ignore transient API failures in combined search.
+      }
+    }
+    return out;
+  }
+
   @override
   void dispose() {
     _flushPodcastProgress();
@@ -2965,6 +3962,8 @@ class RadioModel extends ChangeNotifier {
     _scanTimer?.cancel();
     _scheduleCheck?.cancel();
     _scheduleTimerRetry?.cancel();
+    _externalMediaPollTimer?.cancel();
+    _streamingStopTimer?.cancel();
     services.askAi.cancel();
     services.playbackPublisher.clear();
     services.tileCache.dispose();

@@ -4,15 +4,20 @@
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
   <name>Maprisma Audio Atlas</name>
-  <summary>World radio, compact Widget Player with inline schedules &amp; podcasts, topic pools, optional YouTube audio &amp; live translation on an interactive 3D Earth globe</summary>
+  <summary>World radio, colorful floating Widget Player, mixed audio playlists, Spotify &amp; Apple Podcasts, Ask AI curation, topic pools &amp; live translation on a 3D Earth globe</summary>
   <developer id="com.maprisma">
     <name>Uwe Bruckhaus</name>
   </developer>
   <description>
-    <p>Maprisma Audio Atlas (formerly Maprisma Radio) brings together live world radio, a compact day-to-day Widget Player with inline schedule controls and full podcast support, RSS subscriptions, violet podcast studio hubs on a 3D Earth globe and 2D continent maps, Topic Knowledge Pools with a timed listening planner, optional audio-only YouTube channels via Atom feeds and yt-dlp, and opt-in Live &amp; Podcast Translation powered by shared local Whisper models and selectable local LLMs or AI agents.</p>
+    <p>Maprisma Audio Atlas (formerly Maprisma Radio) brings together live world radio, a colorful floating Widget Player with separate player skin and corner overrides (10 animated backgrounds, 7 vivid palettes), unified mixed audio playlists combining RSS podcasts, Spotify tracks/episodes, Apple Music, and Amazon Music links, zero-login Apple Podcasts RSS resolution, Ask AI playlist management with privacy consent and Confirm/Undo, violet podcast studio hubs on a 3D Earth globe and 2D continent maps, Topic Knowledge Pools, optional audio-only YouTube channels, and opt-in Live &amp; Podcast Translation.</p>
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="0.13.0" date="2026-12-22">
+      <description>
+        <p>Added unified mixed audio playlists (playlists.json, 0600 atomic storage) combining RSS podcasts, Spotify tracks and episodes, Apple Music, and Amazon Music links with drag-to-reorder, sorting, auto-advance on EOF, cross-provider deduplication, and Send to Spotify Queue; added Spotify podcast episodes (user-read-playback-position, saved episodes, expandable show episodes, +Q/+PL actions) and zero-login Apple Podcasts URL-to-RSS resolution with public web fallback; added Ask AI › Playlists with strict opt-in privacy consent, URL-free validated actions, deterministic local labels, destructive confirmation dialogs, exact-title matching, and Undo; expanded Widget Player backgrounds to 10 colorful animated styles with 7 vivid palettes plus separate Player skin and Player corners (including Pill 22px); added floating overlay widget window support on Linux/KDE/Windows and a Windows SMTC media controls bridge.</p>
+      </description>
+    </release>
     <release version="0.12.0" date="2026-12-21">
       <description>
         <p>Added the compact day-to-day Widget Player view (reachable from the navigation rail, --widget CLI flag, or Settings → Default view) with pulsing live beacon, 4-bar equalizer, reduced-motion-safe animations (fixing RenderAnimatedSize assertions when animations are disabled), scroll-wheel volume, drag-safe seek bar, muted unmute-on-drag, sleep timer chip, click-to-copy track, inline schedule indicator pill &amp; collapsible drawer, per-station schedule badges, full podcast support (Continue listening, favorites, subscriptions, loading/error states, expandable RSS episodes), explicit-submit online search (typing stays local until Enter), hardened hostile-number &amp; symlink podcast store handling, translated generic podcast errors, and Windows runner parity (dynamic min_size, DPI scaling, clean window close).</p>

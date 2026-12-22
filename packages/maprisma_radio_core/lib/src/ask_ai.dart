@@ -22,8 +22,10 @@ import 'categories.dart';
 import 'history_store.dart';
 import 'loopback_owner.dart';
 import 'mpv_player.dart';
+import 'playlist_store.dart';
 import 'song_log_store.dart';
 import 'station.dart';
+import 'streaming_service.dart';
 import 'topic_search.dart';
 
 /// Maximum duration for a single Ask AI request.
@@ -55,6 +57,7 @@ final class RadioAiError implements Exception {
 enum RadioAiCategory {
   topics('topics', 'Topics scout'),
   podcasts('podcasts', 'Podcasts & topics'),
+  playlists('playlists', 'Playlists'),
   stations('stations', 'Station finder'),
   nowPlaying('now_playing', 'Now playing'),
   briefing('briefing', 'Listening briefing'),
@@ -189,6 +192,74 @@ class RadioAiPodcastAction {
   int get hashCode => Object.hash(label, query, mode, language);
 }
 
+/// Action kinds Ask AI can propose for managing mixed user playlists.
+enum RadioAiPlaylistActionKind {
+  create('create'),
+  rename('rename'),
+  delete('delete'),
+  addItems('add_items'),
+  removeItems('remove_items'),
+  reorder('reorder');
+
+  const RadioAiPlaylistActionKind(this.wire);
+  final String wire;
+
+  static RadioAiPlaylistActionKind? fromWire(Object? raw) {
+    if (raw is! String) return null;
+    final norm = raw.trim().toLowerCase();
+    for (final v in values) {
+      if (v.wire == norm) return v;
+    }
+    return null;
+  }
+}
+
+/// Supported deterministic sort orders Ask AI can propose for a playlist.
+enum RadioAiPlaylistSortOrder {
+  podcastsFirst('podcasts_first'),
+  streamingFirst('streaming_first'),
+  shortestFirst('shortest_first'),
+  longestFirst('longest_first');
+
+  const RadioAiPlaylistSortOrder(this.wire);
+  final String wire;
+
+  static RadioAiPlaylistSortOrder? fromWire(Object? raw) {
+    if (raw is! String) return null;
+    final norm = raw.trim().toLowerCase();
+    for (final v in values) {
+      if (v.wire == norm) return v;
+    }
+    return null;
+  }
+}
+
+/// Validated, URL-free playlist management action proposed by Ask AI.
+/// The user must explicitly click Apply before any playlist is modified.
+class RadioAiPlaylistAction {
+  const RadioAiPlaylistAction({
+    required this.kind,
+    required this.label,
+    this.name = '',
+    this.targetPlaylist = '',
+    this.newName = '',
+    this.podcastQueries = const [],
+    this.streamingQueries = const [],
+    this.itemTitles = const [],
+    this.order,
+  });
+
+  final RadioAiPlaylistActionKind kind;
+  final String label;
+  final String name;
+  final String targetPlaylist;
+  final String newName;
+  final List<String> podcastQueries;
+  final List<String> streamingQueries;
+  final List<String> itemTitles;
+  final RadioAiPlaylistSortOrder? order;
+}
+
 /// Parsed Ask AI answer: bounded plain text plus strictly validated actions.
 class RadioAiAnswer {
   const RadioAiAnswer({
@@ -196,6 +267,7 @@ class RadioAiAnswer {
     this.topicSearches = const [],
     this.podcastSearches = const [],
     this.stationFilters = const [],
+    this.playlistActions = const [],
     this.helperName = '',
   });
 
@@ -203,6 +275,7 @@ class RadioAiAnswer {
   final List<RadioAiTopicAction> topicSearches;
   final List<RadioAiPodcastAction> podcastSearches;
   final List<RadioAiStationAction> stationFilters;
+  final List<RadioAiPlaylistAction> playlistActions;
   final String helperName;
 }
 
@@ -284,6 +357,7 @@ RadioAiAnswer parseRadioAiResponse(String raw, {String helperName = ''}) {
   final topicSearches = <RadioAiTopicAction>[];
   final podcastSearches = <RadioAiPodcastAction>[];
   final stationFilters = <RadioAiStationAction>[];
+  final playlistActions = <RadioAiPlaylistAction>[];
 
   if (payload != null) {
     final rawTopics = payload['topicSearches'] ?? payload['topic_searches'];
@@ -413,6 +487,94 @@ RadioAiAnswer parseRadioAiResponse(String raw, {String helperName = ''}) {
         );
       }
     }
+
+    final rawPlaylistActions =
+        payload['playlistActions'] ?? payload['playlist_actions'];
+    if (rawPlaylistActions is List) {
+      for (final item in rawPlaylistActions) {
+        if (playlistActions.length >= 6) break;
+        if (item is! Map) continue;
+        final kind = RadioAiPlaylistActionKind.fromWire(
+          item['action'] ?? item['kind'],
+        );
+        if (kind == null) continue;
+
+        String cleanField(Object? rawVal, {int max = 80}) {
+          if (rawVal is! String) return '';
+          if (_containsRawUrl(rawVal)) return '';
+          final cleaned = _cleanInline(rawVal, max);
+          return _containsRawUrl(cleaned) ? '' : cleaned;
+        }
+
+        List<String> cleanList(Object? rawVal, {required int maxItems}) {
+          if (rawVal is! List) return const [];
+          final out = <String>[];
+          final seen = <String>{};
+          for (final entry in rawVal) {
+            if (out.length >= maxItems) break;
+            final s = cleanField(entry, max: 80);
+            if (s.isNotEmpty && seen.add(s.toLowerCase())) out.add(s);
+          }
+          return List.unmodifiable(out);
+        }
+
+        final name = cleanField(item['name']);
+        final target = cleanField(
+          item['targetPlaylist'] ?? item['target_playlist'] ?? item['target'],
+        );
+        final newName = cleanField(item['newName'] ?? item['new_name']);
+        final podQs = cleanList(
+          item['podcastQueries'] ?? item['podcast_queries'],
+          maxItems: 5,
+        );
+        final streamQs = cleanList(
+          item['streamingQueries'] ?? item['streaming_queries'],
+          maxItems: 5,
+        );
+        final itemTitles = cleanList(
+          item['itemTitles'] ?? item['item_titles'],
+          maxItems: 10,
+        );
+        final order = RadioAiPlaylistSortOrder.fromWire(item['order']);
+
+        final valid = switch (kind) {
+          RadioAiPlaylistActionKind.create => name.isNotEmpty,
+          RadioAiPlaylistActionKind.rename =>
+            target.isNotEmpty && newName.isNotEmpty,
+          RadioAiPlaylistActionKind.delete => target.isNotEmpty,
+          RadioAiPlaylistActionKind.addItems =>
+            target.isNotEmpty && (podQs.isNotEmpty || streamQs.isNotEmpty),
+          RadioAiPlaylistActionKind.removeItems =>
+            target.isNotEmpty && itemTitles.isNotEmpty,
+          RadioAiPlaylistActionKind.reorder =>
+            target.isNotEmpty && order != null,
+        };
+        if (!valid) continue;
+
+        final effectiveLabel = switch (kind) {
+          RadioAiPlaylistActionKind.create => 'Create "$name"',
+          RadioAiPlaylistActionKind.rename => 'Rename "$target" → "$newName"',
+          RadioAiPlaylistActionKind.delete => 'Delete "$target"',
+          RadioAiPlaylistActionKind.addItems => 'Add to "$target"',
+          RadioAiPlaylistActionKind.removeItems => 'Remove from "$target"',
+          RadioAiPlaylistActionKind.reorder =>
+            'Sort "$target" (${order!.wire.replaceAll('_', ' ')})',
+        };
+        playlistActions.add(
+          RadioAiPlaylistAction(
+            kind: kind,
+            label: effectiveLabel,
+            name: name,
+            targetPlaylist: target,
+            newName: newName,
+            podcastQueries: podQs,
+            streamingQueries: streamQs,
+            itemTitles: itemTitles,
+            order: order,
+          ),
+        );
+      }
+    }
   }
 
   var display = raw.replaceAll(_fencedJsonRe, '');
@@ -435,6 +597,7 @@ RadioAiAnswer parseRadioAiResponse(String raw, {String helperName = ''}) {
     topicSearches: List.unmodifiable(topicSearches),
     podcastSearches: List.unmodifiable(podcastSearches),
     stationFilters: List.unmodifiable(stationFilters),
+    playlistActions: List.unmodifiable(playlistActions),
     helperName: _cleanInline(helperName, 80),
   );
 }
@@ -460,6 +623,8 @@ String buildRadioAiPrompt({
   List<HistoryEntry> recentHistory = const [],
   List<SongLogEntry> recentSongs = const [],
   List<AudioContribution> topicQueue = const [],
+  List<AudioPlaylist> playlists = const [],
+  List<StreamingItem> streamingFavorites = const [],
   bool typedOnly = false,
   bool includeFavorites = false,
   bool includePrivateNames = false,
@@ -477,6 +642,10 @@ String buildRadioAiPrompt({
       'Role: Podcast & podcast topic scout. '
           'Recommend compelling podcast shows and episode topic angles, and give 2 to 5 clickable podcastSearches '
           '(use mode "shows" to search for podcast shows by name/subject, and mode "episodes" to search for specific podcast episodes by topic).',
+    RadioAiCategory.playlists =>
+      'Role: Mixed Audio Playlist Curator & Manager. '
+          'Help the user create, rename, delete, sort, or curate playlists combining podcast episodes and streaming items (Spotify, Apple Music, Amazon Music). '
+          'Propose concrete, reversible changes using "playlistActions" in the JSON block. Never output raw URLs or URIs; use short search queries instead.',
     RadioAiCategory.stations =>
       'Role: International radio station & mood finder. '
           'Recommend moods, genres, regions, or broadcasters and give 2 to 5 clickable stationFilters so the user can filter the 3D globe and live directory.',
@@ -615,6 +784,34 @@ String buildRadioAiPrompt({
     }
   }
 
+  if (!typedOnly &&
+      includeFavorites &&
+      includePrivateNames &&
+      category == RadioAiCategory.playlists) {
+    if (playlists.isNotEmpty) {
+      contextLines.add('User playlists (URL-free summary):');
+      for (final pl in playlists.take(10)) {
+        final plName = _sanitizeContext(pl.name, 60);
+        final titles = pl.items
+            .take(5)
+            .map((e) => _sanitizeContext(e.title, 50))
+            .where((s) => s.isNotEmpty)
+            .join(', ');
+        contextLines.add(
+          '- "$plName" (${pl.items.length} items)${titles.isNotEmpty ? ': $titles' : ''}',
+        );
+      }
+    }
+    if (streamingFavorites.isNotEmpty) {
+      final favs = streamingFavorites
+          .take(10)
+          .map((s) => '${_sanitizeContext(s.title, 50)} (${s.provider.label})')
+          .where((s) => s.isNotEmpty)
+          .join(', ');
+      if (favs.isNotEmpty) contextLines.add('Saved music favorites: $favs');
+    }
+  }
+
   final buf = StringBuffer()
     ..writeln('You are the built-in Ask AI assistant inside Maprisma Radio.')
     ..writeln(categoryGuidance)
@@ -647,9 +844,17 @@ String buildRadioAiPrompt({
     ..writeln(
       '    {"label": "Short label", "query": "city, country, genre or name", "category": "all", "hdOnly": false}',
     )
+    ..writeln('  ],')
+    ..writeln('  "playlistActions": [')
+    ..writeln(
+      '    {"action": "create", "label": "Create Morning Mix", "name": "Morning Mix", "podcastQueries": ["daily science news"], "streamingQueries": ["calm jazz"]}',
+    )
     ..writeln('  ]')
     ..writeln('}')
     ..writeln('```')
+    ..writeln(
+      '- Allowed playlistActions.action values: "create" (name, optional podcastQueries/streamingQueries), "rename" (targetPlaylist, newName), "delete" (targetPlaylist), "add_items" (targetPlaylist, podcastQueries/streamingQueries), "remove_items" (targetPlaylist, itemTitles), "reorder" (targetPlaylist, order: "podcasts_first"|"streaming_first"|"shortest_first"|"longest_first").',
+    )
     ..writeln(
       '- Allowed topicSearches.language and podcastSearches.language values: "", "de", "en", "fr".',
     )
@@ -772,6 +977,8 @@ abstract class RadioAskRunner {
     List<HistoryEntry> recentHistory = const [],
     List<SongLogEntry> recentSongs = const [],
     List<AudioContribution> topicQueue = const [],
+    List<AudioPlaylist> playlists = const [],
+    List<StreamingItem> streamingFavorites = const [],
     bool typedOnly = false,
     bool includeFavorites = false,
     bool includePrivateNames = false,
@@ -1207,6 +1414,8 @@ class SystemRadioAskRunner implements RadioAskRunner {
     List<HistoryEntry> recentHistory = const [],
     List<SongLogEntry> recentSongs = const [],
     List<AudioContribution> topicQueue = const [],
+    List<AudioPlaylist> playlists = const [],
+    List<StreamingItem> streamingFavorites = const [],
     bool typedOnly = false,
     bool includeFavorites = false,
     bool includePrivateNames = false,
@@ -1238,6 +1447,8 @@ class SystemRadioAskRunner implements RadioAskRunner {
       recentHistory: recentHistory,
       recentSongs: recentSongs,
       topicQueue: topicQueue,
+      playlists: playlists,
+      streamingFavorites: streamingFavorites,
       typedOnly: typedOnly,
       includeFavorites: includeFavorites,
       includePrivateNames: includePrivateNames,
@@ -1248,7 +1459,8 @@ class SystemRadioAskRunner implements RadioAskRunner {
     if (answer.text.isEmpty &&
         answer.topicSearches.isEmpty &&
         answer.podcastSearches.isEmpty &&
-        answer.stationFilters.isEmpty) {
+        answer.stationFilters.isEmpty &&
+        answer.playlistActions.isEmpty) {
       throw RadioAiError('The AI helper returned an empty reply.');
     }
     return answer;
@@ -1519,6 +1731,8 @@ class FakeRadioAskRunner implements RadioAskRunner {
     List<HistoryEntry> recentHistory = const [],
     List<SongLogEntry> recentSongs = const [],
     List<AudioContribution> topicQueue = const [],
+    List<AudioPlaylist> playlists = const [],
+    List<StreamingItem> streamingFavorites = const [],
     bool typedOnly = false,
     bool includeFavorites = false,
     bool includePrivateNames = false,

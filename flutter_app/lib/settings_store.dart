@@ -12,6 +12,10 @@ const Set<String> _stringSettings = {
   'map_skin',
   'last_view',
   'default_view',
+  'widget_background',
+  'widget_background_color',
+  'widget_skin',
+  'widget_corners',
   'ai_share_favorites_helper',
   'translation_source_lang',
   'translation_target_lang',
@@ -33,6 +37,9 @@ const Set<String> _boolSettings = {
   'programme_stop_at_end',
   'start_small_view',
   'hide_map',
+  'widget_always_on_top',
+  'widget_animations',
+  'mpris_bridge_enabled',
 };
 const Set<String> _numberSettings = {'volume', 'left_width', 'right_width'};
 

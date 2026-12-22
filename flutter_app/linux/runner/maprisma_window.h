@@ -101,7 +101,8 @@ static inline void maprisma_set_header_colors(const gchar* bg, const gchar* fg, 
 
 #ifndef MAPRISMA_WINDOW_NO_FLUTTER
 
-// "geometry": {width, height, free} (see maprisma_window_size).
+// "geometry": {width, height, free[, x, y]} (see maprisma_window_size).
+// Only include x/y on X11; Wayland does not expose global coordinates and GTK3 returns (0, 0).
 static inline FlValue* maprisma_window_geometry(GtkWindow* window) {
   gint width = 0, height = 0;
   gboolean is_free = maprisma_window_size(window, &width, &height);
@@ -109,6 +110,12 @@ static inline FlValue* maprisma_window_geometry(GtkWindow* window) {
   fl_value_set_string_take(map, "width", fl_value_new_int(width));
   fl_value_set_string_take(map, "height", fl_value_new_int(height));
   fl_value_set_string_take(map, "free", fl_value_new_bool(is_free));
+  if (g_getenv("WAYLAND_DISPLAY") == NULL) {
+    gint x = 0, y = 0;
+    gtk_window_get_position(window, &x, &y);
+    fl_value_set_string_take(map, "x", fl_value_new_int(x));
+    fl_value_set_string_take(map, "y", fl_value_new_int(y));
+  }
   return map;
 }
 

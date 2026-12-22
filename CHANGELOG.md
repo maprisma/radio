@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.0 — 2026-12-22
+
+- **Unified Mixed Audio Playlists:** added private `0600` atomic `playlists.json` store (`O_NOFOLLOW`, 4 MiB cap) combining RSS podcast episodes, Spotify tracks/episodes, Apple Music, and Amazon Music links with drag-to-reorder, sorting (`podcasts_first`, `streaming_first`, `shortest_first`, `longest_first`), auto-advance on local EOF, cross-provider deduplication (`streaming:<provider>:<kind>:<id>`), **Send to Spotify Queue**, **Playlists** filter chip in Widget Player, and Undo support.
+- **Spotify Podcasts & Queue:** added `user-read-playback-position` scope, `episode` search, saved episodes, expandable show episodes, `additional_types=track,episode` now-playing parsing, and `+Q` / `+PL` buttons.
+- **Apple Podcasts (Zero-Login RSS):** added public iTunes Lookup URL-to-RSS resolver with TTL cache and HTTPS/public-IP validation, wired into Podcasts and Music views with an **Open in Apple Podcasts** web fallback button.
+- **Ask AI › Playlists:** added `playlists` category with URL-free validated actions (`create`, `rename`, `delete`, `add_items`, `remove_items`, `reorder`), deterministic local labels, strict opt-in privacy consent gating, destructive confirmation dialog (`delete` / `remove_items`), exact-title removal matching, 1-click Apply/Undo, and an **Ask AI** shortcut in the Playlists header.
+- **Colorful Animated Player Backgrounds & Separate Player Skin/Corners:** expanded to 10 animated backgrounds (adding `Pop Bubbles`, `Starfield Warp`, `Prism Bars`, `Synthwave Grid`, etc.) and 7 vivid palettes (`Rainbow Pop`, `Neon Pop`, `Sunset`, `Ocean`, `Cotton Candy`, `Cyber Lime`, `Theme`), plus separate **Player skin** (`Follow app` or override) and **Player corners** (`Follow`, `Pill` 22px, `Rounded`, `Slight`, `Square`) settings.
+- **Floating Overlay Widget & Windows Parity:** fixed overlay widget window floating behavior on Linux/KDE and bar-icon launch, and added native Windows SMTC media controls bridge (`smtc_bridge.cpp`).
+- **Docs, Translations & Screenshots:** refreshed `radio-atlas-widget.webp` and added `radio-atlas-playlists.webp`, `radio-atlas-music.webp`, and `radio-atlas-ask-ai.webp`; verified all 8 translation catalogs (`847 keys, 0 problems`).
+
 ## 0.12.0 — 2026-12-21
 
 - **Compact Widget Player:** single-column day-to-day player reachable from the navigation rail, `--widget` CLI flag, or **Settings → Default view** (`full | widget | small`). Dynamically lowers minimum window size (`340×420` Linux & Windows) with hero card, pulsing live beacon, 4-bar equalizer, reduced-motion-safe animations (fixing `RenderAnimatedSize` assertions when animations are disabled), scroll-wheel volume (±5%), drag-safe seek slider, muted volume unmute-on-drag, Stop enabled while paused, sleep timer chip, and click-to-copy track.

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
+import 'playlists_panel.dart';
 import 'radio_model.dart';
 import 'scroll_row.dart';
 import 'theme.dart';
@@ -533,6 +534,9 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                       }
                     },
                     onToggleQueue: () => model.toggleTopicQueue(item),
+                    onAddToPlaylist: () => unawaited(
+                      showAddToPlaylistDialog(context, model, contribution: item),
+                    ),
                     onOpenWebsite: isSafeHttpsUrl(item.webUrl)
                         ? () => widget.onOpenUrl(item.webUrl)
                         : null,
@@ -684,6 +688,7 @@ class _ContributionCard extends StatelessWidget {
     required this.isQueued,
     required this.onPlayOrPause,
     required this.onToggleQueue,
+    this.onAddToPlaylist,
     this.onOpenWebsite,
   });
 
@@ -693,6 +698,7 @@ class _ContributionCard extends StatelessWidget {
   final bool isQueued;
   final VoidCallback onPlayOrPause;
   final VoidCallback onToggleQueue;
+  final VoidCallback? onAddToPlaylist;
   final VoidCallback? onOpenWebsite;
 
   @override
@@ -819,6 +825,14 @@ class _ContributionCard extends StatelessWidget {
                 ),
                 label: Text(isQueued ? tr('In Queue') : tr('+ Queue')),
               ),
+              if (onAddToPlaylist != null)
+                IconButton(
+                  key: ValueKey('topic-playlist-${item.id}'),
+                  tooltip: tr('Add to playlist'),
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.queue_music_rounded, size: 18),
+                  onPressed: onAddToPlaylist,
+                ),
               if (onOpenWebsite != null)
                 TextButton.icon(
                   key: ValueKey('topic-web-${item.id}'),

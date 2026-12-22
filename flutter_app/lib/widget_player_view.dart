@@ -9,8 +9,9 @@ import 'radio_model.dart';
 import 'schedule_format.dart';
 import 'station_badge.dart';
 import 'theme.dart';
+import 'widget_background.dart';
 
-enum _WidgetFilter { all, stations, podcasts }
+enum _WidgetFilter { all, stations, podcasts, music, playlists }
 
 bool _reduceMotionOf(BuildContext context) =>
     MediaQuery.disableAnimationsOf(context) ||
@@ -49,6 +50,13 @@ class WidgetPlayerView extends StatefulWidget {
     this.onOpenSchedule,
     this.onAddSchedule,
     this.onCopyTrack,
+    this.widgetAnimations = true,
+    this.widgetBackground = 'none',
+    this.widgetBackgroundColor = 'rainbow',
+    this.windowVisible = true,
+    this.alwaysOnTop = false,
+    this.onToggleAlwaysOnTop,
+    this.onSnapSize,
   });
 
   final RadioModel model;
@@ -60,19 +68,46 @@ class WidgetPlayerView extends StatefulWidget {
   final VoidCallback? onOpenSchedule;
   final void Function({RadioStation? station})? onAddSchedule;
   final VoidCallback? onCopyTrack;
+  final bool widgetAnimations;
+  final String widgetBackground;
+  final String widgetBackgroundColor;
+  final bool windowVisible;
+  final bool alwaysOnTop;
+  final VoidCallback? onToggleAlwaysOnTop;
+  final void Function(int width, int height)? onSnapSize;
 
   @override
-  State<WidgetPlayerView> createState() => _WidgetPlayerViewState();
+  State<WidgetPlayerView> createState() => WidgetPlayerViewState();
 }
 
-class _WidgetPlayerViewState extends State<WidgetPlayerView> {
+class WidgetPlayerViewState extends State<WidgetPlayerView> {
   late final TextEditingController _searchCtrl;
+  final MenuController _stripVolumeMenu = MenuController();
   _WidgetFilter _filter = _WidgetFilter.all;
   String _query = '';
   double? _draggingSec;
   String? _lastContributionId;
   bool _schedulesExpanded = false;
   String? _expandedPodcastId;
+
+  bool get hasOpenOverlay =>
+      _stripVolumeMenu.isOpen || _schedulesExpanded || _expandedPodcastId != null;
+
+  bool closeOpenOverlay() {
+    if (_stripVolumeMenu.isOpen) {
+      _stripVolumeMenu.close();
+      return true;
+    }
+    if (_schedulesExpanded) {
+      setState(() => _schedulesExpanded = false);
+      return true;
+    }
+    if (_expandedPodcastId != null) {
+      setState(() => _expandedPodcastId = null);
+      return true;
+    }
+    return false;
+  }
 
   @override
   void initState() {
@@ -186,6 +221,8 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
     } else if (model.resumableEpisodes.isNotEmpty) {
       final ep = model.resumableEpisodes.first.toContribution();
       if (ep != null) unawaited(model.playContribution(ep));
+    } else if (model.streamingFavorites.isNotEmpty) {
+      unawaited(model.playStreamingItem(model.streamingFavorites.first));
     }
   }
 
@@ -281,16 +318,79 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
     final radii = cornerSizes(context);
     final model = widget.model;
     final pb = model.playback;
-    final reduceMotion = _reduceMotionOf(context);
+    final reduceMotion = !widget.widgetAnimations || _reduceMotionOf(context);
     final textScaled = MediaQuery.textScalerOf(context).scale(14);
 
     return Scaffold(
       key: const ValueKey('widget-player-view'),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned.fill(
+            child: WidgetAnimatedBackground(
+              style: widget.widgetBackground,
+              colorPalette: widget.widgetBackgroundColor,
+              animate: widget.widgetAnimations,
+              playing: pb.isActive || (model.externalMedia?.isPlaying ?? false),
+              visible: widget.windowVisible,
+            ),
+          ),
+          if (widget.widgetBackground != 'none')
+            Positioned.fill(
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerLow.withValues(alpha: 0.28),
+                  ),
+                ),
+              ),
+            ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+          final maxH = constraints.maxHeight;
           final compact = constraints.maxWidth < 460 || textScaled > 18;
           final narrowTransport = constraints.maxWidth < 380 || textScaled > 17;
-          final shortWindow = constraints.maxHeight < 460;
+
+          void cycleSnapSize() {
+            if (widget.onSnapSize == null) return;
+            if (maxH < 220) {
+              widget.onSnapSize!(380, 320);
+            } else if (maxH < 440) {
+              widget.onSnapSize!(400, 560);
+            } else {
+              widget.onSnapSize!(380, 120);
+            }
+          }
+
+          if (maxH < 220) {
+            return _buildStripTier(
+              context,
+              theme,
+              scheme,
+              radii.control,
+              pb,
+              maxWidth: constraints.maxWidth,
+              reduceMotion: reduceMotion,
+              onCycleSnap: cycleSnapSize,
+            );
+          }
+
+          if (maxH < 440) {
+            return _buildCardTier(
+              context,
+              theme,
+              scheme,
+              radii.board,
+              radii.control,
+              pb,
+              compact: compact,
+              narrowTransport: narrowTransport,
+              reduceMotion: reduceMotion,
+              onCycleSnap: cycleSnapSize,
+            );
+          }
+
+          final shortWindow = maxH < 480;
           final pad = compact ? 10.0 : 14.0;
           final hasQuery = _query.trim().isNotEmpty;
           final showScheduleStrip =
@@ -304,6 +404,7 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
               pb,
               compact: compact,
               reduceMotion: reduceMotion,
+              onCycleSnap: cycleSnapSize,
             ),
           );
 
@@ -337,7 +438,13 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
               ],
               const SizedBox(height: 10),
               FocusTraversalGroup(
-                child: _buildSearchBar(context, theme, scheme, radii.control),
+                child: _buildSearchBar(
+                  context,
+                  theme,
+                  scheme,
+                  radii.control,
+                  reduceMotion: reduceMotion,
+                ),
               ),
               if (!hasQuery) ...[
                 const SizedBox(height: 8),
@@ -366,69 +473,77 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
           );
 
           if (shortWindow) {
-            return Padding(
+            return KeyedSubtree(
+              key: const ValueKey('widget-tier-drawer'),
+              child: Padding(
+                padding: EdgeInsets.all(pad),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    header,
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: FocusTraversalGroup(
+                        child: CustomScrollView(
+                          slivers: [
+                            SliverToBoxAdapter(child: topControls),
+                            ..._buildContentSlivers(
+                              context,
+                              theme,
+                              scheme,
+                              radii.control,
+                              pb,
+                              hasQuery: hasQuery,
+                              reduceMotion: reduceMotion,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          return KeyedSubtree(
+            key: const ValueKey('widget-tier-drawer'),
+            child: Padding(
               padding: EdgeInsets.all(pad),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   header,
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
+                  topControls,
                   Expanded(
                     child: FocusTraversalGroup(
-                      child: CustomScrollView(
-                        slivers: [
-                          SliverToBoxAdapter(child: topControls),
-                          ..._buildContentSlivers(
-                            context,
-                            theme,
-                            scheme,
-                            radii.control,
-                            pb,
-                            hasQuery: hasQuery,
-                            reduceMotion: reduceMotion,
-                          ),
-                        ],
-                      ),
+                      child: hasQuery
+                          ? _buildSearchResults(
+                              context,
+                              theme,
+                              scheme,
+                              radii.control,
+                              pb,
+                              reduceMotion: reduceMotion,
+                            )
+                          : _buildFavoritesList(
+                              context,
+                              theme,
+                              scheme,
+                              radii.control,
+                              pb,
+                              reduceMotion: reduceMotion,
+                            ),
                     ),
                   ),
                 ],
               ),
-            );
-          }
-
-          return Padding(
-            padding: EdgeInsets.all(pad),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                header,
-                const SizedBox(height: 10),
-                topControls,
-                Expanded(
-                  child: FocusTraversalGroup(
-                    child: hasQuery
-                        ? _buildSearchResults(
-                            context,
-                            theme,
-                            scheme,
-                            radii.control,
-                            pb,
-                            reduceMotion: reduceMotion,
-                          )
-                        : _buildFavoritesList(
-                            context,
-                            theme,
-                            scheme,
-                            radii.control,
-                            pb,
-                            reduceMotion: reduceMotion,
-                          ),
-                  ),
-                ),
-              ],
             ),
           );
         },
+      ),
+        ],
       ),
     );
   }
@@ -478,6 +593,549 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
     ];
   }
 
+  Widget _buildStripTier(
+    BuildContext context,
+    ThemeData theme,
+    ColorScheme scheme,
+    double controlRadius,
+    PlaybackSnapshot pb, {
+    required double maxWidth,
+    required bool reduceMotion,
+    required VoidCallback onCycleSnap,
+  }) {
+    final model = widget.model;
+    final st = pb.station;
+    final contrib = pb.contribution;
+    final isOnDemand = pb.isOnDemand;
+    final hasMedia = st != null || contrib != null;
+    final localActive =
+        pb.isActive ||
+        pb.status == PlaybackStatus.connecting ||
+        pb.status == PlaybackStatus.buffering;
+    final ext = !localActive ? model.externalMedia : null;
+    final isExternal =
+        ext != null &&
+        (ext.isPlaying || !hasMedia || pb.status == PlaybackStatus.stopped);
+    final isPlaying = isExternal
+        ? ext.isPlaying
+        : (pb.status == PlaybackStatus.playing);
+    final isBusy =
+        !isExternal &&
+        (pb.status == PlaybackStatus.connecting ||
+            pb.status == PlaybackStatus.buffering);
+
+    final primaryLabel = isExternal
+        ? ext.title
+        : (isOnDemand
+            ? (contrib?.title ?? st?.displayName ?? tr('Podcast'))
+            : (pb.streamTitle.isNotEmpty
+                  ? pb.streamTitle
+                  : (st?.displayName ?? tr('Ready to listen'))));
+    final secondaryLabel =
+        (!isExternal && pb.status == PlaybackStatus.error && pb.errorMessage != null)
+            ? tr(pb.errorMessage!)
+            : (isExternal
+                ? '${ext.provider.label} · ${ext.subtitle}'
+                : (isOnDemand
+                    ? (contrib?.showTitle.isNotEmpty == true
+                          ? contrib!.showTitle
+                          : (contrib?.broadcaster ?? ''))
+                    : (st?.displayName ?? tr('Pick a favorite or search below'))));
+
+    final canPlayOrResume =
+        hasMedia ||
+        isExternal ||
+        model.favorites.isNotEmpty ||
+        model.favoritePodcasts.isNotEmpty ||
+        model.resumableEpisodes.isNotEmpty ||
+        model.streamingFavorites.isNotEmpty;
+
+    const btnConstraints = BoxConstraints(minWidth: 28, minHeight: 28);
+    final stripBtnStyle = IconButton.styleFrom(
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      minimumSize: const Size(28, 28),
+      fixedSize: const Size(28, 28),
+      padding: EdgeInsets.zero,
+    );
+
+    return KeyedSubtree(
+      key: const ValueKey('widget-tier-strip'),
+      child: FocusTraversalGroup(
+        child: Listener(
+        onPointerSignal: (signal) => _onVolumeScroll(signal, pb),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: BoxDecoration(
+                color: (pb.isActive || isPlaying)
+                    ? Color.lerp(
+                        scheme.surfaceContainerLow,
+                        scheme.primaryContainer,
+                        0.14,
+                      )
+                    : scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(controlRadius),
+                border: Border.all(
+                  color: !isExternal && pb.status == PlaybackStatus.error
+                      ? scheme.error.withValues(alpha: 0.6)
+                      : ((pb.isActive || isPlaying)
+                            ? scheme.primary.withValues(alpha: 0.42)
+                            : scheme.outlineVariant.withValues(alpha: 0.75)),
+                ),
+                boxShadow: (pb.isActive || isPlaying) && !reduceMotion
+                    ? [
+                        BoxShadow(
+                          color: scheme.primary.withValues(alpha: 0.10),
+                          blurRadius: 10,
+                          offset: const Offset(0, 2),
+                        ),
+                      ]
+                    : const [],
+              ),
+              child: Row(
+                children: [
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      if (isExternal)
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: scheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(controlRadius),
+                          ),
+                          child: Icon(
+                            Icons.music_note_rounded,
+                            color: scheme.onPrimaryContainer,
+                            size: 22,
+                          ),
+                        )
+                      else if (isOnDemand)
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: scheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(controlRadius),
+                          ),
+                          child: Icon(
+                            Icons.podcasts_rounded,
+                            color: scheme.onPrimaryContainer,
+                            size: 22,
+                          ),
+                        )
+                      else if (st != null)
+                        StationBadge(
+                          station: st,
+                          size: 44,
+                          active: pb.isActive,
+                        )
+                      else
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(controlRadius),
+                          ),
+                          child: Icon(
+                            Icons.radio_rounded,
+                            color: scheme.onSurfaceVariant,
+                            size: 20,
+                          ),
+                        ),
+                      Positioned(
+                        right: -2,
+                        bottom: -2,
+                        child: _PulsingDot(
+                          active: pb.isActive,
+                          color: pb.status == PlaybackStatus.error
+                              ? scheme.error
+                              : (pb.isActive
+                                    ? markColors(context).running
+                                    : scheme.onSurfaceVariant.withValues(
+                                        alpha: 0.72,
+                                      )),
+                          reduceMotion: reduceMotion,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        InkWell(
+                          borderRadius: BorderRadius.circular(4),
+                          onTap: !isExternal &&
+                                  !isOnDemand &&
+                                  st != null &&
+                                  widget.onCopyTrack != null
+                              ? widget.onCopyTrack
+                              : null,
+                          child: Text(
+                            primaryLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        if (!isExternal && isOnDemand && pb.durationSec > 0)
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(2),
+                            child: LinearProgressIndicator(
+                              minHeight: 4,
+                              value: (pb.positionSec / pb.durationSec).clamp(
+                                0.0,
+                                1.0,
+                              ),
+                            ),
+                          )
+                        else
+                          Row(
+                            children: [
+                              if (isPlaying) ...[
+                                _WidgetEqualizer(
+                                  playing: true,
+                                  color: accentText(context),
+                                  reduceMotion: reduceMotion,
+                                ),
+                                const SizedBox(width: 5),
+                              ],
+                              Expanded(
+                                child: Text(
+                                  secondaryLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: isExternal
+                        ? tr('Previous track')
+                        : (isOnDemand
+                              ? tr('Back 15s')
+                              : tr('Previous station')),
+                    constraints: btnConstraints,
+                    style: stripBtnStyle,
+                    onPressed: () => unawaited(
+                      isExternal
+                          ? model.externalPrevious()
+                          : (isOnDemand
+                              ? model.seekRelative(-15)
+                              : model.stepStation(-1)),
+                    ),
+                    icon: Icon(
+                      !isExternal && isOnDemand
+                          ? Icons.replay_rounded
+                          : Icons.skip_previous_rounded,
+                      size: 18,
+                    ),
+                  ),
+                  _TactilePlayButton(
+                    key: const ValueKey('widget-play-pause'),
+                    isPlaying: isPlaying,
+                    isBusy: isBusy,
+                    enabled: canPlayOrResume,
+                    reduceMotion: reduceMotion,
+                    size: 34,
+                    onPressed: () => isExternal
+                        ? unawaited(model.externalPlayPause())
+                        : _playFallbackOrToggle(pb),
+                  ),
+                  IconButton(
+                    tooltip: isExternal
+                        ? tr('Next track')
+                        : (isOnDemand
+                              ? tr('Forward 30s')
+                              : tr('Next station')),
+                    constraints: btnConstraints,
+                    style: stripBtnStyle,
+                    onPressed: () => unawaited(
+                      isExternal
+                          ? model.externalNext()
+                          : (isOnDemand
+                              ? model.seekRelative(30)
+                              : model.stepStation(1)),
+                    ),
+                    icon: Icon(
+                      !isExternal && isOnDemand
+                          ? Icons.forward_30_rounded
+                          : Icons.skip_next_rounded,
+                      size: 18,
+                    ),
+                  ),
+                  MenuAnchor(
+                    controller: _stripVolumeMenu,
+                    menuChildren: [
+                      SizedBox(
+                        width: 190,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            children: [
+                              IconButton(
+                                tooltip: pb.muted ? tr('Unmute') : tr('Mute'),
+                                constraints: btnConstraints,
+                                style: stripBtnStyle,
+                                onPressed: () => unawaited(model.toggleMute()),
+                                icon: Icon(
+                                  pb.muted || pb.volume == 0
+                                      ? Icons.volume_off_rounded
+                                      : Icons.volume_up_rounded,
+                                  size: 17,
+                                ),
+                              ),
+                              Expanded(
+                                child: Semantics(
+                                  label: tr('Volume'),
+                                  child: Slider(
+                                    value: pb.muted ? 0 : pb.volume.clamp(0, 100),
+                                    min: 0,
+                                    max: 100,
+                                    semanticFormatterCallback: (v) => '${v.round()}%',
+                                    onChanged: (v) {
+                                      if (pb.muted && v > 0) {
+                                        unawaited(model.toggleMute());
+                                      }
+                                      unawaited(model.setVolume(v));
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                    builder: (context, controller, child) => IconButton(
+                      key: const ValueKey('widget-strip-volume'),
+                      tooltip: isExternal
+                          ? tr('Local radio volume')
+                          : tr('Volume'),
+                      constraints: btnConstraints,
+                      style: stripBtnStyle,
+                      onPressed: () => controller.isOpen
+                          ? controller.close()
+                          : controller.open(),
+                      icon: Icon(
+                        pb.muted || pb.volume == 0
+                            ? Icons.volume_off_rounded
+                            : (pb.volume < 45
+                                  ? Icons.volume_down_rounded
+                                  : Icons.volume_up_rounded),
+                        size: 17,
+                        color: pb.muted ? scheme.error : null,
+                      ),
+                    ),
+                  ),
+                  if (widget.onSnapSize != null)
+                    IconButton(
+                      key: const ValueKey('widget-snap-size'),
+                      tooltip: tr('Expand to Card view'),
+                      constraints: btnConstraints,
+                      style: stripBtnStyle,
+                      onPressed: onCycleSnap,
+                      icon: const Icon(Icons.aspect_ratio_rounded, size: 17),
+                    ),
+                  if (widget.onToggleAlwaysOnTop != null && maxWidth >= 310)
+                    IconButton(
+                      key: const ValueKey('widget-pin-topmost'),
+                      tooltip: widget.alwaysOnTop
+                          ? tr('Unpin from top')
+                          : tr('Keep always on top'),
+                      constraints: btnConstraints,
+                      style: stripBtnStyle,
+                      onPressed: widget.onToggleAlwaysOnTop,
+                      icon: Icon(
+                        widget.alwaysOnTop
+                            ? Icons.push_pin_rounded
+                            : Icons.push_pin_outlined,
+                        size: 17,
+                        color: widget.alwaysOnTop ? accentText(context) : null,
+                      ),
+                    ),
+                  IconButton(
+                    key: const ValueKey('widget-open-full-app'),
+                    tooltip: tr('Open Full App'),
+                    constraints: btnConstraints,
+                    style: stripBtnStyle,
+                    onPressed: widget.onOpenFullApp,
+                    icon: const Icon(Icons.open_in_full_rounded, size: 16),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCardTier(
+    BuildContext context,
+    ThemeData theme,
+    ColorScheme scheme,
+    double boardRadius,
+    double controlRadius,
+    PlaybackSnapshot pb, {
+    required bool compact,
+    required bool narrowTransport,
+    required bool reduceMotion,
+    required VoidCallback onCycleSnap,
+  }) {
+    final model = widget.model;
+    final favs = model.favorites;
+    final presetCount = math.min(9, favs.length);
+    final pad = compact ? 10.0 : 12.0;
+
+    return KeyedSubtree(
+      key: const ValueKey('widget-tier-card'),
+      child: Padding(
+        padding: EdgeInsets.all(pad),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildHeader(
+              context,
+              theme,
+              scheme,
+              pb,
+              compact: true,
+              reduceMotion: reduceMotion,
+              onCycleSnap: onCycleSnap,
+              showSchedule: false,
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildHeroCard(
+                      context,
+                      theme,
+                      scheme,
+                      boardRadius,
+                      controlRadius,
+                      pb,
+                      compact: compact,
+                      narrowTransport: narrowTransport,
+                      reduceMotion: reduceMotion,
+                    ),
+                    const SizedBox(height: 8),
+                    if (presetCount > 0)
+                      SizedBox(
+                        key: const ValueKey('widget-quick-presets'),
+                        height: 36,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: presetCount,
+                          separatorBuilder: (_, _) => const SizedBox(width: 6),
+                          itemBuilder: (context, index) {
+                            final st = favs[index];
+                            final isCurrent =
+                                !pb.isOnDemand && pb.station?.uuid == st.uuid;
+                            return ActionChip(
+                              avatar: CircleAvatar(
+                                radius: 9,
+                                backgroundColor: isCurrent
+                                    ? scheme.primary
+                                    : scheme.surfaceContainerHighest,
+                                child: Text(
+                                  '${index + 1}',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: isCurrent
+                                        ? scheme.onPrimary
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                              label: Text(
+                                st.displayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              side: isCurrent
+                                  ? BorderSide(color: scheme.primary)
+                                  : null,
+                              onPressed: () => widget.onPlayStation(st),
+                            );
+                          },
+                        ),
+                      )
+                    else
+                      Padding(
+                        key: const ValueKey('widget-quick-presets'),
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Text(
+                          tr(
+                            'Click the star on any station to save it here for instant tuning.',
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    if (model.streamingFavorites.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      SizedBox(
+                        key: const ValueKey('widget-streaming-presets'),
+                        height: 34,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: math.min(9, model.streamingFavorites.length),
+                          separatorBuilder: (_, _) => const SizedBox(width: 6),
+                          itemBuilder: (context, index) {
+                            final item = model.streamingFavorites[index];
+                            return ActionChip(
+                              avatar: const Icon(Icons.music_note_rounded, size: 15),
+                              label: Text(
+                                item.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              onPressed: () =>
+                                  unawaited(model.playStreamingItem(item)),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildHeader(
     BuildContext context,
     ThemeData theme,
@@ -485,6 +1143,8 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
     PlaybackSnapshot pb, {
     required bool compact,
     required bool reduceMotion,
+    VoidCallback? onCycleSnap,
+    bool showSchedule = true,
   }) {
     final model = widget.model;
     final nextSched = model.nextPendingSchedule;
@@ -540,51 +1200,77 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
             ),
           ),
         ),
-        Tooltip(
-          message: schedTooltip,
-          excludeFromSemantics: !compact && nextSched != null && !paused,
-          child: compact || nextSched == null || paused
-              ? IconButton(
-                  key: const ValueKey('widget-schedules-toggle'),
-                  tooltip: schedTooltip,
-                  constraints: const BoxConstraints(
-                    minWidth: 38,
-                    minHeight: 38,
-                  ),
-                  onPressed: () => setState(
-                    () => _schedulesExpanded = !_schedulesExpanded,
-                  ),
-                  icon: Badge(
-                    isLabelVisible: hasSchedules && pendingCount > 0 && !paused,
+        if (showSchedule) ...[
+          Tooltip(
+            message: schedTooltip,
+            excludeFromSemantics: !compact && nextSched != null && !paused,
+            child: compact || nextSched == null || paused
+                ? IconButton(
+                    key: const ValueKey('widget-schedules-toggle'),
+                    tooltip: schedTooltip,
+                    constraints: const BoxConstraints(
+                      minWidth: 38,
+                      minHeight: 38,
+                    ),
+                    onPressed: () => setState(
+                      () => _schedulesExpanded = !_schedulesExpanded,
+                    ),
+                    icon: Badge(
+                      isLabelVisible: hasSchedules && pendingCount > 0 && !paused,
+                      label: Text(
+                        '$pendingCount',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      backgroundColor: timerFailed
+                          ? scheme.error
+                          : scheme.primary,
+                      child: Icon(schedIcon, size: 19, color: schedColor),
+                    ),
+                  )
+                : OutlinedButton.icon(
+                    key: const ValueKey('widget-schedules-toggle'),
+                    onPressed: () => setState(
+                      () => _schedulesExpanded = !_schedulesExpanded,
+                    ),
+                    icon: Icon(schedIcon, size: 15, color: schedColor),
                     label: Text(
-                      '$pendingCount',
-                      style: const TextStyle(fontSize: 11),
+                      scheduleTime(nextSched.nextFireEpoch, zone),
+                      style: const TextStyle(
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
                     ),
-                    backgroundColor: timerFailed
-                        ? scheme.error
-                        : scheme.primary,
-                    child: Icon(schedIcon, size: 19, color: schedColor),
-                  ),
-                )
-              : OutlinedButton.icon(
-                  key: const ValueKey('widget-schedules-toggle'),
-                  onPressed: () => setState(
-                    () => _schedulesExpanded = !_schedulesExpanded,
-                  ),
-                  icon: Icon(schedIcon, size: 15, color: schedColor),
-                  label: Text(
-                    scheduleTime(nextSched.nextFireEpoch, zone),
-                    style: const TextStyle(
-                      fontFeatures: [FontFeature.tabularFigures()],
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 38),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
                     ),
                   ),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 38),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                  ),
-                ),
-        ),
-        const SizedBox(width: 4),
+          ),
+          const SizedBox(width: 4),
+        ],
+        if (widget.onSnapSize != null && onCycleSnap != null)
+          IconButton(
+            key: const ValueKey('widget-snap-size'),
+            tooltip: tr('Snap widget size'),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            onPressed: onCycleSnap,
+            icon: const Icon(Icons.aspect_ratio_rounded, size: 18),
+          ),
+        if (widget.onToggleAlwaysOnTop != null)
+          IconButton(
+            key: const ValueKey('widget-pin-topmost'),
+            tooltip: widget.alwaysOnTop
+                ? tr('Unpin from top')
+                : tr('Keep always on top'),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            onPressed: widget.onToggleAlwaysOnTop,
+            icon: Icon(
+              widget.alwaysOnTop
+                  ? Icons.push_pin_rounded
+                  : Icons.push_pin_outlined,
+              size: 18,
+              color: widget.alwaysOnTop ? accentText(context) : null,
+            ),
+          ),
         Tooltip(
           message: tr('Open Full App'),
           excludeFromSemantics: !compact,
@@ -638,36 +1324,53 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
     final contrib = pb.contribution;
     final isOnDemand = pb.isOnDemand;
     final hasMedia = st != null || contrib != null;
-    final isPlaying = pb.status == PlaybackStatus.playing;
-    final isBusy =
+    final localActive =
+        pb.isActive ||
         pb.status == PlaybackStatus.connecting ||
         pb.status == PlaybackStatus.buffering;
+    final ext = !localActive ? model.externalMedia : null;
+    final isExternal =
+        ext != null &&
+        (ext.isPlaying || !hasMedia || pb.status == PlaybackStatus.stopped);
+    final isPlaying = isExternal
+        ? ext.isPlaying
+        : (pb.status == PlaybackStatus.playing);
+    final isBusy =
+        !isExternal &&
+        (pb.status == PlaybackStatus.connecting ||
+            pb.status == PlaybackStatus.buffering);
 
-    final primaryLabel = isOnDemand
-        ? (contrib?.title ?? st?.displayName ?? tr('Podcast'))
-        : (pb.streamTitle.isNotEmpty
-              ? pb.streamTitle
-              : (st?.displayName ?? tr('Ready to listen')));
-    final secondaryLabel = isOnDemand
-        ? (contrib?.showTitle.isNotEmpty == true
-              ? contrib!.showTitle
-              : (contrib?.broadcaster ?? ''))
-        : (st?.displayName ?? tr('Pick a favorite or search below'));
+    final primaryLabel = isExternal
+        ? ext.title
+        : (isOnDemand
+            ? (contrib?.title ?? st?.displayName ?? tr('Podcast'))
+            : (pb.streamTitle.isNotEmpty
+                  ? pb.streamTitle
+                  : (st?.displayName ?? tr('Ready to listen'))));
+    final secondaryLabel = isExternal
+        ? '${ext.provider.label} · ${ext.subtitle}'
+        : (isOnDemand
+            ? (contrib?.showTitle.isNotEmpty == true
+                  ? contrib!.showTitle
+                  : (contrib?.broadcaster ?? ''))
+            : (st?.displayName ?? tr('Pick a favorite or search below')));
 
-    final playingShow = isOnDemand ? _findPlayingPodcastShow(contrib) : null;
-    final isFav = isOnDemand
+    final playingShow = !isExternal && isOnDemand ? _findPlayingPodcastShow(contrib) : null;
+    final isFav = !isExternal && (isOnDemand
         ? (playingShow != null && model.isPodcastFavorite(playingShow.id))
-        : (st != null && model.isFavorite(st.uuid));
-    final canFavorite = isOnDemand ? playingShow != null : st != null;
+        : (st != null && model.isFavorite(st.uuid)));
+    final canFavorite = !isExternal && (isOnDemand ? playingShow != null : st != null);
     final favTargetName = isOnDemand
         ? (playingShow?.title ?? '')
         : (st?.displayName ?? '');
 
     final canPlayOrResume =
         hasMedia ||
+        isExternal ||
         model.favorites.isNotEmpty ||
         model.favoritePodcasts.isNotEmpty ||
-        model.resumableEpisodes.isNotEmpty;
+        model.resumableEpisodes.isNotEmpty ||
+        model.streamingFavorites.isNotEmpty;
     final canStop = pb.isActive || pb.isPaused || isBusy;
 
     final animDuration = reduceMotion
@@ -675,7 +1378,7 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
         : const Duration(milliseconds: 220);
 
     final transportButtons = <Widget>[
-      if (isOnDemand)
+      if (!isExternal && isOnDemand)
         IconButton(
           tooltip: tr('Back 15s'),
           constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
@@ -684,9 +1387,13 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
         )
       else
         IconButton(
-          tooltip: tr('Previous station'),
+          tooltip: isExternal
+              ? tr('Previous track')
+              : tr('Previous station'),
           constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
-          onPressed: () => unawaited(model.stepStation(-1)),
+          onPressed: () => unawaited(
+            isExternal ? model.externalPrevious() : model.stepStation(-1),
+          ),
           icon: const Icon(Icons.skip_previous_rounded, size: 20),
         ),
       const SizedBox(width: 2),
@@ -696,10 +1403,12 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
         isBusy: isBusy,
         enabled: canPlayOrResume,
         reduceMotion: reduceMotion,
-        onPressed: () => _playFallbackOrToggle(pb),
+        onPressed: () => isExternal
+            ? unawaited(model.externalPlayPause())
+            : _playFallbackOrToggle(pb),
       ),
       const SizedBox(width: 2),
-      if (isOnDemand)
+      if (!isExternal && isOnDemand)
         IconButton(
           tooltip: tr('Forward 30s'),
           constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
@@ -708,9 +1417,13 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
         )
       else
         IconButton(
-          tooltip: tr('Next station'),
+          tooltip: isExternal
+              ? tr('Next track')
+              : tr('Next station'),
           constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
-          onPressed: () => unawaited(model.stepStation(1)),
+          onPressed: () => unawaited(
+            isExternal ? model.externalNext() : model.stepStation(1),
+          ),
           icon: const Icon(Icons.skip_next_rounded, size: 20),
         ),
       IconButton(
@@ -809,7 +1522,7 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
         decoration: BoxDecoration(
           // Use surfaceContainerLow so Maprisma's withWindowAlpha keeps the
           // hero card translucent in Glassy / Transparent desktop modes.
-          color: pb.isActive
+          color: (pb.isActive || isPlaying)
               ? Color.lerp(
                   scheme.surfaceContainerLow,
                   scheme.primaryContainer,
@@ -818,13 +1531,13 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
               : scheme.surfaceContainerLow,
           borderRadius: BorderRadius.circular(cardRadius),
           border: Border.all(
-            color: pb.status == PlaybackStatus.error
+            color: !isExternal && pb.status == PlaybackStatus.error
                 ? scheme.error.withValues(alpha: 0.6)
-                : (pb.isActive
+                : ((pb.isActive || isPlaying)
                       ? scheme.primary.withValues(alpha: 0.42)
                       : scheme.outlineVariant.withValues(alpha: 0.75)),
           ),
-          boxShadow: pb.isActive
+          boxShadow: (pb.isActive || isPlaying) && !reduceMotion
               ? [
                   BoxShadow(
                     color: scheme.primary.withValues(alpha: 0.10),
@@ -842,7 +1555,24 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
                 ExcludeSemantics(
                   child: AnimatedSwitcher(
                     duration: animDuration,
-                    child: isOnDemand
+                    child: isExternal
+                        ? Container(
+                            key: const ValueKey('art-external'),
+                            width: 48,
+                            height: 48,
+                            decoration: BoxDecoration(
+                              color: scheme.primaryContainer,
+                              borderRadius: BorderRadius.circular(
+                                controlRadius,
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.music_note_rounded,
+                              color: scheme.onPrimaryContainer,
+                              size: 24,
+                            ),
+                          )
+                        : (isOnDemand
                         ? Container(
                             key: const ValueKey('art-podcast'),
                             width: 48,
@@ -881,13 +1611,12 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
                                     color: scheme.onSurfaceVariant,
                                     size: 22,
                                   ),
-                                )),
+                                ))),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: MergeSemantics(
-                    child: AnimatedSwitcher(
+                  child: AnimatedSwitcher(
                       duration: animDuration,
                       transitionBuilder: (child, animation) {
                         if (reduceMotion) return child;
@@ -921,18 +1650,22 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
                                   vertical: 2,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: pb.isActive
+                                  color: (pb.isActive || isPlaying)
                                       ? scheme.primaryContainer
                                       : scheme.surfaceContainerHighest,
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: Text(
-                                  isOnDemand ? tr('PODCAST') : tr('LIVE'),
+                                  isExternal
+                                      ? ext.provider.label.toUpperCase()
+                                      : (isOnDemand
+                                            ? tr('PODCAST')
+                                            : tr('LIVE')),
                                   style: theme.textTheme.labelSmall?.copyWith(
                                     fontSize: 11,
                                     height: 1.0,
                                     fontWeight: FontWeight.w700,
-                                    color: pb.isActive
+                                    color: (pb.isActive || isPlaying)
                                         ? scheme.onPrimaryContainer
                                         : scheme.onSurfaceVariant,
                                   ),
@@ -1009,7 +1742,7 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
                           const SizedBox(height: 3),
                           InkWell(
                             borderRadius: BorderRadius.circular(4),
-                            onTap: !isOnDemand && st != null && widget.onCopyTrack != null
+                            onTap: !isExternal && !isOnDemand && st != null && widget.onCopyTrack != null
                                 ? widget.onCopyTrack
                                 : null,
                             child: Text(
@@ -1021,7 +1754,8 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
                               ),
                             ),
                           ),
-                          if (pb.status == PlaybackStatus.error &&
+                          if (!isExternal &&
+                              pb.status == PlaybackStatus.error &&
                               pb.errorMessage != null)
                             Semantics(
                               container: true,
@@ -1038,7 +1772,6 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
                         ],
                       ),
                     ),
-                  ),
                 ),
                 if (canFavorite)
                   _AnimatedFavButton(
@@ -1072,7 +1805,7 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
                   Expanded(child: volumeControl),
                 ],
               ),
-            if (isOnDemand && pb.durationSec > 0) ...[
+            if (!isExternal && isOnDemand && pb.durationSec > 0) ...[
               const SizedBox(height: 2),
               if (narrowTransport) ...[
                 seekSlider,
@@ -1510,11 +2243,11 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
     BuildContext context,
     ThemeData theme,
     ColorScheme scheme,
-    double controlRadius,
-  ) {
+    double controlRadius, {
+    required bool reduceMotion,
+  }) {
     final searching =
         widget.model.remoteSearching || widget.model.podcastSearching;
-    final reduceMotion = _reduceMotionOf(context);
 
     return TextField(
       key: const ValueKey('widget-search'),
@@ -1586,6 +2319,8 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
     final stCount = model.favorites.length;
     final extraSubs = _dedupedSubscribedShows().length;
     final podCount = model.favoritePodcasts.length + extraSubs;
+    final musicCount = model.streamingFavorites.length;
+    final playlistCount = model.audioPlaylists.length;
 
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
@@ -1596,7 +2331,9 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
             selected: _filter == _WidgetFilter.all,
             showCheckmark: false,
             materialTapTargetSize: MaterialTapTargetSize.padded,
-            label: Text('${tr('All')} (${stCount + model.favoritePodcasts.length})'),
+            label: Text(
+              '${tr('All')} (${stCount + model.favoritePodcasts.length + musicCount + playlistCount})',
+            ),
             onSelected: (_) => setState(() => _filter = _WidgetFilter.all),
           ),
           const SizedBox(width: 6),
@@ -1625,6 +2362,36 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
             onSelected: (_) =>
                 setState(() => _filter = _WidgetFilter.podcasts),
           ),
+          if (musicCount > 0) ...[
+            const SizedBox(width: 6),
+            ChoiceChip(
+              key: const ValueKey('widget-filter-music'),
+              selected: _filter == _WidgetFilter.music,
+              showCheckmark: false,
+              materialTapTargetSize: MaterialTapTargetSize.padded,
+              avatar: const ExcludeSemantics(
+                child: Icon(Icons.music_note_rounded, size: 15),
+              ),
+              label: Text('${tr('Music')} ($musicCount)'),
+              onSelected: (_) =>
+                  setState(() => _filter = _WidgetFilter.music),
+            ),
+          ],
+          if (playlistCount > 0) ...[
+            const SizedBox(width: 6),
+            ChoiceChip(
+              key: const ValueKey('widget-filter-playlists'),
+              selected: _filter == _WidgetFilter.playlists,
+              showCheckmark: false,
+              materialTapTargetSize: MaterialTapTargetSize.padded,
+              avatar: const ExcludeSemantics(
+                child: Icon(Icons.queue_music_rounded, size: 15),
+              ),
+              label: Text('${tr('Playlists')} ($playlistCount)'),
+              onSelected: (_) =>
+                  setState(() => _filter = _WidgetFilter.playlists),
+            ),
+          ],
         ],
       ),
     );
@@ -1640,30 +2407,99 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
   }) {
     final model = widget.model;
     final scheduleByStation = _nextScheduleByStation();
-    final stations = _filter == _WidgetFilter.podcasts
-        ? const <RadioStation>[]
-        : model.favorites;
-    final favPodcasts = _filter == _WidgetFilter.stations
-        ? const <PodcastShow>[]
-        : model.favoritePodcasts;
+    final stations =
+        (_filter == _WidgetFilter.podcasts ||
+                _filter == _WidgetFilter.music ||
+                _filter == _WidgetFilter.playlists)
+            ? const <RadioStation>[]
+            : model.favorites;
+    final favPodcasts =
+        (_filter == _WidgetFilter.stations ||
+                _filter == _WidgetFilter.music ||
+                _filter == _WidgetFilter.playlists)
+            ? const <PodcastShow>[]
+            : model.favoritePodcasts;
     final extraSubs = _filter == _WidgetFilter.podcasts
         ? _dedupedSubscribedShows()
         : const <PodcastShow>[];
-    final resumable = _filter == _WidgetFilter.stations
-        ? const <PodcastProgress>[]
-        : [
-            for (final r in model.resumableEpisodes)
-              if (r.toContribution() != null) r,
-          ].take(4).toList();
+    final resumable =
+        (_filter == _WidgetFilter.stations ||
+                _filter == _WidgetFilter.music ||
+                _filter == _WidgetFilter.playlists)
+            ? const <PodcastProgress>[]
+            : [
+                for (final r in model.resumableEpisodes)
+                  if (r.toContribution() != null) r,
+              ].take(4).toList();
+    final streamingFavs =
+        (_filter == _WidgetFilter.all || _filter == _WidgetFilter.music)
+            ? model.streamingFavorites
+            : const <StreamingItem>[];
+    final playlists =
+        (_filter == _WidgetFilter.all || _filter == _WidgetFilter.playlists)
+            ? model.audioPlaylists
+            : const <AudioPlaylist>[];
 
     if (stations.isEmpty &&
         favPodcasts.isEmpty &&
         extraSubs.isEmpty &&
-        resumable.isEmpty) {
+        resumable.isEmpty &&
+        streamingFavs.isEmpty &&
+        playlists.isEmpty) {
       return null;
     }
 
     final items = <Widget>[];
+    if (playlists.isNotEmpty) {
+      items.add(_sectionHeader(theme, scheme, tr('Playlists')));
+      for (final pl in playlists) {
+        final isActive = model.activePlaylistId == pl.id;
+        items.add(
+          ListTile(
+            key: ValueKey('widget-playlist-${pl.id}'),
+            dense: true,
+            selected: isActive,
+            leading: Icon(
+              isActive
+                  ? Icons.playlist_play_rounded
+                  : Icons.queue_music_rounded,
+              size: 18,
+              color: isActive ? scheme.primary : null,
+            ),
+            title: Text(pl.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(
+              trf('{0} items', [pl.items.length]),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.play_arrow_rounded, size: 18),
+            onTap: pl.items.isEmpty
+                ? null
+                : () => unawaited(model.playPlaylist(pl.id)),
+          ),
+        );
+      }
+    }
+    if (streamingFavs.isNotEmpty) {
+      items.add(_sectionHeader(theme, scheme, tr('Music')));
+      for (final s in streamingFavs) {
+        items.add(
+          ListTile(
+            key: ValueKey('widget-stream-fav-${s.id}'),
+            dense: true,
+            leading: const Icon(Icons.music_note_rounded, size: 18),
+            title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(
+              s.subtitle.isNotEmpty ? '${s.provider.label} · ${s.subtitle}' : s.provider.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.play_arrow_rounded, size: 18),
+            onTap: () => unawaited(model.playStreamingItem(s)),
+          ),
+        );
+      }
+    }
     if (resumable.isNotEmpty) {
       items.add(_sectionHeader(theme, scheme, tr('Continue listening')));
       for (final prog in resumable) {
@@ -1745,6 +2581,8 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
     final title = switch (_filter) {
       _WidgetFilter.stations => tr('No favorite stations yet'),
       _WidgetFilter.podcasts => tr('No favorite podcasts yet'),
+      _WidgetFilter.music => tr('No favorite music yet'),
+      _WidgetFilter.playlists => tr('No playlists yet'),
       _WidgetFilter.all => tr('No favorites yet'),
     };
     return Center(
@@ -1827,6 +2665,13 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
             p.author.toLowerCase().contains(qLower))
           p,
     ];
+    final favMusic = [
+      for (final m in model.streamingFavorites)
+        if (m.title.toLowerCase().contains(qLower) ||
+            m.subtitle.toLowerCase().contains(qLower) ||
+            m.provider.label.toLowerCase().contains(qLower))
+          m,
+    ];
     final favIds = {for (final st in favStations) st.uuid};
     final favPodIds = {for (final p in favPodcasts) p.id};
     final dirStations = model.filteredStations
@@ -1841,6 +2686,7 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
 
     if (favStations.isEmpty &&
         favPodcasts.isEmpty &&
+        favMusic.isEmpty &&
         dirStations.isEmpty &&
         podResults.isEmpty &&
         podEpisodes.isEmpty) {
@@ -1848,8 +2694,22 @@ class _WidgetPlayerViewState extends State<WidgetPlayerView> {
     }
 
     return [
-      if (favStations.isNotEmpty || favPodcasts.isNotEmpty) ...[
+      if (favStations.isNotEmpty || favPodcasts.isNotEmpty || favMusic.isNotEmpty) ...[
         _sectionHeader(theme, scheme, tr('Favorites')),
+        for (final m in favMusic)
+          ListTile(
+            key: ValueKey('widget-search-stream-${m.id}'),
+            dense: true,
+            leading: const Icon(Icons.music_note_rounded, size: 18),
+            title: Text(m.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(
+              m.subtitle.isNotEmpty ? '${m.provider.label} · ${m.subtitle}' : m.provider.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.play_arrow_rounded, size: 18),
+            onTap: () => unawaited(model.playStreamingItem(m)),
+          ),
         for (final st in favStations)
           _buildStationTile(
             context,
@@ -2746,6 +3606,7 @@ class _TactilePlayButton extends StatefulWidget {
     required this.enabled,
     required this.reduceMotion,
     required this.onPressed,
+    this.size = 44.0,
   });
 
   final bool isPlaying;
@@ -2753,6 +3614,7 @@ class _TactilePlayButton extends StatefulWidget {
   final bool enabled;
   final bool reduceMotion;
   final VoidCallback onPressed;
+  final double size;
 
   @override
   State<_TactilePlayButton> createState() => _TactilePlayButtonState();
@@ -2790,8 +3652,10 @@ class _TactilePlayButtonState extends State<_TactilePlayButton> {
           onPressed: widget.enabled ? widget.onPressed : null,
           style: IconButton.styleFrom(
             shape: const CircleBorder(),
-            minimumSize: const Size(44, 44),
-            fixedSize: const Size(44, 44),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            minimumSize: Size(widget.size, widget.size),
+            fixedSize: Size(widget.size, widget.size),
+            padding: EdgeInsets.zero,
           ),
           icon: AnimatedSwitcher(
             duration: widget.reduceMotion

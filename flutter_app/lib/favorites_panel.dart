@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
+import 'playlists_panel.dart';
 import 'radio_model.dart';
+import 'schedule_editor.dart';
 import 'scroll_row.dart';
 import 'station_badge.dart';
 import 'station_menu.dart';
@@ -26,6 +30,7 @@ class FavoritesPanel extends StatefulWidget {
     this.onSyncEarthRadioMap,
     this.onPlayContribution,
     this.onClearQueueWithUndo,
+    this.onAskAiPlaylists,
     this.onClose,
     required this.onRemoved,
     this.width = 288,
@@ -50,6 +55,7 @@ class FavoritesPanel extends StatefulWidget {
   final VoidCallback? onSyncEarthRadioMap;
   final void Function(AudioContribution contribution)? onPlayContribution;
   final VoidCallback? onClearQueueWithUndo;
+  final VoidCallback? onAskAiPlaylists;
   final VoidCallback? onClose;
   final void Function(int index, RadioStation station) onRemoved;
   final double? width;
@@ -65,7 +71,7 @@ class FavoritesPanel extends StatefulWidget {
   State<FavoritesPanel> createState() => _FavoritesPanelState();
 }
 
-enum _RailTab { favorites, continueListening, recent, songs, queue }
+enum _RailTab { favorites, continueListening, playlists, recent, songs, queue }
 
 /// Rename dialog for a favorite (station menu "Rename…" in any list).
 Future<void> showRenameFavoriteDialog(
@@ -140,8 +146,13 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
     final favPodcasts = activeGroup.isEmpty
         ? widget.model.filteredFavoritePodcasts
         : const <PodcastShow>[];
+    final favStreaming = activeGroup.isEmpty
+        ? widget.model.filteredStreamingFavorites
+        : const <StreamingItem>[];
     final total =
-        widget.model.favorites.length + widget.model.favoritePodcasts.length;
+        widget.model.favorites.length +
+        widget.model.favoritePodcasts.length +
+        widget.model.streamingFavorites.length;
     final history = widget.model.history;
     final songs = widget.model.songLog;
     final queue = widget.model.topicQueue;
@@ -227,6 +238,11 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                             key: const ValueKey('library-tab-continue'),
                           ),
                         segTab(
+                          _RailTab.playlists,
+                          tr('Playlists'),
+                          key: const ValueKey('rail-tab-playlists'),
+                        ),
+                        segTab(
                           _RailTab.recent,
                           tr('Recent'),
                           key: const ValueKey('rail-tab-recent'),
@@ -269,6 +285,9 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                       _RailTab.favorites => trf('{0} favorites', [total]),
                       _RailTab.continueListening => trf('{0} unfinished', [
                         resumable.length,
+                      ]),
+                      _RailTab.playlists => trf('{0} playlists', [
+                        widget.model.audioPlaylists.length,
                       ]),
                       _RailTab.recent => trf('{0} recent', [history.length]),
                       _RailTab.songs => trf('{0} songs', [songs.length]),
@@ -462,7 +481,12 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
 
           // Favorites / Continue / Recent / Songs / Queue list
           Expanded(
-            child: _tab == _RailTab.continueListening
+            child: _tab == _RailTab.playlists
+                ? PlaylistsPanel(
+                    model: widget.model,
+                    onAskAiPlaylists: widget.onAskAiPlaylists,
+                  )
+                : _tab == _RailTab.continueListening
                 ? (resumable.isEmpty
                       ? Center(
                           child: Padding(
@@ -621,7 +645,7 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                         ))
                 : total == 0
                 ? _EmptyFavorites(scheme: scheme, theme: theme)
-                : (favorites.isEmpty && favPodcasts.isEmpty)
+                : (favorites.isEmpty && favPodcasts.isEmpty && favStreaming.isEmpty)
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.all(20),
@@ -799,6 +823,148 @@ class _FavoritesPanelState extends State<FavoritesPanel> {
                                   ),
                                   onTap: () => widget.model
                                       .playFavoritePodcast(show),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (favStreaming.isNotEmpty) ...[
+                        if (favorites.isNotEmpty || favPodcasts.isNotEmpty)
+                          Divider(height: 1, color: scheme.outlineVariant),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.music_note_rounded,
+                                size: 14,
+                                color: scheme.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                tr('Music'),
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Expanded(
+                          flex: (favorites.isEmpty && favPodcasts.isEmpty) ? 1 : 0,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight:
+                                  (favorites.isEmpty && favPodcasts.isEmpty)
+                                      ? 10000
+                                      : 180,
+                            ),
+                            child: ListView.builder(
+                              shrinkWrap:
+                                  favorites.isNotEmpty || favPodcasts.isNotEmpty,
+                              padding: const EdgeInsets.only(bottom: 6),
+                              itemCount: favStreaming.length,
+                              itemBuilder: (ctx, i) {
+                                final item = favStreaming[i];
+                                return ListTile(
+                                  key: ValueKey('fav-stream-${item.id}'),
+                                  dense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  leading: Icon(switch (item.provider) {
+                                    StreamingProvider.spotify =>
+                                      Icons.graphic_eq_rounded,
+                                    StreamingProvider.appleMusic =>
+                                      Icons.album_rounded,
+                                    StreamingProvider.amazonMusic =>
+                                      Icons.music_video_rounded,
+                                    StreamingProvider.mpris =>
+                                      Icons.music_note_rounded,
+                                  }, size: 18),
+                                  title: Text(
+                                    item.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  subtitle: Text(
+                                    item.subtitle.isNotEmpty
+                                        ? '${item.provider.label} · ${item.subtitle}'
+                                        : item.provider.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        icon: const Icon(
+                                          Icons.schedule_rounded,
+                                          size: 16,
+                                        ),
+                                        tooltip: tr('Schedule a start'),
+                                        onPressed: () => unawaited(
+                                          showScheduleEditor(
+                                            ctx,
+                                            widget.model,
+                                            streamingItem: item,
+                                          ),
+                                        ),
+                                      ),
+                                      IconButton(
+                                        icon: const Icon(
+                                          Icons.close_rounded,
+                                          size: 16,
+                                        ),
+                                        tooltip: tr('Remove from favorites'),
+                                        onPressed: () {
+                                          final ok = widget.model
+                                              .removeStreamingFavorite(item.id);
+                                          if (!ok) {
+                                            ScaffoldMessenger.maybeOf(context)
+                                              ?..hideCurrentSnackBar()
+                                              ..showSnackBar(
+                                                SnackBar(
+                                                  content: Text(
+                                                    widget.model.services
+                                                            .streamingFavorites
+                                                            .lastError ??
+                                                        tr(
+                                                          'Could not save the setting.',
+                                                        ),
+                                                  ),
+                                                ),
+                                              );
+                                            return;
+                                          }
+                                          ScaffoldMessenger.maybeOf(context)
+                                            ?..hideCurrentSnackBar()
+                                            ..showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  trf(
+                                                    'Removed {0} from favorites',
+                                                    [item.title],
+                                                  ),
+                                                ),
+                                                action: SnackBarAction(
+                                                  label: tr('Undo'),
+                                                  onPressed: () => widget.model
+                                                      .addStreamingFavorite(
+                                                        item,
+                                                      ),
+                                                ),
+                                              ),
+                                            );
+                                        },
+                                      ),
+                                    ],
+                                  ),
+                                  onTap: () => unawaited(
+                                    widget.model.playStreamingItem(item),
+                                  ),
                                 );
                               },
                             ),

@@ -204,11 +204,11 @@ void main() {
   testWidgets('open: a second start\'s words go to the window (--page settings)', (tester) async {
     final window = FakeWindowChannel();
     await open(tester, window);
-    expect(find.byKey(const ValueKey('settings-hide-map')), findsNothing);
+    expect(find.byKey(const ValueKey('settings-default-view')), findsNothing);
     expect(await window.send('open', ['--page', 'settings']), isNull);
     await tester.pump(const Duration(milliseconds: 50));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.byKey(const ValueKey('settings-hide-map')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings-default-view')), findsOneWidget);
   });
 
   testWidgets('close-request while a station plays: the window only hides, playback goes on', (tester) async {

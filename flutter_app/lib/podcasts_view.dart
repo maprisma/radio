@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 
+import 'playlists_panel.dart';
 import 'radio_model.dart';
 
 /// Dedicated Podcasts workspace: search podcast shows or topic episodes,
@@ -83,7 +84,7 @@ class _PodcastsViewState extends State<PodcastsView> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           key: const ValueKey('podcast-add-rss-dialog'),
-          title: Text(tr('Add RSS feed')),
+          title: Text(tr('Add RSS or Apple Podcasts URL')),
           content: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
             child: TextField(
@@ -91,8 +92,8 @@ class _PodcastsViewState extends State<PodcastsView> {
               controller: ctrl,
               autofocus: true,
               decoration: InputDecoration(
-                labelText: tr('HTTPS RSS feed URL'),
-                hintText: 'https://example.org/feed.xml',
+                labelText: tr('HTTPS RSS or podcasts.apple.com URL'),
+                hintText: 'https://podcasts.apple.com/… or https://example.org/feed.xml',
                 errorText: error,
               ),
               onSubmitted: (_) {
@@ -900,9 +901,20 @@ class _PodcastsViewState extends State<PodcastsView> {
                   ),
                 ),
               IconButton(
+                tooltip: tr('Add to playlist'),
+                icon: Icon(
+                  Icons.playlist_add_rounded,
+                  size: 18,
+                  color: scheme.onSurfaceVariant,
+                ),
+                onPressed: () => unawaited(
+                  showAddToPlaylistDialog(context, model, contribution: ep),
+                ),
+              ),
+              IconButton(
                 tooltip: queued ? tr('Remove from queue') : tr('Add to queue'),
                 icon: Icon(
-                  queued ? Icons.playlist_add_check_rounded : Icons.playlist_add_rounded,
+                  queued ? Icons.queue_music_rounded : Icons.add_to_queue_rounded,
                   size: 18,
                   color: queued ? scheme.primary : scheme.onSurfaceVariant,
                 ),

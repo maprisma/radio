@@ -14,18 +14,33 @@ Future<ScheduleEntry?> showScheduleEditor(
   BuildContext context,
   RadioModel model, {
   RadioStation? station,
+  StreamingItem? streamingItem,
   ScheduleEntry? entry,
   ScheduleEntry? prefill,
 }) => showDialog<ScheduleEntry>(
   context: context,
-  builder: (_) => ScheduleEditorDialog(model: model, station: station, entry: entry, prefill: prefill),
+  builder: (_) => ScheduleEditorDialog(
+    model: model,
+    station: station,
+    streamingItem: streamingItem,
+    entry: entry,
+    prefill: prefill,
+  ),
 );
 
 class ScheduleEditorDialog extends StatefulWidget {
-  const ScheduleEditorDialog({super.key, required this.model, this.station, this.entry, this.prefill});
+  const ScheduleEditorDialog({
+    super.key,
+    required this.model,
+    this.station,
+    this.streamingItem,
+    this.entry,
+    this.prefill,
+  });
 
   final RadioModel model;
   final RadioStation? station;
+  final StreamingItem? streamingItem;
 
   /// The start being edited (saved in place).
   final ScheduleEntry? entry;
@@ -37,9 +52,22 @@ class ScheduleEditorDialog extends StatefulWidget {
   State<ScheduleEditorDialog> createState() => _ScheduleEditorDialogState();
 }
 
+enum _ScheduleTargetMode { radio, streaming }
+
 class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
   ScheduleEntry? get _seed => widget.entry ?? widget.prefill;
-  late RadioStation? _station = _seed?.station ?? widget.station;
+  late _ScheduleTargetMode _targetMode = (_seed?.isStreaming == true || widget.streamingItem != null)
+      ? _ScheduleTargetMode.streaming
+      : _ScheduleTargetMode.radio;
+  late RadioStation? _station = widget.streamingItem != null
+      ? streamingPlaceholderStation(widget.streamingItem!)
+      : (_seed?.station ?? widget.station);
+  late String? _streamingUri =
+      widget.streamingItem?.uri ?? _seed?.streamingUri;
+  late String? _streamingTitle =
+      widget.streamingItem?.title ?? _seed?.streamingTitle;
+  late String? _streamingProvider =
+      widget.streamingItem?.provider.wire ?? _seed?.streamingProvider;
   late ScheduleRepeat _repeat = _seed?.rule.kind ?? ScheduleRepeat.once;
   late Set<int> _days = {...?_seed?.rule.daysOfWeek};
   late DateTime _date; // local wall date (UTC fields)
@@ -110,11 +138,20 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
 
   /// The validation message, or null when the start can be saved.
   String? get _problem {
-    if (_station == null) return tr('Choose a station.');
+    if (_targetMode == _ScheduleTargetMode.streaming) {
+      if (_streamingUri == null || _streamingUri!.isEmpty) {
+        return tr('Choose a music item.');
+      }
+    } else if (_station == null) {
+      return tr('Choose a station.');
+    }
     if (_repeat == ScheduleRepeat.weekly && _days.isEmpty) {
       return tr('Pick at least one day.');
     }
-    if (_stopPreset == -1) {
+    final supportsAutoStop =
+        _targetMode != _ScheduleTargetMode.streaming ||
+        _streamingProvider == StreamingProvider.spotify.wire;
+    if (supportsAutoStop && _stopPreset == -1) {
       final v = int.tryParse(_customStop.text.trim());
       if (v == null || v < 1 || v > maxScheduleDurationMin) {
         return trf('Enter 1 to {0} minutes.', [maxScheduleDurationMin]);
@@ -131,11 +168,29 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
       a.length == b.length && {...a}.containsAll(b);
 
   ScheduleEntry? _preview() {
-    final st = _station;
-    if (st == null || _problem != null) return null;
+    if (_problem != null) return null;
+    final st = _targetMode == _ScheduleTargetMode.streaming
+        ? (_station ??
+              streamingPlaceholderStation(
+                StreamingItem(
+                  id: _streamingUri ?? '',
+                  provider:
+                      StreamingProvider.fromWire(_streamingProvider) ??
+                      StreamingProvider.mpris,
+                  kind: StreamingItemKind.url,
+                  title: _streamingTitle ?? tr('Music'),
+                  uri: _streamingUri ?? '',
+                ),
+              ))
+        : _station;
+    if (st == null) return null;
     final rule = _rule;
     final base = widget.entry;
     final next = rule.nextAfter(model.scheduleNow, zone);
+    final supportsAutoStop =
+        _targetMode != _ScheduleTargetMode.streaming ||
+        _streamingProvider == StreamingProvider.spotify.wire;
+    final effectiveDuration = supportsAutoStop ? _durationMin : 0;
     if (base != null) {
       // another station or start time: the start no longer belongs to its programme
       final b = base.rule;
@@ -149,9 +204,13 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
         station: st,
         rule: rule,
         label: _label.text,
-        durationMin: _durationMin,
+        durationMin: effectiveDuration,
         enabled: true,
         nextFireEpoch: next,
+        streamingUri: _targetMode == _ScheduleTargetMode.streaming ? _streamingUri : null,
+        streamingTitle: _targetMode == _ScheduleTargetMode.streaming ? _streamingTitle : null,
+        streamingProvider: _targetMode == _ScheduleTargetMode.streaming ? _streamingProvider : null,
+        clearStreaming: _targetMode != _ScheduleTargetMode.streaming,
       );
     }
     return model
@@ -159,8 +218,11 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
           station: st,
           rule: rule,
           label: _label.text,
-          durationMin: _durationMin,
+          durationMin: effectiveDuration,
           source: widget.prefill?.source ?? ScheduleSource.manual,
+          streamingUri: _targetMode == _ScheduleTargetMode.streaming ? _streamingUri : null,
+          streamingTitle: _targetMode == _ScheduleTargetMode.streaming ? _streamingTitle : null,
+          streamingProvider: _targetMode == _ScheduleTargetMode.streaming ? _streamingProvider : null,
         )
         .copyWith(nextFireEpoch: next);
   }
@@ -225,6 +287,127 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
   }
 
   Widget _stationPicker(ThemeData theme) {
+    final hasStreamingFavs = model.streamingFavorites.isNotEmpty || _streamingUri != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (hasStreamingFavs) ...[
+          Wrap(
+            spacing: 6,
+            children: [
+              ChoiceChip(
+                key: const ValueKey('schedule-mode-radio'),
+                label: Text(tr('Radio & Podcasts')),
+                selected: _targetMode == _ScheduleTargetMode.radio,
+                onSelected: (_) => setState(() {
+                  _targetMode = _ScheduleTargetMode.radio;
+                  if (_station?.uuid.startsWith('streaming:') == true) {
+                    _station = null;
+                  }
+                }),
+              ),
+              ChoiceChip(
+                key: const ValueKey('schedule-mode-streaming'),
+                label: Text(tr('Music')),
+                selected: _targetMode == _ScheduleTargetMode.streaming,
+                onSelected: (_) => setState(() {
+                  _targetMode = _ScheduleTargetMode.streaming;
+                }),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (_targetMode == _ScheduleTargetMode.streaming)
+          _streamingPicker(theme)
+        else
+          _radioAndPodcastPicker(theme),
+      ],
+    );
+  }
+
+  Widget _streamingPicker(ThemeData theme) {
+    if (_streamingUri != null && _streamingUri!.isNotEmpty) {
+      return ListTile(
+        key: const ValueKey('schedule-streaming-selected'),
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.music_note_rounded),
+        title: Text(
+          _streamingTitle ?? _streamingUri!,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: _streamingProvider != null
+            ? Text(
+                StreamingProvider.fromWire(_streamingProvider)?.label ?? _streamingProvider!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              )
+            : null,
+        trailing: TextButton(
+          onPressed: () => setState(() {
+            _streamingUri = null;
+            _streamingTitle = null;
+            _streamingProvider = null;
+            _station = null;
+          }),
+          child: Text(tr('Change')),
+        ),
+      );
+    }
+    final q = normalizeSearchText(_search.text);
+    final items = [
+      for (final item in model.streamingFavorites)
+        if (q.isEmpty ||
+            normalizeSearchText('${item.title} ${item.subtitle} ${item.provider.label}')
+                .contains(q))
+          item,
+    ].take(8).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          key: const ValueKey('schedule-streaming-search'),
+          controller: _search,
+          decoration: InputDecoration(
+            labelText: tr('Music'),
+            hintText: tr('Search favorited playlists, tracks, or links'),
+            prefixIcon: const Icon(Icons.search_rounded, size: 18),
+          ),
+          onChanged: (_) => setState(() {}),
+        ),
+        for (final item in items)
+          ListTile(
+            key: ValueKey('schedule-pick-stream-${item.id}'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.music_note_rounded, size: 18),
+            title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(
+              item.subtitle.isNotEmpty ? '${item.provider.label} · ${item.subtitle}' : item.provider.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            onTap: () => setState(() {
+              _streamingUri = item.uri;
+              _streamingTitle = item.title;
+              _streamingProvider = item.provider.wire;
+              _station = streamingPlaceholderStation(item);
+            }),
+          ),
+        if (items.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              tr('Favorite items in the Music tab to schedule them here.'),
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _radioAndPodcastPicker(ThemeData theme) {
     final st = _station;
     if (st != null) {
       return ListTile(
@@ -242,6 +425,11 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
       );
     }
     final list = _candidates();
+    final q = normalizeSearchText(_search.text);
+    final podList = [
+      for (final p in model.favoritePodcasts)
+        if (q.isEmpty || normalizeSearchText('${p.title} ${p.author}').contains(q)) p,
+    ].take(4).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -267,7 +455,26 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
                 : Text(s.locationLabel, maxLines: 1, overflow: TextOverflow.ellipsis),
             onTap: () => setState(() => _station = s),
           ),
-        if (list.isEmpty)
+        for (final p in podList)
+          ListTile(
+            key: ValueKey('schedule-pick-podcast-${p.id}'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.podcasts_rounded, size: 18),
+            title: Text(p.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: p.author.isEmpty
+                ? null
+                : Text(p.author, maxLines: 1, overflow: TextOverflow.ellipsis),
+            onTap: () => setState(() {
+              _station = RadioStation(
+                uuid: 'podcast:${p.id}',
+                name: p.title,
+                streamUrl: p.feedUrl,
+                country: p.author,
+              );
+            }),
+          ),
+        if (list.isEmpty && podList.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Text(
@@ -389,8 +596,18 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
               const SizedBox(height: 12),
               DropdownButtonFormField<int>(
                 key: const ValueKey('schedule-stop'),
-                initialValue: _stopPreset,
-                decoration: InputDecoration(labelText: tr('Stop after')),
+                initialValue:
+                    (_targetMode == _ScheduleTargetMode.streaming &&
+                            _streamingProvider != StreamingProvider.spotify.wire)
+                        ? 0
+                        : _stopPreset,
+                decoration: InputDecoration(
+                  labelText: tr('Stop after'),
+                  helperText: (_targetMode == _ScheduleTargetMode.streaming &&
+                          _streamingProvider != StreamingProvider.spotify.wire)
+                      ? tr('Automatic stop is only supported for radio and Spotify Connect.')
+                      : null,
+                ),
                 items: [
                   for (final m in scheduleStopPresets)
                     DropdownMenuItem(
@@ -402,7 +619,10 @@ class _ScheduleEditorDialogState extends State<ScheduleEditorDialog> {
                       }),
                     ),
                 ],
-                onChanged: (v) => setState(() => _stopPreset = v ?? 0),
+                onChanged: (_targetMode == _ScheduleTargetMode.streaming &&
+                        _streamingProvider != StreamingProvider.spotify.wire)
+                    ? null
+                    : (v) => setState(() => _stopPreset = v ?? 0),
               ),
               if (_stopPreset == -1)
                 TextField(
