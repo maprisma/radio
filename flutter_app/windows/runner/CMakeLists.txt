@@ -32,7 +32,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
 # Separate C++/WinRT helper library (built with C++ exceptions enabled).
 add_library(smtc_bridge STATIC "smtc_bridge.cpp")
-target_compile_features(smtc_bridge PUBLIC cxx_std_17)
+target_compile_features(smtc_bridge PRIVATE cxx_std_20)
 target_compile_options(smtc_bridge PRIVATE /EHsc)
 target_compile_definitions(smtc_bridge PRIVATE "NOMINMAX" "UNICODE" "_UNICODE")
 target_link_libraries(smtc_bridge PRIVATE "windowsapp.lib")
