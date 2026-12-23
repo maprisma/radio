@@ -47,7 +47,7 @@
 - **Podcasts & RSS Subscriptions**: Search shows or episodes directly by topic across the free directory, or paste any public HTTPS RSS feed URL. Automatic per-episode playback resume shared across search and RSS feeds.
 - **Topic Knowledge Pools & Timed Listening Planner**: Group topic keywords (e.g. *AI & Local LLMs*, *Science & Space*, *World Politics*, *History & Culture*), subscribed podcasts, and optional YouTube channels into themed pools, filter by length, and preview a 30 / 60 / 90-minute listening session (capped to free queue slots) with **Add to Up Next** or **Play now** and instant Undo.
 - **Optional YouTube Audio (`yt-dlp`, opt-in)**: Off by default. When enabled in Settings, follow public YouTube channels via native Atom feeds (no Google API key) and listen audio-only through hardened `yt-dlp` + the local `StreamRelay` + `mpv`. Settings checks `$PATH` automatically and provides copyable install commands for Arch/CachyOS, Fedora, Debian/Ubuntu, and pipx.
-- **Opt-in Live Radio & Podcast Translation**: Translate live radio stations and podcasts between selectable language pairs (e.g. *Auto-detect* or *Japanese → English / German*) right from the persistent `Now Playing` bar and `LiveCaptionStrip` (available in Mini-player too, with Hide vs Stop vs Clear and clickable language picker). Reuses local Whisper GGML models shared with Maprisma Dictation (plus one-click multilingual model download in Settings) and supports any installed local LLM (`llama.cpp`, `Ollama`, `LM Studio`) or CLI/online AI agent (`Antigravity`, `Pi`, `Claude Code`, `Gemini CLI`), with a live caption strip and copyable Markdown transcript.
+- **Opt-in Live Radio & Podcast Translation**: Translate live radio stations and podcasts between selectable language pairs (e.g. *Auto-detect* or *Japanese → English / German*) right from the persistent `Now Playing` bar and `LiveCaptionStrip` (with Hide vs Stop vs Clear and clickable language picker). Reuses local Whisper GGML models shared with Maprisma Dictation (plus one-click multilingual model download in Settings) and supports any installed local LLM (`llama.cpp`, `Ollama`, `LM Studio`) or CLI/online AI agent (`Antigravity`, `Pi`, `Claude Code`, `Gemini CLI`), with a live caption strip and copyable Markdown transcript.
 - **Built-in Help & Guide (`F1` / `?`)**: Clear feature guide and keyboard shortcuts in all 8 built-in languages (`en, de, fr, es, it, pt, nl, pl`).
 - **Global Radio Directory**: Powered by the community-maintained [Radio Browser API](https://www.radio-browser.info/) with mirror discovery/failover, atomic local disk caching, live remote search fallback, and a built-in starter list for instant/offline launch.
 - **Category Filters**: Filter both the 3D globe and station list instantaneously by genre (`All`, `News`, `Jazz`, `Rock`, `Pop`, `Classical`, `Electronic`, `Chill & Lo-Fi`, `Hip-Hop & Soul`, `Blues`, `Metal`, `Folk & Country`, `World & Latin`, `Talk & Culture`, `Sports`).
@@ -144,7 +144,7 @@ Saved favorites are never sent in the first four modes; in Programme & schedule 
 - `1`–`9` — Quick-play saved favorites 1–9
 - `Arrow keys` — Rotate globe / pan map
 - `+` / `-` / `0` / `Home` — Zoom in / out / reset view
-- `F1` / `?` — Open Help & Guide (exits Mini-player)
+- `F1` / `?` — Open Help & Guide (exits Widget Player)
 - `Esc` — Close topmost open layer (Help / Settings / Schedule / preview card / visible right panel / search), then hide window
 - `F12` — Save window screenshot to `~/Pictures/Maprisma Radio` and optionally attach a note (`.txt`)
 

@@ -1100,5 +1100,6 @@
   "{0} stations on globe": "{0} Sender auf dem Globus",
   "{0} stations · {1}": "{0} Sender · {1}",
   "{0} unfinished": "{0} offen",
-  "{0}: stations {1}/{2}…": "{0}: Sender {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: Sender {1}/{2}…",
+  "Choose whether to open the full workspace or the compact Widget player": "Wählen, ob der vollständige Arbeitsbereich oder der kompakte Widget-Player geöffnet wird"
 }

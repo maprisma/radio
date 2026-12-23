@@ -1100,5 +1100,6 @@
   "{0} stations on globe": "{0} zenders op de globe",
   "{0} stations · {1}": "{0} zenders · {1}",
   "{0} unfinished": "{0} bezig",
-  "{0}: stations {1}/{2}…": "{0}: zenders {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: zenders {1}/{2}…",
+  "Choose whether to open the full workspace or the compact Widget player": "Kies of de volledige werkruimte of de compacte widget-speler wordt geopend"
 }

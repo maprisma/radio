@@ -1100,5 +1100,6 @@
   "{0} stations on globe": "{0} stations sur le globe",
   "{0} stations · {1}": "{0} stations · {1}",
   "{0} unfinished": "{0} en cours",
-  "{0}: stations {1}/{2}…": "{0} : stations {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0} : stations {1}/{2}…",
+  "Choose whether to open the full workspace or the compact Widget player": "Choisir d’ouvrir l’espace complet ou le lecteur widget compact"
 }
