@@ -62,8 +62,8 @@ Future<void> main(List<String> args) async {
     final isSmall = startMode == 'small';
     final minW = isSmall ? 320 : 300;
     final minH = isSmall ? 360 : 110;
-    await appWindow.call('float', true).catchError((_) {});
     await appWindow.call('min_size', [minW, minH]).catchError((_) {});
+    await appWindow.call('float', true).catchError((_) {});
     final rawSize = settings['widget_size'];
     final w = rawSize is List && rawSize.length == 2 && rawSize[0] is num
         ? (rawSize[0] as num).round()

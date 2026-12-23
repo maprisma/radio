@@ -4,6 +4,7 @@
 #include "maprisma_window.h"
 #include "mpris.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <flutter_linux/flutter_linux.h>
 #ifdef GDK_WINDOWING_WAYLAND
@@ -34,6 +35,7 @@ struct _MyApplication {
   gboolean starting;
   gboolean hide_on_first_frame;
   gboolean floating;
+  gboolean mapped_floating;
   gboolean full_was_maximized;
   gboolean topmost;
   guint hypr_sync_timer;
@@ -191,6 +193,237 @@ static void hyprctl_dispatch(const gchar* dispatcher, const gchar* arg) {
   g_spawn_sync(nullptr, const_cast<gchar**>(argv), nullptr,
                static_cast<GSpawnFlags>(G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL),
                nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+}
+
+static gboolean on_cosmic() {
+  const gchar* current = g_getenv("XDG_CURRENT_DESKTOP");
+  if (current == nullptr || current[0] == '\0') return FALSE;
+  g_auto(GStrv) names = g_strsplit(current, ":", -1);
+  for (gchar** n = names; *n != nullptr; n++) {
+    if (g_ascii_strcasecmp(*n, "COSMIC") == 0) return TRUE;
+  }
+  return FALSE;
+}
+
+static const gchar* ron_skip_ws_and_comments(const gchar* p, gboolean* out_ok) {
+  while (*p != '\0') {
+    if (g_ascii_isspace(*p)) {
+      p++;
+      continue;
+    }
+    if (*p == '/' && p[1] == '/') {
+      p += 2;
+      while (*p != '\0' && *p != '\n') p++;
+      continue;
+    }
+    if (*p == '/' && p[1] == '*') {
+      p += 2;
+      gint cdepth = 1;
+      while (*p != '\0' && cdepth > 0) {
+        if (*p == '/' && p[1] == '*') {
+          cdepth++;
+          p += 2;
+        } else if (*p == '*' && p[1] == '/') {
+          cdepth--;
+          p += 2;
+        } else {
+          p++;
+        }
+      }
+      if (cdepth != 0) {
+        *out_ok = FALSE;
+        return p;
+      }
+      continue;
+    }
+    break;
+  }
+  return p;
+}
+
+static gboolean write_all_fd(int fd, const gchar* data, gsize len) {
+  gsize off = 0;
+  while (off < len) {
+    const ssize_t n = write(fd, data + off, len - off);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      return FALSE;
+    }
+    off += (gsize)n;
+  }
+  return TRUE;
+}
+
+// Register com.maprisma.Radio.Widget in COSMIC's tiling_exception_custom so that
+// cosmic-comp opens the widget player as a floating overlay even when autotile is on.
+// Preserves any existing user rules and leaves the file untouched if our appid is already listed
+// or if the file's top-level RON list structure cannot be safely established.
+static void ensure_cosmic_widget_floating_rule() {
+  if (!on_cosmic()) return;
+  const gchar* xdg = g_getenv("XDG_CONFIG_HOME");
+  g_autofree gchar* dir = (xdg != nullptr && xdg[0] == '/')
+      ? g_build_filename(xdg, "cosmic", "com.system76.CosmicSettings.WindowRules", "v1", nullptr)
+      : g_build_filename(g_get_home_dir(), ".config", "cosmic",
+                         "com.system76.CosmicSettings.WindowRules", "v1", nullptr);
+  g_autofree gchar* path = g_build_filename(dir, "tiling_exception_custom", nullptr);
+  static constexpr const gchar* kEntry =
+      "    (\n"
+      "        appid: \"com.maprisma.Radio.Widget\",\n"
+      "        title: \".*\",\n"
+      "        enabled: true,\n"
+      "    ),\n";
+
+  g_autofree gchar* existing = nullptr;
+  struct stat orig_st = {};
+  gboolean had_existing = FALSE;
+  const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd >= 0) {
+    if (fstat(fd, &orig_st) != 0 || !S_ISREG(orig_st.st_mode) || orig_st.st_size < 0 ||
+        orig_st.st_size > 256 * 1024) {
+      close(fd);
+      return;
+    }
+    had_existing = TRUE;
+    const gsize cap = (gsize)orig_st.st_size;
+    existing = (gchar*)g_malloc(cap + 1);
+    gsize total = 0;
+    while (total < cap) {
+      const ssize_t n = read(fd, existing + total, cap - total);
+      if (n < 0) {
+        if (errno == EINTR) continue;
+        close(fd);
+        return;
+      }
+      if (n == 0) break;
+      total += (gsize)n;
+    }
+    close(fd);
+    if (total != cap) return;
+    existing[total] = '\0';
+  } else if (errno != ENOENT) {
+    return;
+  }
+
+  g_autofree gchar* updated = nullptr;
+  if (existing != nullptr) {
+    // Require an unambiguous top-level RON list `[ ... ]` (only whitespace/comments before '['
+    // and after ']'), ignore comments/strings, and check actual `appid: "com.maprisma.Radio.Widget"`
+    // fields before deciding to insert.
+    gboolean ok = TRUE;
+    const gchar* p = ron_skip_ws_and_comments(existing, &ok);
+    if (!ok || *p != '[') return;
+    gint depth = 1;
+    const gchar* close_bracket = nullptr;
+    const gchar* last_sig_end = p + 1;
+    gchar last_sig_char = '[';
+    p++;
+    while (*p != '\0') {
+      p = ron_skip_ws_and_comments(p, &ok);
+      if (!ok) return;
+      if (*p == '\0') break;
+      if (*p == '"') {
+        const gchar* after = json_skip_string(p);
+        last_sig_char = '"';
+        last_sig_end = after;
+        p = after;
+        continue;
+      }
+      if (*p == '[') {
+        depth++;
+        last_sig_char = '[';
+        last_sig_end = p + 1;
+        p++;
+        continue;
+      }
+      if (*p == ']') {
+        depth--;
+        if (depth == 0) {
+          close_bracket = p;
+          p++;
+          break;
+        }
+        last_sig_char = ']';
+        last_sig_end = p + 1;
+        p++;
+        continue;
+      }
+      if (g_ascii_isalpha(*p) || *p == '_') {
+        const gchar* id_start = p;
+        while (g_ascii_isalnum(*p) || *p == '_') p++;
+        const gsize id_len = (gsize)(p - id_start);
+        last_sig_char = 'a';
+        last_sig_end = p;
+        if (id_len == 5 && strncmp(id_start, "appid", 5) == 0) {
+          const gchar* q = ron_skip_ws_and_comments(p, &ok);
+          if (!ok) return;
+          if (*q == ':') {
+            q = ron_skip_ws_and_comments(q + 1, &ok);
+            if (!ok) return;
+            if (*q == '"') {
+              const gchar* s_end = json_skip_string(q);
+              const gsize val_len = s_end >= q + 2 ? (gsize)(s_end - q - 2) : 0;
+              if (val_len == strlen(kWidgetAppId) &&
+                  strncmp(q + 1, kWidgetAppId, val_len) == 0) {
+                return;
+              }
+            }
+          }
+        }
+        continue;
+      }
+      last_sig_char = *p;
+      last_sig_end = p + 1;
+      p++;
+    }
+    if (depth != 0 || close_bracket == nullptr) return;
+    p = ron_skip_ws_and_comments(p, &ok);
+    if (!ok || *p != '\0') return;
+    if (last_sig_char != '[' && last_sig_char != ',') {
+      g_autofree gchar* before_comma = g_strndup(existing, (gsize)(last_sig_end - existing));
+      g_autofree gchar* between =
+          g_strndup(last_sig_end, (gsize)(close_bracket - last_sig_end));
+      updated = g_strdup_printf("%s,%s\n%s%s", before_comma, between, kEntry, close_bracket);
+    } else {
+      g_autofree gchar* prefix = g_strndup(existing, (gsize)(close_bracket - existing));
+      updated = g_strdup_printf("%s\n%s%s", prefix, kEntry, close_bracket);
+    }
+  } else {
+    updated = g_strdup_printf("[\n%s]\n", kEntry);
+  }
+
+  if (g_mkdir_with_parents(dir, 0700) != 0) return;
+  const gsize out_len = strlen(updated);
+  if (!had_existing) {
+    // Only create if still absent so we never clobber a concurrent writer.
+    const int new_fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (new_fd < 0) return;
+    const gboolean wrote = write_all_fd(new_fd, updated, out_len);
+    close(new_fd);
+    if (!wrote) g_unlink(path);
+    return;
+  }
+
+  g_autofree gchar* tmp_tmpl = g_build_filename(dir, ".tiling_exception_custom.XXXXXX", nullptr);
+  const int tmp_fd = g_mkstemp_full(tmp_tmpl, O_CLOEXEC, 0644);
+  if (tmp_fd < 0) return;
+  const gboolean wrote = write_all_fd(tmp_fd, updated, out_len);
+  close(tmp_fd);
+  if (!wrote) {
+    g_unlink(tmp_tmpl);
+    return;
+  }
+  struct stat cur_st = {};
+  if (lstat(path, &cur_st) != 0 || cur_st.st_dev != orig_st.st_dev ||
+      cur_st.st_ino != orig_st.st_ino || cur_st.st_size != orig_st.st_size ||
+      cur_st.st_mtim.tv_sec != orig_st.st_mtim.tv_sec ||
+      cur_st.st_mtim.tv_nsec != orig_st.st_mtim.tv_nsec) {
+    // Another writer modified the rules file since we read it; do not overwrite it.
+    g_unlink(tmp_tmpl);
+    return;
+  }
+  if (g_rename(tmp_tmpl, path) != 0) {
+    g_unlink(tmp_tmpl);
+  }
 }
 
 static void apply_wayland_app_id(GtkWindow* window, const gchar* app_id) {
@@ -379,6 +612,7 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) {
       const gboolean is_float = fl_value_get_bool(args);
       self->floating = is_float;
+      if (is_float) ensure_cosmic_widget_floating_rule();
       GtkWindow* window = main_window(g_application_get_default());
       if (window != nullptr) {
         if (is_float) {
@@ -391,7 +625,22 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
           gtk_window_maximize(window);
         }
       }
-      apply_wayland_app_id(window, is_float ? kWidgetAppId : APPLICATION_ID);
+      if (on_cosmic() && window != nullptr && gtk_widget_get_mapped(GTK_WIDGET(window)) &&
+          self->mapped_floating != is_float) {
+        // COSMIC evaluates tiling_exception_custom when an xdg_toplevel is mapped.
+        // Re-map the window with the updated Wayland app_id so cosmic-comp moves it
+        // cleanly between the tiling tree and the floating overlay layer.
+        gtk_widget_hide(GTK_WIDGET(window));
+        apply_wayland_app_id(window, is_float ? kWidgetAppId : APPLICATION_ID);
+        if (is_float) {
+          gtk_window_set_default_size(window, 380, 520);
+          gtk_window_resize(window, 380, 520);
+        }
+        gtk_widget_show(GTK_WIDGET(window));
+        gtk_window_present(window);
+      } else {
+        apply_wayland_app_id(window, is_float ? kWidgetAppId : APPLICATION_ID);
+      }
       if (maprisma_on_hyprland()) {
         g_autofree gchar* addr = nullptr;
         if (hyprctl_find_client(&addr, nullptr, nullptr)) {
@@ -503,6 +752,7 @@ static guint64 own_start_time() {
 static void window_mapped_cb(GtkWidget* widget, gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
   if (self != nullptr && GTK_IS_WINDOW(widget)) {
+    self->mapped_floating = self->floating;
     apply_wayland_app_id(GTK_WINDOW(widget),
                          self->floating ? kWidgetAppId : APPLICATION_ID);
     schedule_hypr_sync(self);
@@ -703,6 +953,7 @@ static gboolean my_application_local_command_line(GApplication* application,
   }
 
   self->floating = !force_full && (force_widget || settings_default_view_is_floating());
+  if (self->floating) ensure_cosmic_widget_floating_rule();
   g_set_prgname(self->floating ? kWidgetAppId : APPLICATION_ID);
   g_application_activate(application);
   *exit_status = 0;
@@ -730,6 +981,7 @@ static void toggle_widget_activated(GSimpleAction* action, GVariant* parameter, 
   GtkWindow* window = main_window(application);
   if (window != nullptr && self->starting) {
     self->floating = TRUE;
+    ensure_cosmic_widget_floating_rule();
     apply_wayland_app_id(window, kWidgetAppId);
     if (self->window_channel != nullptr) {
       g_autoptr(FlValue) list = fl_value_new_list();
@@ -744,6 +996,7 @@ static void toggle_widget_activated(GSimpleAction* action, GVariant* parameter, 
     return;
   }
   self->floating = TRUE;
+  ensure_cosmic_widget_floating_rule();
   apply_wayland_app_id(window, kWidgetAppId);
   g_application_activate(application);
   if (self->window_channel != nullptr) {
@@ -791,6 +1044,7 @@ static void open_activated(GSimpleAction* action, GVariant* parameter, gpointer 
   GtkWindow* existing = main_window(G_APPLICATION(self));
   if (want_widget) {
     self->floating = TRUE;
+    ensure_cosmic_widget_floating_rule();
     apply_wayland_app_id(existing, kWidgetAppId);
   } else if (want_full) {
     self->floating = FALSE;
@@ -854,6 +1108,7 @@ static void my_application_class_init(MyApplicationClass* klass) {
 
 static void my_application_init(MyApplication* self) {
   self->floating = FALSE;
+  self->mapped_floating = FALSE;
   self->topmost = FALSE;
   self->hypr_sync_timer = 0;
   self->hypr_sync_tries = 0;

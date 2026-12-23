@@ -685,8 +685,8 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   }
 
   Future<void> _applyWidgetWindowHints() async {
-    await _safeWindowCall('float', true);
     await _safeWindowCall('min_size', _isSmallMode ? smallMinSize : widgetMinSize);
+    await _safeWindowCall('float', true);
     await _restoreWidgetSize(settings['widget_size'], small: _isSmallMode);
     await _restorePosition('widget_position');
     if (settings['widget_always_on_top'] == true) {
@@ -726,11 +726,11 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     _windowPlace = _createPlaceController(nextIsWidget)..start();
 
     if (nextIsWidget) {
-      await _safeWindowCall('float', true);
       await _safeWindowCall(
         'min_size',
         nextIsSmall ? smallMinSize : widgetMinSize,
       );
+      await _safeWindowCall('float', true);
       await _restoreWidgetSize(settings['widget_size'], small: nextIsSmall);
       await _restorePosition('widget_position');
       if (settings['widget_always_on_top'] == true) {
