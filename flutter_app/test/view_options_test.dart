@@ -170,46 +170,29 @@ void main() {
   }
 
   testWidgets(
-    'start_small_view opens compact mini-player and expands to full view',
+    'start_small_view opens unified widget player and expands to full view',
     (tester) async {
       services.settings.set('start_small_view', true);
       await pumpApp(tester, size: const Size(520, 620));
 
-      expect(find.byKey(const ValueKey('small-view')), findsOneWidget);
-      expect(find.byType(NowPlayingBar), findsOneWidget);
+      expect(find.byKey(const ValueKey('widget-player-view')), findsOneWidget);
       expect(find.byType(EarthGlobe), findsNothing);
-      expect(find.byKey(const ValueKey('view-tabs')), findsNothing);
-      expect(find.byKey(const ValueKey('category-chips')), findsNothing);
-      expect(tester.takeException(), isNull);
-
-      // Switch between Favorites, Stations, and Up Next inside small view
-      await tester.tap(find.byKey(const ValueKey('small-tab-stations')));
-      await pumpUi(tester);
-      expect(find.byKey(const ValueKey('small-search')), findsOneWidget);
-      expect(tester.takeException(), isNull);
-
-      final queueTab = find.byKey(const ValueKey('small-tab-queue'));
-      await tester.ensureVisible(queueTab);
-      await pumpUi(tester);
-      await tester.tap(queueTab);
-      await pumpUi(tester);
-      expect(find.byKey(const ValueKey('up-next-panel')), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       // Expand to full view
-      await tester.tap(find.byKey(const ValueKey('expand-full-view')));
+      await tester.tap(find.byKey(const ValueKey('widget-open-full-app')));
       await pumpUi(tester);
-      expect(find.byKey(const ValueKey('small-view')), findsNothing);
+      expect(find.byKey(const ValueKey('widget-player-view')), findsNothing);
       expect(find.byType(EarthGlobe), findsOneWidget);
       expect(find.byKey(const ValueKey('explore-mode-toggle')), findsOneWidget);
 
-      // Enter small view again from the rail button
-      final smallBtn = find.byKey(const ValueKey('toggle-small-view'));
-      expect(smallBtn, findsOneWidget);
+      // Enter unified widget player again from the rail button
+      final widgetBtn = find.byKey(const ValueKey('toggle-widget-view'));
+      expect(widgetBtn, findsOneWidget);
 
-      await tester.tap(smallBtn);
+      await tester.tap(widgetBtn);
       await pumpUi(tester);
-      expect(find.byKey(const ValueKey('small-view')), findsOneWidget);
+      expect(find.byKey(const ValueKey('widget-player-view')), findsOneWidget);
     },
   );
 
@@ -237,7 +220,7 @@ void main() {
     },
   );
 
-  testWidgets('Settings toggles persist start_small_view and hide_map', (
+  testWidgets('Settings toggles persist hide_map', (
     tester,
   ) async {
     await pumpApp(tester);
@@ -245,13 +228,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('open-settings')));
     await pumpUi(tester);
 
-    final smallToggle = find.byKey(const ValueKey('settings-start-small-view'));
     final hideMapToggle = find.byKey(const ValueKey('settings-hide-map'));
-    await tester.ensureVisible(smallToggle);
-    await tester.tap(smallToggle);
-    await pumpUi(tester);
-    expect(services.settings.read()['start_small_view'], isTrue);
-
     await tester.tap(find.byKey(const ValueKey('settings-nav-map')));
     await pumpUi(tester);
     await tester.ensureVisible(hideMapToggle);

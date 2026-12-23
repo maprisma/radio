@@ -263,7 +263,7 @@ void main() {
     expect(player.playedContributions.map((c) => c.id), ['ep-u1']);
   });
 
-  testWidgets('LiveCaptionStrip mounts in Mini-player, Hide keeps translation active, and error opens Translation settings', (
+  testWidgets('LiveCaptionStrip Hide keeps translation active, and error opens Translation settings', (
     tester,
   ) async {
     await pumpApp(tester);
@@ -279,12 +279,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 60));
     expect(find.byKey(const ValueKey('live-caption-strip')), findsNothing);
 
-    // Enter mini-player: verify translation strip can be shown in small view too
-    await tester.tap(find.byKey(const ValueKey('toggle-small-view')));
-    await tester.pump(const Duration(milliseconds: 60));
-    expect(find.byKey(const ValueKey('small-view')), findsOneWidget);
-
-    // Re-trigger translation toggle to unhide caption strip inside Mini-player
+    // Re-trigger translation toggle to unhide caption strip
     await tester.tap(find.byKey(const ValueKey('toggle-live-translation')));
     await tester.pump(const Duration(milliseconds: 60));
     expect(find.byKey(const ValueKey('live-caption-strip')), findsOneWidget);
@@ -332,16 +327,16 @@ void main() {
     expect(find.byKey(const ValueKey('drawer-sort')), findsOneWidget);
   });
 
-  testWidgets('F1 exits Mini-player and displays Help', (tester) async {
+  testWidgets('F1 exits Widget player and displays Help', (tester) async {
     await pumpApp(tester);
 
-    await tester.tap(find.byKey(const ValueKey('toggle-small-view')));
+    await tester.tap(find.byKey(const ValueKey('toggle-widget-view')));
     await tester.pump(const Duration(milliseconds: 80));
-    expect(find.byKey(const ValueKey('small-view')), findsOneWidget);
+    expect(find.byKey(const ValueKey('widget-player-view')), findsOneWidget);
 
     await tester.sendKeyEvent(LogicalKeyboardKey.f1);
     await tester.pump(const Duration(milliseconds: 80));
-    expect(find.byKey(const ValueKey('small-view')), findsNothing);
+    expect(find.byKey(const ValueKey('widget-player-view')), findsNothing);
     expect(find.byKey(const ValueKey('help-back')), findsOneWidget);
   });
 

@@ -122,11 +122,10 @@ class RadioHomeState extends State<RadioHome> {
       }
     }
     final defaultView = wordMode ?? (widget.settings['default_view'] as String?);
-    if (defaultView == 'widget') {
-      _widgetView = true;
-    } else if (defaultView == 'small' ||
+    if (defaultView == 'widget' ||
+        defaultView == 'small' ||
         (defaultView == null && widget.settings['start_small_view'] == true)) {
-      _smallView = true;
+      _widgetView = true;
     }
     widget.model.setWidgetViewActive(_widgetView);
     if (widget.settings['drawer_open'] == true) {
@@ -296,25 +295,15 @@ class RadioHomeState extends State<RadioHome> {
 
   void _applyViewMode(String mode) {
     final lower = mode.trim().toLowerCase();
-    final nextMode = lower == 'widget'
-        ? 'widget'
-        : (lower == 'small' ? 'small' : 'full');
+    final nextMode = (lower == 'widget' || lower == 'small') ? 'widget' : 'full';
     setState(() {
       _showHelp = false;
       _showSettings = false;
       _showSchedule = false;
       _previewStation = null;
       _returnToWidgetAfterOverlay = false;
-      if (nextMode == 'widget') {
-        _widgetView = true;
-        _smallView = false;
-      } else if (nextMode == 'small') {
-        _smallView = true;
-        _widgetView = false;
-      } else {
-        _widgetView = false;
-        _smallView = false;
-      }
+      _widgetView = nextMode == 'widget';
+      _smallView = false;
     });
     widget.model.setWidgetViewActive(_widgetView);
     _syncExternalMediaPolling();
@@ -1883,14 +1872,6 @@ class RadioHomeState extends State<RadioHome> {
           ),
           const SizedBox(height: 3),
           item(
-            key: const ValueKey('toggle-small-view'),
-            icon: Icons.close_fullscreen_rounded,
-            label: tr('Mini-player'),
-            selected: false,
-            onTap: () => _applyViewMode('small'),
-          ),
-          const SizedBox(height: 3),
-          item(
             key: const ValueKey('open-help'),
             icon: Icons.help_outline_rounded,
             label: tr('Help'),
@@ -2083,13 +2064,6 @@ class RadioHomeState extends State<RadioHome> {
           visualDensity: VisualDensity.compact,
           onPressed: () => _applyViewMode('widget'),
           icon: const Icon(Icons.widgets_rounded, size: 18),
-        ),
-        IconButton(
-          key: const ValueKey('toggle-small-view'),
-          tooltip: tr('Mini-player'),
-          visualDensity: VisualDensity.compact,
-          onPressed: () => _applyViewMode('small'),
-          icon: const Icon(Icons.close_fullscreen_rounded, size: 18),
         ),
         IconButton(
           key: const ValueKey('open-help'),

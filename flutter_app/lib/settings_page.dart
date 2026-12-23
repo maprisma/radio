@@ -378,11 +378,11 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
     final f12 = settings['screenshot_key'] != false;
     final startSmallView = settings['start_small_view'] == true;
     final rawDefaultView = settings['default_view'] as String?;
-    final defaultView = (rawDefaultView == 'widget' ||
-            rawDefaultView == 'small' ||
-            rawDefaultView == 'full')
-        ? rawDefaultView!
-        : (startSmallView ? 'small' : 'full');
+    final defaultView = (rawDefaultView == 'widget' || rawDefaultView == 'small')
+        ? 'widget'
+        : (rawDefaultView == 'full'
+              ? 'full'
+              : (startSmallView ? 'widget' : 'full'));
     final hideMap = settings['hide_map'] == true;
     final widgetAlwaysOnTop = settings['widget_always_on_top'] == true;
     final widgetAnimations = settings['widget_animations'] != false;
@@ -579,33 +579,16 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
           key: const ValueKey('settings-default-view'),
           title: tr('Default view'),
           description: tr(
-            'Choose whether to open the full workspace, the compact Widget player, or the mini-player',
+            'Choose whether to open the full workspace or the compact Widget player',
           ),
           value: defaultView,
           choices: [
             ('full', tr('Full app')),
             ('widget', tr('Widget player')),
-            ('small', tr('Mini-player')),
           ],
           onChanged: (v) {
             onSetting('default_view', v);
-            onSetting('start_small_view', v == 'small');
-          },
-        ),
-        SettingsToggle(
-          key: const ValueKey('settings-start-small-view'),
-          title: tr('Start in small view'),
-          description: tr(
-            'Open as a compact mini-player without the map, view tabs, or genre bar',
-          ),
-          value: startSmallView,
-          onChanged: (v) {
-            onSetting('start_small_view', v);
-            if (v) {
-              onSetting('default_view', 'small');
-            } else if (defaultView == 'small') {
-              onSetting('default_view', 'full');
-            }
+            onSetting('start_small_view', v == 'widget');
           },
         ),
         SettingsToggle(
