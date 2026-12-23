@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2 — 2026-12-23
+
+- **COSMIC Floating Widget Overlay:** automatically register `com.maprisma.Radio.Widget` in COSMIC's `tiling_exception_custom` when entering widget mode so `cosmic-comp` opens the Widget Player as a floating overlay instead of auto-tiling it full-screen.
+- **COSMIC Live Mode Remap:** re-map the GTK window with the updated Wayland `app_id` and lowered `min_size` hints when switching between Full and Widget views on COSMIC so the compositor moves it cleanly between the tiling tree and the floating layer.
+
 ## 1.0.1 — 2026-12-23
 
 - **Widget Player Tier Hysteresis:** raised the Card-to-Drawer threshold to `500px` with hysteresis (`200–499px` stays in Card; `< 220px` / `>= 240px` for Strip) so small resizes in GNOME and other desktops stay in the compact overlay widget instead of switching to the Full Widget Drawer.

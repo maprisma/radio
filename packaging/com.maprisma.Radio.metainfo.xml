@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="1.0.2" date="2026-12-23">
+      <description>
+        <p>Fixed the Widget Player opening tiled or full-screen on COSMIC instead of as a floating overlay: Maprisma Radio now registers com.maprisma.Radio.Widget in COSMIC's custom tiling exceptions when entering widget mode and remaps the Wayland window cleanly when switching between Full and Widget views.</p>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-12-23">
       <description>
         <p>Added height hysteresis to the adaptive Widget Player tiers so small resizes stay in Strip or Compact Card view instead of jumping to the Full Widget Drawer, and unmaximized the Linux GTK window when entering floating widget mode while restoring maximization on return to full view.</p>
