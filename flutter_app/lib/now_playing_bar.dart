@@ -452,6 +452,94 @@ class NowPlayingBar extends StatelessWidget {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            Container(
+              key: const ValueKey('now-playing-transport-group'),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isOnDemand || onPrev != null)
+                    IconButton(
+                      key: const ValueKey('prev-station-button'),
+                      tooltip: isOnDemand
+                          ? tr('Previous queued episode')
+                          : tr('Previous station ([)'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: prevAction,
+                      icon: Icon(
+                        Icons.skip_previous_rounded,
+                        size: 20,
+                        color: prevAction != null
+                            ? scheme.onSurfaceVariant
+                            : scheme.onSurfaceVariant.withValues(alpha: 0.35),
+                      ),
+                    ),
+                  const SizedBox(width: 2),
+                  if (compact)
+                    IconButton.filledTonal(
+                      key: const ValueKey('play-stop-button'),
+                      tooltip: playLabel,
+                      style: isError
+                          ? IconButton.styleFrom(
+                              backgroundColor: scheme.errorContainer,
+                              foregroundColor: scheme.onErrorContainer,
+                            )
+                          : null,
+                      onPressed: playAction,
+                      icon: playIcon,
+                    )
+                  else
+                    FilledButton.tonalIcon(
+                      key: const ValueKey('play-stop-button'),
+                      style: isError
+                          ? FilledButton.styleFrom(
+                              backgroundColor: scheme.errorContainer,
+                              foregroundColor: scheme.onErrorContainer,
+                            )
+                          : null,
+                      onPressed: playAction,
+                      icon: playIcon,
+                      label: Text(playLabel),
+                    ),
+                  if (isOnDemand || onNext != null)
+                    IconButton(
+                      key: const ValueKey('next-station-button'),
+                      tooltip: isOnDemand
+                          ? tr('Next queued episode')
+                          : tr('Next station (])'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: nextAction,
+                      icon: Icon(
+                        Icons.skip_next_rounded,
+                        size: 20,
+                        color: nextAction != null
+                            ? scheme.onSurfaceVariant
+                            : scheme.onSurfaceVariant.withValues(alpha: 0.35),
+                      ),
+                    ),
+                  const SizedBox(width: 2),
+                  IconButton(
+                    key: const ValueKey('stop-button'),
+                    tooltip: tr('Stop (S)'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: canStop ? model.stopPlayback : null,
+                    icon: Icon(
+                      Icons.stop_rounded,
+                      size: 20,
+                      color: canStop
+                          ? scheme.onSurface
+                          : scheme.onSurfaceVariant.withValues(alpha: 0.38),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 4),
             if (isOnDemand && contribution != null)
               IconButton(
                 key: const ValueKey('now-playing-queue'),
@@ -486,79 +574,6 @@ class NowPlayingBar extends StatelessWidget {
                   color: isFav ? scheme.primary : scheme.onSurfaceVariant,
                 ),
               ),
-            if (isOnDemand || onPrev != null)
-              IconButton(
-                key: const ValueKey('prev-station-button'),
-                tooltip: isOnDemand
-                    ? tr('Previous queued episode')
-                    : tr('Previous station ([)'),
-                visualDensity: VisualDensity.compact,
-                onPressed: prevAction,
-                icon: Icon(
-                  Icons.skip_previous_rounded,
-                  size: 20,
-                  color: prevAction != null
-                      ? scheme.onSurfaceVariant
-                      : scheme.onSurfaceVariant.withValues(alpha: 0.35),
-                ),
-              ),
-            const SizedBox(width: 2),
-            if (compact)
-              IconButton.filledTonal(
-                key: const ValueKey('play-stop-button'),
-                tooltip: playLabel,
-                style: isError
-                    ? IconButton.styleFrom(
-                        backgroundColor: scheme.errorContainer,
-                        foregroundColor: scheme.onErrorContainer,
-                      )
-                    : null,
-                onPressed: playAction,
-                icon: playIcon,
-              )
-            else
-              FilledButton.tonalIcon(
-                key: const ValueKey('play-stop-button'),
-                style: isError
-                    ? FilledButton.styleFrom(
-                        backgroundColor: scheme.errorContainer,
-                        foregroundColor: scheme.onErrorContainer,
-                      )
-                    : null,
-                onPressed: playAction,
-                icon: playIcon,
-                label: Text(playLabel),
-              ),
-            if (isOnDemand || onNext != null)
-              IconButton(
-                key: const ValueKey('next-station-button'),
-                tooltip: isOnDemand
-                    ? tr('Next queued episode')
-                    : tr('Next station (])'),
-                visualDensity: VisualDensity.compact,
-                onPressed: nextAction,
-                icon: Icon(
-                  Icons.skip_next_rounded,
-                  size: 20,
-                  color: nextAction != null
-                      ? scheme.onSurfaceVariant
-                      : scheme.onSurfaceVariant.withValues(alpha: 0.35),
-                ),
-              ),
-            const SizedBox(width: 2),
-            IconButton(
-              key: const ValueKey('stop-button'),
-              tooltip: tr('Stop (S)'),
-              visualDensity: VisualDensity.compact,
-              onPressed: canStop ? model.stopPlayback : null,
-              icon: Icon(
-                Icons.stop_rounded,
-                size: 20,
-                color: canStop
-                    ? scheme.onSurface
-                    : scheme.onSurfaceVariant.withValues(alpha: 0.38),
-              ),
-            ),
             if (onToggleScan != null && model.scanActive && !isOnDemand)
               TextButton(
                 key: const ValueKey('scan-active-pill'),

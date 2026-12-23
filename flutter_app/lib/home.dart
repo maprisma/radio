@@ -33,6 +33,7 @@ import 'streaming/streaming_view.dart';
 import 'theme.dart';
 import 'topic_search_view.dart';
 import 'up_next_panel.dart';
+import 'widget_background.dart';
 import 'widget_player_view.dart';
 
 enum _RightPanelMode { stations, queue, favorites }
@@ -3380,11 +3381,29 @@ class RadioHomeState extends State<RadioHome> {
     final aiOn = widget.model.effectiveAiEnabled(widget.settings);
     final favCount = widget.model.favorites.length;
     final queueCount = widget.model.topicQueue.length;
+    final bgStyle = widget.settings['widget_background'] as String? ?? 'none';
+    final bgPalette =
+        widget.settings['widget_background_color'] as String? ?? 'rainbow';
+    final bgAnimate = widget.settings['widget_animations'] != false;
 
     return Scaffold(
       key: const ValueKey('small-view'),
-      body: LayoutBuilder(
-        builder: (context, outer) {
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned.fill(
+            child: WidgetAnimatedBackground(
+              style: bgStyle,
+              colorPalette: bgPalette,
+              animate: bgAnimate,
+              playing:
+                  widget.model.playback.isActive ||
+                  (widget.model.externalMedia?.isPlaying ?? false),
+              visible: widget.windowVisible,
+            ),
+          ),
+          LayoutBuilder(
+            builder: (context, outer) {
           final shortWindow = outer.maxHeight < 480;
           final compactBar = outer.maxWidth < 680;
           return Padding(
@@ -3656,6 +3675,8 @@ class RadioHomeState extends State<RadioHome> {
             ),
           );
         },
+      ),
+        ],
       ),
     );
   }
