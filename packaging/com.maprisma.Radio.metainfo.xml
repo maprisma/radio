@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="1.0.1" date="2026-12-23">
+      <description>
+        <p>Added height hysteresis to the adaptive Widget Player tiers so small resizes stay in Strip or Compact Card view instead of jumping to the Full Widget Drawer, and unmaximized the Linux GTK window when entering floating widget mode while restoring maximization on return to full view.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-22">
       <description>
         <p>Added the interactive Playlist Builder &amp; Preview dialog (zero outbound requests on open, explicit Search &amp; Preview and Search more preserving selections, multi-provider candidate preview across RSS podcasts, Spotify tracks/episodes, and public iTunes/Apple Music catalog, atomic save with compare-and-undo), expanded playlist management (duplicate, clear, multi-select remove, Title A–Z / Artist A–Z sorting, move up/down), added the Remote Playback Guide for Linux (Cider, Spotify, browsers) and Windows (official Apple Music app, Cider, Spotify, SMTC sync) with metadata URL/artwork provider detection, and fixed Windows MSVC C++20 SMTC coroutine builds.</p>

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1 — 2026-12-23
+
+- **Widget Player Tier Hysteresis:** raised the Card-to-Drawer threshold to `500px` with hysteresis (`200–499px` stays in Card; `< 220px` / `>= 240px` for Strip) so small resizes in GNOME and other desktops stay in the compact overlay widget instead of switching to the Full Widget Drawer.
+- **GNOME Floating Unmaximize:** unmaximize the Linux GTK window when switching from a maximized full window to floating widget mode, and restore maximization when returning to full view.
+
 ## 1.0.0 — 2026-12-22
 
 - **Interactive Playlist Builder & Preview:** added `PlaylistBuilderDialog` with zero outbound requests on open, explicit **Search & Preview** and **Search more** (preserving existing candidate selections), multi-criteria filtering (artist, title, genre, keywords, podcast), public iTunes/Apple Music catalog & Spotify track search fallback, and atomic save with compare-and-undo tokens.
