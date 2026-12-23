@@ -80,10 +80,13 @@ class WidgetPlayerView extends StatefulWidget {
   State<WidgetPlayerView> createState() => WidgetPlayerViewState();
 }
 
+enum _WidgetTier { strip, card, drawer }
+
 class WidgetPlayerViewState extends State<WidgetPlayerView> {
   late final TextEditingController _searchCtrl;
   final MenuController _stripVolumeMenu = MenuController();
   _WidgetFilter _filter = _WidgetFilter.all;
+  _WidgetTier? _tier;
   String _query = '';
   double? _draggingSec;
   String? _lastContributionId;
@@ -350,19 +353,22 @@ class WidgetPlayerViewState extends State<WidgetPlayerView> {
           final maxH = constraints.maxHeight;
           final compact = constraints.maxWidth < 460 || textScaled > 18;
           final narrowTransport = constraints.maxWidth < 380 || textScaled > 17;
+          final tier = _resolveTier(maxH);
+          _tier = tier;
 
           void cycleSnapSize() {
             if (widget.onSnapSize == null) return;
-            if (maxH < 220) {
-              widget.onSnapSize!(380, 320);
-            } else if (maxH < 440) {
-              widget.onSnapSize!(400, 560);
-            } else {
-              widget.onSnapSize!(380, 120);
+            switch (tier) {
+              case _WidgetTier.strip:
+                widget.onSnapSize!(380, 320);
+              case _WidgetTier.card:
+                widget.onSnapSize!(400, 560);
+              case _WidgetTier.drawer:
+                widget.onSnapSize!(380, 120);
             }
           }
 
-          if (maxH < 220) {
+          if (tier == _WidgetTier.strip) {
             return _buildStripTier(
               context,
               theme,
@@ -375,7 +381,7 @@ class WidgetPlayerViewState extends State<WidgetPlayerView> {
             );
           }
 
-          if (maxH < 440) {
+          if (tier == _WidgetTier.card) {
             return _buildCardTier(
               context,
               theme,
@@ -591,6 +597,29 @@ class WidgetPlayerViewState extends State<WidgetPlayerView> {
         ),
       ),
     ];
+  }
+
+  _WidgetTier _resolveTier(double maxH) {
+    final prev = _tier;
+    if (prev == null) {
+      if (maxH < 220) return _WidgetTier.strip;
+      if (maxH < 500) return _WidgetTier.card;
+      return _WidgetTier.drawer;
+    }
+    switch (prev) {
+      case _WidgetTier.strip:
+        if (maxH >= 500) return _WidgetTier.drawer;
+        if (maxH >= 240) return _WidgetTier.card;
+        return _WidgetTier.strip;
+      case _WidgetTier.card:
+        if (maxH < 200) return _WidgetTier.strip;
+        if (maxH >= 500) return _WidgetTier.drawer;
+        return _WidgetTier.card;
+      case _WidgetTier.drawer:
+        if (maxH < 200) return _WidgetTier.strip;
+        if (maxH < 440) return _WidgetTier.card;
+        return _WidgetTier.drawer;
+    }
   }
 
   Widget _buildStripTier(

@@ -34,6 +34,7 @@ struct _MyApplication {
   gboolean starting;
   gboolean hide_on_first_frame;
   gboolean floating;
+  gboolean full_was_maximized;
   gboolean topmost;
   guint hypr_sync_timer;
   gint hypr_sync_tries;
@@ -379,6 +380,17 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
       const gboolean is_float = fl_value_get_bool(args);
       self->floating = is_float;
       GtkWindow* window = main_window(g_application_get_default());
+      if (window != nullptr) {
+        if (is_float) {
+          if (gtk_window_is_maximized(window)) {
+            self->full_was_maximized = TRUE;
+            gtk_window_unmaximize(window);
+          }
+        } else if (self->full_was_maximized) {
+          self->full_was_maximized = FALSE;
+          gtk_window_maximize(window);
+        }
+      }
       apply_wayland_app_id(window, is_float ? kWidgetAppId : APPLICATION_ID);
       if (maprisma_on_hyprland()) {
         g_autofree gchar* addr = nullptr;

@@ -123,6 +123,13 @@ void main() {
     expect(find.byKey(const ValueKey('widget-tier-drawer')), findsNothing);
     expect(tester.takeException(), isNull);
 
+    // Resizing Card slightly taller stays in Card instead of jumping to Drawer
+    tester.view.physicalSize = const Size(380, 480);
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byKey(const ValueKey('widget-tier-card')), findsOneWidget);
+    expect(find.byKey(const ValueKey('widget-tier-drawer')), findsNothing);
+    expect(tester.takeException(), isNull);
+
     // Tier 3: Full Widget Drawer
     tester.view.physicalSize = const Size(400, 560);
     await tester.pump(const Duration(milliseconds: 80));
