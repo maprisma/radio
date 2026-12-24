@@ -206,7 +206,9 @@ class RadioModel extends ChangeNotifier {
   String _topicLanguage = '';
   String _topicBroadcaster = '';
   TopicSortMode _topicSortMode = TopicSortMode.relevance;
+  bool _topicPlannedMode = false;
   List<AudioContribution> _topicResults = const [];
+  PlannedTopicSearchResult? _plannedTopicResult;
   List<TopicProviderError> _topicErrors = const [];
   bool _topicLoading = false;
   bool _topicFromCache = false;
@@ -304,7 +306,9 @@ class RadioModel extends ChangeNotifier {
   String get topicLanguage => _topicLanguage;
   String get topicBroadcaster => _topicBroadcaster;
   TopicSortMode get topicSortMode => _topicSortMode;
+  bool get topicPlannedMode => _topicPlannedMode;
   List<AudioContribution> get topicResults => _topicResults;
+  PlannedTopicSearchResult? get plannedTopicResult => _plannedTopicResult;
   List<TopicProviderError> get topicErrors => _topicErrors;
   bool get topicLoading => _topicLoading;
   bool get topicFromCache => _topicFromCache;
@@ -768,6 +772,7 @@ class RadioModel extends ChangeNotifier {
     _topicSearchDebounce?.cancel();
     _topicLanguage = normalizeRadioAiTopicLanguage(action.language);
     _topicBroadcaster = normalizeRadioAiBroadcaster(action.broadcaster);
+    _topicPlannedMode = action.planned;
     _activeViewId = 'topics';
     _selectedCluster = null;
     _syncContinentFilter();
@@ -1189,6 +1194,7 @@ class RadioModel extends ChangeNotifier {
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
       _topicResults = const [];
+      _plannedTopicResult = null;
       _topicErrors = const [];
       _topicLoading = false;
       _topicFromCache = false;
@@ -1231,6 +1237,18 @@ class RadioModel extends ChangeNotifier {
     if (_topicSortMode == mode) return;
     _topicSortMode = mode;
     notifyListeners();
+    if (_topicQuery.trim().isNotEmpty && !_topicPlannedMode) {
+      unawaited(searchTopics());
+    }
+  }
+
+  void setTopicPlannedMode(bool planned) {
+    if (_topicPlannedMode == planned) return;
+    _topicPlannedMode = planned;
+    _topicSearchSeq++;
+    _topicSearched = false;
+    _topicErrors = const [];
+    notifyListeners();
     if (_topicQuery.trim().isNotEmpty) {
       unawaited(searchTopics());
     }
@@ -1253,20 +1271,59 @@ class RadioModel extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final result = await services.topicSearch.search(
-        TopicSearchQuery(
+      if (_topicPlannedMode) {
+        final known = buildKnownStations(
+          programmes.registry,
+          favorites: _favorites.items,
+        );
+        final plannedRes = await searchPlannedTopics(
           query: trimmed,
+          programmeService: programmes,
+          knownStations: known,
+          userCountry: localeCountry(),
+          podcastClient: services.podcasts,
+          subscribedShows: _podcasts.subscriptions,
           language: _topicLanguage,
           broadcaster: _topicBroadcaster,
-          sortMode: _topicSortMode,
-        ),
-        forceRefresh: forceRefresh,
-      );
-      if (_disposed || seq != _topicSearchSeq) return;
-      _topicResults = result.items;
-      _topicErrors = result.errors;
-      _topicFromCache = result.fromCache;
-      _topicSearched = true;
+          cancelled: () => _disposed || seq != _topicSearchSeq,
+        );
+        if (_disposed || seq != _topicSearchSeq) return;
+        _plannedTopicResult = plannedRes;
+        final errs = <TopicProviderError>[
+          if (plannedRes.radioIncomplete)
+            const TopicProviderError(
+              providerId: 'programme',
+              providerLabel: 'Radio',
+              kind: TopicErrorKind.network,
+              message: 'Some radio guides could not be loaded.',
+            ),
+          if (plannedRes.podcastHadError)
+            const TopicProviderError(
+              providerId: 'podcasts',
+              providerLabel: 'Podcasts',
+              kind: TopicErrorKind.network,
+              message: 'Some podcast feeds could not be reached.',
+            ),
+        ];
+        _topicErrors = errs;
+        _topicFromCache = false;
+        _topicSearched = true;
+      } else {
+        final result = await services.topicSearch.search(
+          TopicSearchQuery(
+            query: trimmed,
+            language: _topicLanguage,
+            broadcaster: _topicBroadcaster,
+            sortMode: _topicSortMode,
+          ),
+          forceRefresh: forceRefresh,
+        );
+        if (_disposed || seq != _topicSearchSeq) return;
+        _topicResults = result.items;
+        _topicErrors = result.errors;
+        _topicFromCache = result.fromCache;
+        _topicSearched = true;
+      }
     } on Object catch (e) {
       if (_disposed || seq != _topicSearchSeq) return;
       _topicErrors = [

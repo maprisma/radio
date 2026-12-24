@@ -1636,7 +1636,9 @@ class _AnswerCardState extends State<_AnswerCard> {
                       key: ValueKey('ask-topic-action-$i'),
                       visualDensity: VisualDensity.compact,
                       avatar: Icon(
-                        Icons.travel_explore_rounded,
+                        answer.topicSearches[i].planned
+                            ? Icons.event_note_rounded
+                            : Icons.travel_explore_rounded,
                         size: 15,
                         color: scheme.primary,
                       ),

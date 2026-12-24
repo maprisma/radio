@@ -20,6 +20,7 @@ export 'src/live_translation.dart';
 export 'src/map_skins.dart';
 export 'src/mpv_player.dart';
 export 'src/paths.dart';
+export 'src/planned_topics.dart';
 export 'src/playback_state.dart';
 export 'src/playlist_io.dart';
 export 'src/playlist_store.dart';

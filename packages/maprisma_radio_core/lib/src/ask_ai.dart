@@ -115,12 +115,14 @@ class RadioAiTopicAction {
     required this.query,
     this.language = '',
     this.broadcaster = '',
+    this.planned = false,
   });
 
   final String label;
   final String query;
   final String language;
   final String broadcaster;
+  final bool planned;
 
   @override
   bool operator ==(Object other) =>
@@ -129,10 +131,11 @@ class RadioAiTopicAction {
           other.label == label &&
           other.query == query &&
           other.language == language &&
-          other.broadcaster == broadcaster);
+          other.broadcaster == broadcaster &&
+          other.planned == planned);
 
   @override
-  int get hashCode => Object.hash(label, query, language, broadcaster);
+  int get hashCode => Object.hash(label, query, language, broadcaster, planned);
 }
 
 /// Validated, URL-free clickable Station Filter action suggested by the AI.
@@ -439,8 +442,9 @@ RadioAiAnswer parseRadioAiResponse(String raw, {String helperName = ''}) {
         final broadcaster = normalizeRadioAiBroadcaster(
           item['broadcaster'] is String ? item['broadcaster'] as String : '',
         );
+        final planned = item['planned'] == true;
 
-        final key = '${query.toLowerCase()}|$language|$broadcaster';
+        final key = '${query.toLowerCase()}|$language|$broadcaster|$planned';
         if (!seen.add(key)) continue;
         topicSearches.add(
           RadioAiTopicAction(
@@ -448,6 +452,7 @@ RadioAiAnswer parseRadioAiResponse(String raw, {String helperName = ''}) {
             query: query,
             language: language,
             broadcaster: broadcaster,
+            planned: planned,
           ),
         );
       }
@@ -990,6 +995,9 @@ String buildRadioAiPrompt({
     )
     ..writeln(
       '- Allowed topicSearches.broadcaster values: "", "ARD", "Dlf", "BBC", "NPR", "Radio France", "ORF", "SRF", "CBC", "Podcasts".',
+    )
+    ..writeln(
+      '- Optional topicSearches.planned boolean (default false): set true when the user asks for upcoming or planned topics in radio programmes or podcasts.',
     )
     ..writeln(
       '- Allowed stationFilters.category values: ${RadioCategory.values.map((c) => '"${c.id}"').join(', ')}.',

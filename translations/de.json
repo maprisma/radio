@@ -1101,5 +1101,18 @@
   "{0} stations · {1}": "{0} Sender · {1}",
   "{0} unfinished": "{0} offen",
   "{0}: stations {1}/{2}…": "{0}: Sender {1}/{2}…",
-  "Choose whether to open the full workspace or the compact Widget player": "Wählen, ob der vollständige Arbeitsbereich oder der kompakte Widget-Player geöffnet wird"
+  "Choose whether to open the full workspace or the compact Widget player": "Wählen, ob der vollständige Arbeitsbereich oder der kompakte Widget-Player geöffnet wird",
+  "Live now": "Jetzt live",
+  "No matching radio programmes found.": "Keine passenden Radiosendungen gefunden.",
+  "No planned topics found": "Keine geplanten Themen gefunden",
+  "On-demand": "Abrufbar",
+  "Planned": "Geplant",
+  "Podcasts (where available)": "Podcasts (sofern verfügbar)",
+  "Podcasts rarely publish upcoming episodes in advance — no live streams, scheduled items, or recent trailers matched this topic.": "Podcasts veröffentlichen kommende Folgen selten vorab — zu diesem Thema wurden keine Livestreams, geplanten Folgen oder aktuellen Trailer gefunden.",
+  "Preview / trailer": "Vorschau / Trailer",
+  "Radio (upcoming)": "Radio (kommend)",
+  "Radio guides cover up to 7 days ahead; podcasts rarely publish upcoming episodes in advance.": "Radioprogramme reichen bis zu 7 Tage voraus; Podcasts veröffentlichen kommende Folgen selten vorab.",
+  "Scheduled": "Geplant",
+  "Searching upcoming radio & podcasts…": "Suche kommende Radio- und Podcast-Themen…",
+  "Upcoming live": "Demnächst live"
 }

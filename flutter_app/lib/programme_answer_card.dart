@@ -459,7 +459,7 @@ class ProgrammeAnswerCard extends StatelessWidget {
         ),
       ..._assumed(context, a.assumed),
     ];
-    if (res.hits.isEmpty) {
+    if (res.hits.isEmpty && a.podcastHits.isEmpty) {
       out.add(
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
@@ -470,6 +470,17 @@ class ProgrammeAnswerCard extends StatelessWidget {
         ),
       );
       return out;
+    }
+    if (res.hits.isEmpty) {
+      out.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Text(
+            tr('No matching radio programmes found.'),
+            style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ),
+      );
     }
     var row = 0;
     if (a.ranked.isNotEmpty) {
@@ -486,6 +497,48 @@ class ProgrammeAnswerCard extends StatelessWidget {
         out.add(_dayHeader(context, _dayTitle(d)));
       }
       out.add(_HitRow(card: this, hit: h, index: row++));
+    }
+    if (a.podcastHits.isNotEmpty) {
+      out.add(_dayHeader(context, tr('Podcasts (where available)')));
+      for (final p in a.podcastHits.take(15)) {
+        final kindLabel = switch (p.kind) {
+          PlannedPodcastKind.live => tr('Live now'),
+          PlannedPodcastKind.pending => tr('Upcoming live'),
+          PlannedPodcastKind.scheduled => tr('Scheduled'),
+          PlannedPodcastKind.trailer => tr('Preview / trailer'),
+        };
+        final dt = p.scheduledDate?.toLocal();
+        final when = dt == null
+            ? ''
+            : '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+        out.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  when.isNotEmpty
+                      ? '[$kindLabel] ${p.showTitle} · $when'
+                      : '[$kindLabel] ${p.showTitle}',
+                  style: theme.textTheme.labelSmall?.copyWith(color: scheme.primary),
+                ),
+                Text(
+                  p.title,
+                  style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                if (p.summary.isNotEmpty)
+                  Text(
+                    p.summary,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+              ],
+            ),
+          ),
+        );
+      }
     }
     final sources = {for (final h in res.hits) h.sourceLabel}.toList()..sort();
     out.add(

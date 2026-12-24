@@ -376,16 +376,94 @@ class PodcastProgress {
   }
 }
 
+/// Kind of planned or preview podcast item discovered in an RSS feed.
+enum PlannedPodcastKind {
+  live('live'),
+  pending('pending'),
+  scheduled('scheduled'),
+  trailer('trailer');
+
+  const PlannedPodcastKind(this.id);
+  final String id;
+}
+
+/// A live, upcoming, scheduled, or trailer podcast item parsed from RSS
+/// (`<podcast:liveItem>`, future `<pubDate>`, or `<itunes:episodeType>trailer`).
+///
+/// Kept separate from playable [AudioContribution] episodes so unreleased or
+/// browser-only items never enter normal playback queues or resume history.
+class PlannedPodcastItem {
+  const PlannedPodcastItem({
+    required this.id,
+    required this.kind,
+    required this.title,
+    required this.showTitle,
+    required this.feedUrl,
+    this.summary = '',
+    this.scheduledAt = '',
+    this.endAt = '',
+    this.audioUrl = '',
+    this.webUrl = '',
+    this.coverUrl = '',
+    this.language = '',
+    this.durationSec = 0,
+  });
+
+  final String id;
+  final PlannedPodcastKind kind;
+  final String title;
+  final String showTitle;
+  final String feedUrl;
+  final String summary;
+  final String scheduledAt;
+  final String endAt;
+  final String audioUrl;
+  final String webUrl;
+  final String coverUrl;
+  final String language;
+  final int durationSec;
+
+  DateTime? get scheduledDate =>
+      scheduledAt.isEmpty ? null : DateTime.tryParse(scheduledAt);
+
+  DateTime? get endDate => endAt.isEmpty ? null : DateTime.tryParse(endAt);
+
+  bool get hasPlayableAudio =>
+      (kind == PlannedPodcastKind.live || kind == PlannedPodcastKind.trailer) &&
+      isSafeStreamUrl(audioUrl);
+
+  /// Converts to a playable [AudioContribution] only when [hasPlayableAudio] is true.
+  AudioContribution? toContribution() {
+    if (!hasPlayableAudio) return null;
+    return AudioContribution(
+      id: id,
+      title: title,
+      broadcaster: showTitle,
+      showTitle: showTitle,
+      summary: summary,
+      publishedAt: scheduledAt,
+      durationSec: durationSec,
+      language: language,
+      audioUrl: audioUrl,
+      coverUrl: coverUrl,
+      webUrl: webUrl,
+      providerId: 'podcast_rss',
+    );
+  }
+}
+
 /// Loaded podcast feed (metadata + parsed episodes).
 class PodcastFeedResult {
   const PodcastFeedResult({
     required this.show,
     required this.episodes,
+    this.plannedItems = const [],
     this.fromCache = false,
   });
 
   final PodcastShow show;
   final List<AudioContribution> episodes;
+  final List<PlannedPodcastItem> plannedItems;
   final bool fromCache;
 }
 
@@ -756,6 +834,7 @@ class PodcastClient {
         return PodcastFeedResult(
           show: cached.result.show,
           episodes: cached.result.episodes,
+          plannedItems: cached.result.plannedItems,
           fromCache: true,
         );
       }
@@ -782,6 +861,7 @@ class PodcastClient {
       res.body,
       feedUrl: safeUrl,
       fallbackShow: fallbackShow,
+      now: now,
     );
 
     if (_feedCache.length >= maxPodcastFeedCacheEntries &&
@@ -797,10 +877,13 @@ class PodcastClient {
 
 /// Pure, safe RSS XML parser for podcast feeds using [parseSafeXml]
 /// (refuses `<!DOCTYPE>` / `<!ENTITY>` and bounds depth/nodes).
+const int maxPlannedPodcastItems = 40;
+
 PodcastFeedResult parsePodcastRssXml(
   String xml, {
   required String feedUrl,
   PodcastShow? fallbackShow,
+  DateTime? now,
 }) {
   final XmlElement root;
   try {
@@ -907,15 +990,16 @@ PodcastFeedResult parsePodcastRssXml(
     }
   }
 
+  final nowUtc = (now ?? DateTime.now()).toUtc();
   final showTitle = chTitle.isNotEmpty ? chTitle : (fallbackShow?.title ?? 'Podcast');
+  final lang2 = chLang.length >= 2 ? chLang.substring(0, 2) : '';
   final episodes = <AudioContribution>[];
+  final plannedItems = <PlannedPodcastItem>[];
   final seenIds = <String>{};
+  final seenPlannedIds = <String>{};
 
-  for (final item in channel.childrenNamed('item')) {
-    if (episodes.length >= maxPodcastFeedEpisodes) break;
-
-    String? audioUrl;
-    for (final enc in item.childrenNamed('enclosure')) {
+  String? extractAudioUrl(XmlElement el) {
+    for (final enc in el.childrenNamed('enclosure')) {
       final url = _validMediaUrl(enc.attributes['url']);
       final type = (enc.attributes['type'] ?? '').toLowerCase();
       if (url != null &&
@@ -924,19 +1008,91 @@ PodcastFeedResult parsePodcastRssXml(
               type.contains('mpeg') ||
               type.contains('mp4') ||
               type.contains('ogg'))) {
-        audioUrl = url;
-        break;
+        return url;
       }
     }
-    if (audioUrl == null) continue;
+    for (final alt in el.childrenNamed('alternateEnclosure')) {
+      final type = (alt.attributes['type'] ?? '').toLowerCase();
+      if (type.isNotEmpty &&
+          !type.startsWith('audio/') &&
+          !type.contains('mpeg') &&
+          !type.contains('mp4') &&
+          !type.contains('ogg') &&
+          !type.contains('mpegurl')) {
+        continue;
+      }
+      for (final src in alt.childrenNamed('source')) {
+        final uri = _validMediaUrl(src.attributes['uri']);
+        if (uri != null) return uri;
+      }
+    }
+    return null;
+  }
 
+  String? extractContentLink(XmlElement el) {
+    for (final cl in el.childrenNamed('contentLink')) {
+      final href = _validMediaUrl(cl.attributes['href']);
+      if (href != null) return href;
+    }
+    return _validMediaUrl(textOf(el, 'link'));
+  }
+
+  // Parse Podcasting 2.0 <podcast:liveItem status="pending|live" start="..." end="...">
+  for (final liveEl in channel.childrenNamed('liveItem')) {
+    if (plannedItems.length >= maxPlannedPodcastItems) break;
+    final status = (liveEl.attributes['status'] ?? '').trim().toLowerCase();
+    if (status != 'live' && status != 'pending') continue;
+    final start = _parseRssDate(liveEl.attributes['start']);
+    final end = _parseRssDate(liveEl.attributes['end']);
+    // Stale-feed protection: ignore liveItems that ended > 2h ago or started > 24h ago with no end.
+    if (end != null && end.isBefore(nowUtc.subtract(const Duration(hours: 2)))) {
+      continue;
+    }
+    if (end == null &&
+        start != null &&
+        start.isBefore(nowUtc.subtract(const Duration(hours: 24)))) {
+      continue;
+    }
+    final title = _capText(textOf(liveEl, 'title'), 240);
+    if (title.isEmpty) continue;
+    final guid = textOf(liveEl, 'guid') ?? '$title|${start?.toIso8601String() ?? status}';
+    final pid = 'pod-plan-${_shortHash('$feedUrl\nlive\n$guid')}';
+    if (!seenPlannedIds.add(pid)) continue;
+    final summary = _stripHtml(
+      textOf(liveEl, 'description') ?? textOf(liveEl, 'summary') ?? '',
+    );
+    final audioUrl = extractAudioUrl(liveEl) ?? '';
+    final webUrl = extractContentLink(liveEl) ?? chLink ?? '';
+    final cover = _validMediaUrl(imageOf(liveEl)) ?? chCover ?? '';
+    plannedItems.add(
+      PlannedPodcastItem(
+        id: pid,
+        kind: status == 'live' ? PlannedPodcastKind.live : PlannedPodcastKind.pending,
+        title: title,
+        showTitle: showTitle,
+        feedUrl: feedUrl,
+        summary: summary,
+        scheduledAt: start?.toIso8601String() ?? '',
+        endAt: end?.toIso8601String() ?? '',
+        audioUrl: audioUrl,
+        webUrl: webUrl,
+        coverUrl: cover,
+        language: lang2,
+      ),
+    );
+  }
+
+  for (final item in channel.childrenNamed('item')) {
+    if (episodes.length >= maxPodcastFeedEpisodes &&
+        plannedItems.length >= maxPlannedPodcastItems) {
+      break;
+    }
+
+    final audioUrl = extractAudioUrl(item);
     final title = _capText(textOf(item, 'title'), 240);
     if (title.isEmpty) continue;
 
-    final guid = textOf(item, 'guid') ?? audioUrl;
-    final id = 'pod-${_shortHash('$feedUrl\n$guid')}';
-    if (!seenIds.add(id)) continue;
-
+    final guid = textOf(item, 'guid') ?? audioUrl ?? title;
     final summary = _stripHtml(
       textOf(item, 'description') ?? textOf(item, 'summary') ?? '',
     );
@@ -944,7 +1100,60 @@ PodcastFeedResult parsePodcastRssXml(
     final durSec = _parseItunesDuration(textOf(item, 'duration'));
     final epCover = _validMediaUrl(imageOf(item)) ?? chCover;
     final epLink = _validMediaUrl(textOf(item, 'link')) ?? chLink;
-    final lang2 = chLang.length >= 2 ? chLang.substring(0, 2) : '';
+    final epType = (textOf(item, 'episodeType') ?? '').trim().toLowerCase();
+    final isFuture = pubDate != null &&
+        pubDate.isAfter(nowUtc.add(const Duration(minutes: 5)));
+
+    if (isFuture) {
+      if (plannedItems.length < maxPlannedPodcastItems) {
+        final pid = 'pod-plan-${_shortHash('$feedUrl\nsched\n$guid')}';
+        if (seenPlannedIds.add(pid)) {
+          plannedItems.add(
+            PlannedPodcastItem(
+              id: pid,
+              kind: PlannedPodcastKind.scheduled,
+              title: title,
+              showTitle: showTitle,
+              feedUrl: feedUrl,
+              summary: summary,
+              scheduledAt: pubDate.toIso8601String(),
+              audioUrl: audioUrl ?? '',
+              webUrl: epLink ?? '',
+              coverUrl: epCover ?? '',
+              language: lang2,
+              durationSec: durSec ?? 0,
+            ),
+          );
+        }
+      }
+      continue;
+    }
+
+    if (epType == 'trailer' && plannedItems.length < maxPlannedPodcastItems) {
+      final pid = 'pod-plan-${_shortHash('$feedUrl\ntrailer\n$guid')}';
+      if (seenPlannedIds.add(pid)) {
+        plannedItems.add(
+          PlannedPodcastItem(
+            id: pid,
+            kind: PlannedPodcastKind.trailer,
+            title: title,
+            showTitle: showTitle,
+            feedUrl: feedUrl,
+            summary: summary,
+            scheduledAt: pubDate?.toIso8601String() ?? '',
+            audioUrl: audioUrl ?? '',
+            webUrl: epLink ?? '',
+            coverUrl: epCover ?? '',
+            language: lang2,
+            durationSec: durSec ?? 0,
+          ),
+        );
+      }
+    }
+
+    if (audioUrl == null || episodes.length >= maxPodcastFeedEpisodes) continue;
+    final id = 'pod-${_shortHash('$feedUrl\n$guid')}';
+    if (!seenIds.add(id)) continue;
 
     episodes.add(
       AudioContribution(
@@ -983,7 +1192,11 @@ PodcastFeedResult parsePodcastRssXml(
     lon: chLon,
   ).bounded();
 
-  return PodcastFeedResult(show: show, episodes: episodes);
+  return PodcastFeedResult(
+    show: show,
+    episodes: episodes,
+    plannedItems: plannedItems,
+  );
 }
 
 int? _parseItunesDuration(String? raw) {

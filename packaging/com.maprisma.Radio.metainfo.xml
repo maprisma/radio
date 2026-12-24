@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="1.1.0" date="2026-12-24">
+      <description>
+        <p>Added Planned Topics search across upcoming radio programme guides and podcasts (where available via Podcasting 2.0 liveItem, future pubDate schedules, and trailers) in Topic Search (On-demand / Planned toggle) and Ask AI (planned topic action chips and podcast previews in Programme &amp; schedule).</p>
+      </description>
+    </release>
     <release version="1.0.2" date="2026-12-23">
       <description>
         <p>Fixed the Widget Player opening tiled or full-screen on COSMIC instead of as a floating overlay: Maprisma Radio now registers com.maprisma.Radio.Widget in COSMIC's custom tiling exceptions when entering widget mode and remaps the Wayland window cleanly when switching between Full and Widget views.</p>

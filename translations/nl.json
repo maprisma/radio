@@ -1101,5 +1101,18 @@
   "{0} stations · {1}": "{0} zenders · {1}",
   "{0} unfinished": "{0} bezig",
   "{0}: stations {1}/{2}…": "{0}: zenders {1}/{2}…",
-  "Choose whether to open the full workspace or the compact Widget player": "Kies of de volledige werkruimte of de compacte widget-speler wordt geopend"
+  "Choose whether to open the full workspace or the compact Widget player": "Kies of de volledige werkruimte of de compacte widget-speler wordt geopend",
+  "Live now": "Nu live",
+  "No matching radio programmes found.": "Geen overeenkomende radioprogramma’s gevonden.",
+  "No planned topics found": "Geen geplande onderwerpen gevonden",
+  "On-demand": "On-demand",
+  "Planned": "Gepland",
+  "Podcasts (where available)": "Podcasts (indien beschikbaar)",
+  "Podcasts rarely publish upcoming episodes in advance — no live streams, scheduled items, or recent trailers matched this topic.": "Podcasts publiceren komende afleveringen zelden vooraf — er zijn geen livestreams, geplande items of recente trailers gevonden voor dit onderwerp.",
+  "Preview / trailer": "Voorproefje / trailer",
+  "Radio (upcoming)": "Radio (komend)",
+  "Radio guides cover up to 7 days ahead; podcasts rarely publish upcoming episodes in advance.": "Radiogidsen lopen tot 7 dagen vooruit; podcasts publiceren komende afleveringen zelden vooraf.",
+  "Scheduled": "Gepland",
+  "Searching upcoming radio & podcasts…": "Zoeken naar komende radio- en podcastonderwerpen…",
+  "Upcoming live": "Binnenkort live"
 }

@@ -20,6 +20,7 @@ class ProgrammeSearchAnswer extends ProgrammeAskResult {
   const ProgrammeSearchAnswer({
     required this.result,
     this.ranked = const [],
+    this.podcastHits = const [],
     super.assumed,
     super.ruleParser,
   });
@@ -28,6 +29,9 @@ class ProgrammeSearchAnswer extends ProgrammeAskResult {
 
   /// Pass-2 picks (with reasons), empty when not ranked.
   final List<ProgrammeHit> ranked;
+
+  /// Planned/upcoming/trailer podcast items matching the topic (where available).
+  final List<PlannedPodcastItem> podcastHits;
 }
 
 /// The kind of schedule change a [ProgrammeConfirmAnswer] proposes.
@@ -469,13 +473,46 @@ class ProgrammeAsk {
     required bool allowRank,
   }) async {
     final scope = programmeSearchScope(r, known, userCountry: localeCountry());
-    final res = await searchProgrammes(
+    final resFuture = searchProgrammes(
       request: r,
       service: model.programmes,
       scope: scope,
       onProgress: model.setProgrammeProgress,
       cancelled: () => !current(),
     );
+    final wantsPodcasts = r.stationMatches.isEmpty &&
+        prompt.toLowerCase().contains('podcast');
+    final podFuture = wantsPodcasts
+        ? searchPlannedTopics(
+            query: r.keywords.isNotEmpty ? r.keywords.join(' ') : prompt,
+            programmeService: null,
+            knownStations: const [],
+            userCountry: localeCountry(),
+            podcastClient: model.services.podcasts,
+            subscribedShows: model.podcastSubscriptions,
+            language: language,
+            includeRadio: false,
+            cancelled: () => !current(),
+          ).then((v) {
+            final dFrom = r.dayFrom;
+            final dTo = r.dayTo ?? dFrom;
+            if (dFrom == null) return v.podcastHits;
+            return [
+              for (final ph in v.podcastHits)
+                if (ph.kind == PlannedPodcastKind.live ||
+                    ph.kind == PlannedPodcastKind.trailer ||
+                    (() {
+                      final dt = ph.scheduledDate;
+                      if (dt == null) return false;
+                      final d = localDayOf(dt.millisecondsSinceEpoch ~/ 1000, zone);
+                      return !d.isBefore(dFrom) && !(dTo != null && d.isAfter(dTo));
+                    })())
+                  ph,
+            ];
+          }).catchError((_) => const <PlannedPodcastItem>[])
+        : Future.value(const <PlannedPodcastItem>[]);
+    final res = await resFuture;
+    final podHits = await podFuture;
     var ranked = const <ProgrammeHit>[];
     final h = helper;
     if (_pass1Succeeded &&
@@ -515,7 +552,13 @@ class ProgrammeAsk {
         }
       }
     }
-    return ProgrammeSearchAnswer(result: res, ranked: ranked, assumed: r.assumed, ruleParser: ruleParser);
+    return ProgrammeSearchAnswer(
+      result: res,
+      ranked: ranked,
+      podcastHits: podHits,
+      assumed: r.assumed,
+      ruleParser: ruleParser,
+    );
   }
 
   List<ScheduleEntry> _listFor(ResolvedProgrammeRequest r) {

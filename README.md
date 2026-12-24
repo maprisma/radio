@@ -18,6 +18,9 @@
 
 ## Features
 
+- **Planned Topics in Radio & Podcasts + Ask AI (`v1.1.0`)**:
+  - **On-demand / Planned Mode in Topic Search**: Switch Topic Search to **Planned** to find upcoming radio broadcasts (up to 7 days ahead from curated programme guides, with one-click **Schedule**) alongside **Podcasts (where available)** via Podcasting 2.0 `<podcast:liveItem>`, future-dated `<pubDate>` schedules, and recent `<itunes:episodeType>trailer</itunes:episodeType>` previews.
+  - **Ask AI Integration**: Topic & Podcast Ask AI modes can suggest clickable **Planned** topic search chips (`planned: true`), and **Programme & schedule** checks planned podcast feeds when podcasts are requested.
 - **Playlist Builder & Remote Playback (`v1.0.0`)**:
   - **Interactive Playlist Builder & Preview**: Build or extend mixed playlists visually with zero outbound requests on open — add artist, title, genre, keyword, or podcast criteria, run **Search & Preview** / **Search more** across RSS podcasts, Spotify, and the public iTunes/Apple Music catalog, toggle candidates, and save atomically with compare-and-undo.
   - **Full Playlist Controls**: Duplicate, clear, multi-select remove, move up/down, and sort (`Podcasts first`, `Streaming first`, `Shortest`/`Longest`, `Title A–Z`, `Artist A–Z`), all backed by revision-checked Undo.

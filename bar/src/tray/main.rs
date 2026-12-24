@@ -120,8 +120,6 @@ fn menu(
     // window opened or closed must never do the opposite.
     if shown {
         children.push(item(2, tr("Hide Maprisma Radio"), true, Some(Action::Toggle)));
-    } else {
-        children.push(item(1, tr("Open Maprisma Radio"), true, Some(Action::Open)));
     }
     children.push(item(17, tr("Open Widget Player"), true, Some(Action::OpenWidget)));
     children.push(item(18, tr("Open Full App"), true, Some(Action::OpenFull)));
@@ -286,15 +284,18 @@ mod tests {
         radio_bar::i18n::set_language("en");
         let m = menu(false, &PlaybackState::default(), &ScheduleSummary::default(), &[]);
         let ids: Vec<i32> = m.children.iter().map(|c| c.id).collect();
-        assert_eq!(ids, [10, 11, 12, 13, 15, 1, 17, 18, 4, 5, 6]);
+        assert_eq!(ids, [10, 11, 12, 13, 15, 17, 18, 4, 5, 6]);
         assert_eq!(m.find(15).unwrap().action, Some(Action::Schedule));
         assert!(m.find(14).is_none());
         assert!(m.find(9).is_none());
         assert!(!m.find(10).unwrap().enabled);
         assert!(!m.find(11).unwrap().enabled);
         assert!(!m.find(12).unwrap().enabled);
-        assert_eq!(m.find(1).unwrap().label, "Open Maprisma Radio");
-        assert_eq!(m.find(1).unwrap().action, Some(Action::Open));
+        assert!(m.find(1).is_none());
+        assert_eq!(m.find(17).unwrap().label, "Open Widget Player");
+        assert_eq!(m.find(17).unwrap().action, Some(Action::OpenWidget));
+        assert_eq!(m.find(18).unwrap().label, "Open Full App");
+        assert_eq!(m.find(18).unwrap().action, Some(Action::OpenFull));
     }
 
     #[test]
@@ -329,7 +330,7 @@ mod tests {
         };
         let m = menu(false, &playing, &ScheduleSummary::default(), &[]);
         let ids: Vec<i32> = m.children.iter().map(|c| c.id).collect();
-        assert_eq!(ids, [9, 10, 11, 12, 13, 15, 1, 17, 18, 4, 5, 6]);
+        assert_eq!(ids, [9, 10, 11, 12, 13, 15, 17, 18, 4, 5, 6]);
         let header = m.find(9).unwrap();
         assert_eq!(header.label, "♫ Radio Paradise");
         assert!(!header.enabled);
@@ -367,7 +368,7 @@ mod tests {
         let waiting = ScheduleSummary { pending: 2, next: Some((1_796_212_800, "Evil_FM\n".into())) };
         let m_sched = menu(false, &PlaybackState::default(), &waiting, &[]);
         let ids: Vec<i32> = m_sched.children.iter().map(|c| c.id).collect();
-        assert_eq!(ids, [10, 11, 12, 13, 14, 15, 1, 17, 18, 4, 5, 6]);
+        assert_eq!(ids, [10, 11, 12, 13, 14, 15, 17, 18, 4, 5, 6]);
         let info = m_sched.find(14).unwrap();
         assert!(!info.enabled);
         assert_eq!(info.action, None);
@@ -376,7 +377,8 @@ mod tests {
 
         radio_bar::i18n::set_language("de");
         let m_de = menu(false, &PlaybackState::default(), &ScheduleSummary::default(), &[]);
-        assert_eq!(m_de.find(1).unwrap().label, "Maprisma Radio öffnen");
+        assert_eq!(m_de.find(17).unwrap().label, "Widget-Player öffnen");
+        assert_eq!(m_de.find(18).unwrap().label, "Vollansicht öffnen");
         assert_eq!(m_de.find(10).unwrap().label, "Abspielen");
         assert_eq!(m_de.find(11).unwrap().label, "Pausieren");
         assert_eq!(m_de.find(12).unwrap().label, "Stopp");
@@ -416,9 +418,11 @@ mod tests {
         };
         assert_eq!(action_of(Event::Activate { x: 0, y: 0 }, &stopped), Some(Action::Toggle));
         assert_eq!(action_of(Event::SecondaryActivate { x: 0, y: 0 }, &stopped), Some(Action::Open));
-        assert_eq!(action_of(Event::Menu(1), &stopped), Some(Action::Open));
+        assert_eq!(action_of(Event::Menu(17), &stopped), Some(Action::OpenWidget));
+        assert_eq!(action_of(Event::Menu(18), &stopped), Some(Action::OpenFull));
         assert_eq!(action_of(Event::Menu(2), &playing), Some(Action::Toggle), "Hide while shown");
         // A click queued just before the window flipped does nothing (never the opposite).
+        assert_eq!(action_of(Event::Menu(1), &stopped), None);
         assert_eq!(action_of(Event::Menu(1), &playing), None);
         assert_eq!(action_of(Event::Menu(2), &stopped), None);
         let ready = Shown {

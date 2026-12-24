@@ -187,7 +187,7 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                             ),
                           );
 
-                          final sortControl = Container(
+                          final modeControl = Container(
                             padding: const EdgeInsets.all(2),
                             decoration: BoxDecoration(
                               color: scheme.surfaceContainerHighest,
@@ -199,28 +199,61 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 _SortPill(
-                                  key: const ValueKey('topic-sort-relevance'),
-                                  label: tr('Relevance'),
-                                  selected:
-                                      model.topicSortMode ==
-                                      TopicSortMode.relevance,
-                                  onTap: () => model.setTopicSortMode(
-                                    TopicSortMode.relevance,
-                                  ),
+                                  key: const ValueKey('topic-mode-ondemand'),
+                                  label: tr('On-demand'),
+                                  selected: !model.topicPlannedMode,
+                                  onTap: () => model.setTopicPlannedMode(false),
                                 ),
                                 _SortPill(
-                                  key: const ValueKey('topic-sort-newest'),
-                                  label: tr('Newest'),
-                                  selected:
-                                      model.topicSortMode ==
-                                      TopicSortMode.newest,
-                                  onTap: () => model.setTopicSortMode(
-                                    TopicSortMode.newest,
-                                  ),
+                                  key: const ValueKey('topic-mode-planned'),
+                                  label: tr('Planned'),
+                                  selected: model.topicPlannedMode,
+                                  onTap: () => model.setTopicPlannedMode(true),
                                 ),
                               ],
                             ),
                           );
+
+                          final sortControl = model.topicPlannedMode
+                              ? null
+                              : Container(
+                                  padding: const EdgeInsets.all(2),
+                                  decoration: BoxDecoration(
+                                    color: scheme.surfaceContainerHighest,
+                                    borderRadius: BorderRadius.circular(
+                                      radii.control,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      _SortPill(
+                                        key: const ValueKey(
+                                          'topic-sort-relevance',
+                                        ),
+                                        label: tr('Relevance'),
+                                        selected:
+                                            model.topicSortMode ==
+                                            TopicSortMode.relevance,
+                                        onTap: () => model.setTopicSortMode(
+                                          TopicSortMode.relevance,
+                                        ),
+                                      ),
+                                      _SortPill(
+                                        key: const ValueKey(
+                                          'topic-sort-newest',
+                                        ),
+                                        label: tr('Newest'),
+                                        selected:
+                                            model.topicSortMode ==
+                                            TopicSortMode.newest,
+                                        onTap: () => model.setTopicSortMode(
+                                          TopicSortMode.newest,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
 
                           final askAiButton = widget.onAskAi == null
                               ? null
@@ -255,7 +288,8 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                                   crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
                                     ?askAiButton,
-                                    sortControl,
+                                    modeControl,
+                                    ?sortControl,
                                   ],
                                 ),
                               ],
@@ -269,7 +303,11 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                                 askAiButton,
                               ],
                               const SizedBox(width: 8),
-                              sortControl,
+                              modeControl,
+                              if (sortControl != null) ...[
+                                const SizedBox(width: 8),
+                                sortControl,
+                              ],
                             ],
                           );
                         },
@@ -455,7 +493,10 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                 theme: theme,
               ),
             )
-          else if (loading && results.isEmpty)
+          else if (loading &&
+              (model.topicPlannedMode
+                  ? model.plannedTopicResult == null
+                  : results.isEmpty))
             _FillOrGrow(
               child: Center(
                 child: Padding(
@@ -466,13 +507,29 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                       const CircularProgressIndicator(),
                       const SizedBox(height: 12),
                       Text(
-                        tr('Searching radio archives & podcasts…'),
+                        model.topicPlannedMode
+                            ? tr('Searching upcoming radio & podcasts…')
+                            : tr('Searching radio archives & podcasts…'),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
                       ),
                     ],
                   ),
+                ),
+              ),
+            )
+          else if (model.topicPlannedMode)
+            SliverPadding(
+              padding: const EdgeInsets.all(12),
+              sliver: SliverToBoxAdapter(
+                child: _PlannedTopicResultsSection(
+                  model: model,
+                  result:
+                      model.plannedTopicResult ??
+                      const PlannedTopicSearchResult(),
+                  onPlayContribution: widget.onPlayContribution,
+                  onOpenUrl: widget.onOpenUrl,
                 ),
               ),
             )
@@ -554,6 +611,312 @@ class _TopicSearchViewState extends State<TopicSearchView> {
 /// with the child (and scrolls) when the window is too short for it.
 /// SliverFillRemaining(hasScrollBody: false) measures the child by its
 /// intrinsic height, which is too small for wrapping chip rows.
+class _PlannedTopicResultsSection extends StatelessWidget {
+  const _PlannedTopicResultsSection({
+    required this.model,
+    required this.result,
+    required this.onPlayContribution,
+    required this.onOpenUrl,
+  });
+
+  final RadioModel model;
+  final PlannedTopicSearchResult result;
+  final void Function(AudioContribution contribution) onPlayContribution;
+  final void Function(String url) onOpenUrl;
+
+  String _formatEpochTime(int epochSec) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(epochSec * 1000).toLocal();
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    return '$y-$m-$d $hh:$mm';
+  }
+
+  String _formatIso(String raw) {
+    final dt = DateTime.tryParse(raw)?.toLocal();
+    if (dt == null) return '';
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    return '$y-$m-$d $hh:$mm';
+  }
+
+  String _kindLabel(PlannedPodcastKind kind) => switch (kind) {
+    PlannedPodcastKind.live => tr('Live now'),
+    PlannedPodcastKind.pending => tr('Upcoming live'),
+    PlannedPodcastKind.scheduled => tr('Scheduled'),
+    PlannedPodcastKind.trailer => tr('Preview / trailer'),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final radii = cornerSizes(context);
+    final radioHits = result.radioHits;
+    final podHits = result.podcastHits;
+
+    if (model.topicSearched && radioHits.isEmpty && podHits.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.event_note_rounded,
+              size: 38,
+              color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              tr('No planned topics found'),
+              style: theme.textTheme.titleSmall,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              tr(
+                'Radio guides cover up to 7 days ahead; podcasts rarely publish upcoming episodes in advance.',
+              ),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (radioHits.isNotEmpty) ...[
+          Text(
+            '${tr('Radio (upcoming)')} (${radioHits.length})',
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 8),
+          for (final hit in radioHits) ...[
+            Builder(
+              builder: (ctx) {
+                final playable = model.playableForKnown(hit.station);
+                final existing = model.scheduleForProgramme(
+                  hit.item.provider,
+                  hit.item.id,
+                );
+                final canSchedule = playable != null &&
+                    hit.item.startUtc > model.scheduleNow;
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainer,
+                    borderRadius: BorderRadius.circular(radii.control),
+                    border: Border.all(color: scheme.outlineVariant),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${_formatEpochTime(hit.item.startUtc)} · ${hit.station.name}',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: scheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (canSchedule)
+                            TextButton.icon(
+                              onPressed: existing != null
+                                  ? null
+                                  : () {
+                                      model.scheduleProgramme(
+                                        playable,
+                                        hit.item,
+                                        stopAtEnd: model.programmeStopAtEnd,
+                                      );
+                                    },
+                              icon: Icon(
+                                existing != null
+                                    ? Icons.check_rounded
+                                    : Icons.alarm_add_rounded,
+                                size: 15,
+                              ),
+                              label: Text(
+                                existing != null
+                                    ? tr('Scheduled')
+                                    : tr('Schedule'),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        hit.item.title,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if ((hit.item.description ?? '').isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          hit.item.description!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+          const SizedBox(height: 12),
+        ],
+        Text(
+          '${tr('Podcasts (where available)')} (${podHits.length})',
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 6),
+        if (podHits.isEmpty)
+          Text(
+            tr(
+              'Podcasts rarely publish upcoming episodes in advance — no live streams, scheduled items, or recent trailers matched this topic.',
+            ),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          )
+        else
+          for (final item in podHits) ...[
+            Builder(
+              builder: (ctx) {
+                final showId = PodcastShow.idForFeed(item.feedUrl);
+                final isSub = model.isPodcastSubscribed(showId);
+                final when = _formatIso(item.scheduledAt);
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainer,
+                    borderRadius: BorderRadius.circular(radii.control),
+                    border: Border.all(color: scheme.outlineVariant),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.secondaryContainer,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              _kindLabel(item.kind),
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: scheme.onSecondaryContainer,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            when.isNotEmpty
+                                ? '${item.showTitle} · $when'
+                                : item.showTitle,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        item.title,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (item.summary.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          item.summary,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          if (item.hasPlayableAudio)
+                            FilledButton.tonalIcon(
+                              onPressed: () {
+                                final c = item.toContribution();
+                                if (c != null) onPlayContribution(c);
+                              },
+                              icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                              label: Text(tr('Play')),
+                            ),
+                          if (isSafeHttpsUrl(item.webUrl))
+                            OutlinedButton.icon(
+                              onPressed: () => onOpenUrl(item.webUrl),
+                              icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                              label: Text(tr('Open')),
+                            ),
+                          if (!isSub)
+                            OutlinedButton.icon(
+                              onPressed: () => model.subscribePodcast(
+                                PodcastShow(
+                                  id: showId,
+                                  title: item.showTitle,
+                                  feedUrl: item.feedUrl,
+                                  language: item.language,
+                                ),
+                              ),
+                              icon: const Icon(Icons.add_rounded, size: 15),
+                              label: Text(tr('Subscribe')),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+      ],
+    );
+  }
+}
+
 class _FillOrGrow extends StatelessWidget {
   const _FillOrGrow({required this.child});
 
