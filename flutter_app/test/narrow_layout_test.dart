@@ -8,9 +8,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_radio/app.dart';
 import 'package:maprisma_radio/ask_ai_view.dart';
 import 'package:maprisma_radio/home.dart';
+import 'package:maprisma_radio/radio_model.dart';
 import 'package:maprisma_radio/scroll_row.dart';
 import 'package:maprisma_radio/services.dart';
 import 'package:maprisma_radio/settings_store.dart';
+import 'package:maprisma_radio/topic_search_view.dart';
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:path/path.dart' as p;
 
@@ -365,6 +367,49 @@ void main() {
       );
       await model.stopPlayback();
       await pumpUi(tester);
+    },
+  );
+
+  testWidgets(
+    'TopicSearchView: French labels at 2.5x text scale never overflow across breakpoints',
+    (tester) async {
+      configureLanguage('fr');
+      addTearDown(() => configureLanguage('en'));
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final model = RadioModel(services, deferTimerSync: true);
+      addTearDown(model.dispose);
+
+      for (final width in const [560.0, 900.0, 1400.0, 1964.0, 2400.0, 3200.0]) {
+        tester.view.physicalSize = Size(width, 800);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: Size(width, 800),
+                textScaler: const TextScaler.linear(2.5),
+              ),
+              child: Scaffold(
+                body: SizedBox(
+                  width: width,
+                  height: 800,
+                  child: TopicSearchView(
+                    model: model,
+                    onPlayContribution: (_) {},
+                    onOpenUrl: (_) {},
+                    onAskAi: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.getSize(find.byType(TopicSearchView)).width, width);
+        expectClean(tester, 'TopicSearchView fr 2.5x at ${width.toInt()}px');
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 }

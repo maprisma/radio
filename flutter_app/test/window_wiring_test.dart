@@ -169,7 +169,9 @@ void main() {
     tester.binding.handlePlatformBrightnessChanged();
     await tester.pump();
     await tester.pump();
-    expect(window.argumentsOf('titlebar'), hasLength(1));
+    // On Windows, didChangePlatformBrightness also refreshes the titlebar immediately
+    // while look colors are still empty, followed by the LookRefresher update.
+    expect(window.argumentsOf('titlebar'), hasLength(Platform.isWindows ? 2 : 1));
     expect(state.look, look);
   });
 
@@ -219,13 +221,22 @@ void main() {
     await open(tester, window);
     await window.send('control', 'play');
     await tester.pump(const Duration(milliseconds: 50));
+    expect(player.snapshot.status, PlaybackStatus.playing);
     window.clear();
     await resizeView(tester, const Size(1300, 820));
     await window.send('close-request');
     expect(services.settings.read()['window_size'], [1111, 777],
         reason: 'a resize right before closing is saved first');
-    expect(window.methods, ['geometry', 'hide']);
-    expect(player.snapshot.status, PlaybackStatus.playing);
+    if (Platform.isWindows) {
+      // On Windows there is no tray icon yet, so close-request quits cleanly
+      // and disposes the player.
+      expect(window.methods, ['geometry', 'busy', 'close']);
+      expect(window.argumentsOf('busy'), [false]);
+      await expectLater(player.states, emitsDone);
+    } else {
+      expect(window.methods, ['geometry', 'hide']);
+      expect(player.snapshot.status, PlaybackStatus.playing);
+    }
     await tester.pump(const Duration(milliseconds: 600));
   });
 
@@ -244,7 +255,7 @@ void main() {
     window.clear();
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump(const Duration(milliseconds: 50));
-    expect(window.methods, ['hide']);
+    expect(window.methods, [Platform.isWindows ? 'minimize' : 'hide']);
   });
 
   testWidgets('a cold `--control play` with nothing saved closes the window', (tester) async {

@@ -116,6 +116,23 @@ class _TopicSearchViewState extends State<TopicSearchView> {
     return trf('Could not reach all sources ({0}).', [providers]);
   }
 
+  double _measureTextWidth(
+    String text,
+    TextStyle? style,
+    TextScaler textScaler,
+    TextDirection textDirection,
+  ) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      maxLines: 1,
+      textDirection: textDirection,
+      textScaler: textScaler,
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -150,10 +167,9 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // Search input + Sort toggle
+                      // Search input + Mode + Sort toggle
                       LayoutBuilder(
                         builder: (ctx, c) {
-                          final narrow = c.maxWidth < 520;
                           final searchField = TextField(
                             key: const ValueKey('topic-search-input'),
                             controller: _controller,
@@ -195,8 +211,9 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                                 radii.control,
                               ),
                             ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
+                            child: Wrap(
+                              spacing: 0,
+                              runSpacing: 2,
                               children: [
                                 _SortPill(
                                   key: const ValueKey('topic-mode-ondemand'),
@@ -224,8 +241,9 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                                       radii.control,
                                     ),
                                   ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
+                                  child: Wrap(
+                                    spacing: 0,
+                                    runSpacing: 2,
                                     children: [
                                       _SortPill(
                                         key: const ValueKey(
@@ -274,6 +292,54 @@ class _TopicSearchViewState extends State<TopicSearchView> {
                                   ),
                                   label: Text(tr('Ask AI for themes')),
                                 );
+
+                          // Measure actual rendered label widths (respecting active
+                          // locale, font, and textScaler) plus paddings and 8px gaps
+                          // so the desktop Row never overflows and searchField keeps
+                          // at least 240px of usable width.
+                          final textScaler = MediaQuery.textScalerOf(ctx);
+                          final textDirection = Directionality.of(ctx);
+                          final pillStyle = theme.textTheme.labelSmall
+                              ?.copyWith(fontWeight: FontWeight.w600);
+                          final buttonStyle = theme.textTheme.labelLarge;
+                          double pillGroupWidth(String a, String b) =>
+                              4.0 +
+                              (20.0 +
+                                  _measureTextWidth(
+                                    a,
+                                    pillStyle,
+                                    textScaler,
+                                    textDirection,
+                                  )) +
+                              (20.0 +
+                                  _measureTextWidth(
+                                    b,
+                                    pillStyle,
+                                    textScaler,
+                                    textDirection,
+                                  )) +
+                              4.0;
+                          final controlsWidth =
+                              (askAiButton != null
+                                  ? 8.0 +
+                                        48.0 +
+                                        _measureTextWidth(
+                                          tr('Ask AI for themes'),
+                                          buttonStyle,
+                                          textScaler,
+                                          textDirection,
+                                        )
+                                  : 0.0) +
+                              8.0 +
+                              pillGroupWidth(tr('On-demand'), tr('Planned')) +
+                              (sortControl != null
+                                  ? 8.0 +
+                                        pillGroupWidth(
+                                          tr('Relevance'),
+                                          tr('Newest'),
+                                        )
+                                  : 0.0);
+                          final narrow = c.maxWidth < 240.0 + controlsWidth;
 
                           if (narrow) {
                             return Column(
