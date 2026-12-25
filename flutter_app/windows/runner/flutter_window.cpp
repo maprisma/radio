@@ -517,6 +517,30 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
       }
       break;
+    case WM_COPYDATA: {
+      // Settings tray protocol. Only existing local player actions are accepted.
+      const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+      if (!data || data->dwData != 0x4D525431 || !data->lpData ||
+          !data->cbData || data->cbData > 256 || !guard_ || !window_channel_)
+        return FALSE;
+      const std::string command(static_cast<const char*>(data->lpData), data->cbData);
+      using Value = flutter::EncodableValue;
+      if (command == "full" || command == "small" || command == "widget") {
+        window_channel_->InvokeMethod("open", std::make_unique<Value>(
+            flutter::EncodableList{Value("--view"), Value(command)}));
+        ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+        SetForegroundWindow(hwnd);
+        return TRUE;
+      }
+      const bool favorite = command.rfind("play-fav:", 0) == 0 &&
+          command.size() > 9 && command.find_first_not_of(
+              "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:", 9)
+              == std::string::npos;
+      if (!favorite && command != "play" && command != "pause" && command != "stop")
+        return FALSE;
+      window_channel_->InvokeMethod("control", std::make_unique<Value>(command));
+      return TRUE;
+    }
     case WM_CLOSE:
       if (closing_) {
         closing_ = false;
