@@ -379,7 +379,10 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
       final model = RadioModel(services, deferTimerSync: true);
-      addTearDown(model.dispose);
+      var disposed = false;
+      addTearDown(() {
+        if (!disposed) model.dispose();
+      });
 
       for (final width in const [560.0, 900.0, 1400.0, 1964.0, 2400.0, 3200.0]) {
         tester.view.physicalSize = Size(width, 800);
@@ -410,6 +413,8 @@ void main() {
         expectClean(tester, 'TopicSearchView fr 2.5x at ${width.toInt()}px');
       }
       await tester.pumpWidget(const SizedBox.shrink());
+      disposed = true;
+      model.dispose();
     },
   );
 }
