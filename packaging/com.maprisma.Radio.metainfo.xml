@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="1.1.1" date="2026-12-25">
+      <description>
+        <p>Fixed TopicSearchView narrow-layout pill wrapping using rendered label width measurements, and aligned Windows and Linux test suite parity.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-24">
       <description>
         <p>Added Planned Topics search across upcoming radio programme guides and podcasts (where available via Podcasting 2.0 liveItem, future pubDate schedules, and trailers) in Topic Search (On-demand / Planned toggle) and Ask AI (planned topic action chips and podcast previews in Programme &amp; schedule).</p>
