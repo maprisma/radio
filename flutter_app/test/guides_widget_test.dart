@@ -41,11 +41,27 @@ class TestSigner {
   final String dir;
   late final String publicKey;
 
+  Map<String, String> _env() {
+    if (!Platform.isWindows) {
+      return {'HOME': dir, 'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin'};
+    }
+    return {
+      for (final e in Platform.environment.entries)
+        if (!const {'HOME', 'USERPROFILE', 'SSH_AUTH_SOCK', 'SSH_AGENT_PID'}
+            .contains(e.key.toUpperCase()))
+          e.key: e.value,
+      'HOME': dir,
+      'USERPROFILE': dir,
+    };
+  }
+
   void _run(List<String> args) {
     final r = Process.runSync('ssh-keygen', args,
-        environment: {'HOME': dir, 'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin'},
+        environment: _env(),
         includeParentEnvironment: false);
-    if (r.exitCode != 0) throw StateError('ssh-keygen: ${r.stderr}');
+    if (r.exitCode != 0) {
+      throw StateError('ssh-keygen (exit ${r.exitCode}): ${r.stderr} ${r.stdout}');
+    }
   }
 
   String sign(String text) {

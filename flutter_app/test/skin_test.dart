@@ -55,9 +55,12 @@ void main() {
     expect(resolveAppSkin('terminal', globalSkin: 'cozy'), 'terminal');
     expect(resolveAppSkin('native', globalSkin: 'cozy'), 'native');
 
-    final env = {'HOME': tmp.path, 'XDG_CONFIG_HOME': p.join(tmp.path, 'xdg')};
+    final xdg = p.join(tmp.path, 'xdg');
+    final env = Platform.isWindows
+        ? {'USERPROFILE': tmp.path, 'APPDATA': xdg}
+        : {'HOME': tmp.path, 'XDG_CONFIG_HOME': xdg};
     expect(resolveAppSkin('follow', env: env), 'native');
-    final winFile = File(p.join(env['XDG_CONFIG_HOME']!, 'maprisma', 'windows.json'))
+    final winFile = File(p.join(xdg, 'maprisma', 'windows.json'))
       ..parent.createSync(recursive: true)
       ..writeAsStringSync(jsonEncode({skinKey: 'synthwave'}));
     expect(winFile.existsSync(), isTrue);
@@ -117,8 +120,11 @@ void main() {
   });
 
   testWidgets('RadioApp resolves follow skin from global windows.json', (tester) async {
-    final env = {'HOME': tmp.path, 'XDG_CONFIG_HOME': p.join(tmp.path, 'xdg')};
-    File(p.join(env['XDG_CONFIG_HOME']!, 'maprisma', 'windows.json'))
+    final xdg = p.join(tmp.path, 'xdg');
+    final env = Platform.isWindows
+        ? {'USERPROFILE': tmp.path, 'APPDATA': xdg}
+        : {'HOME': tmp.path, 'XDG_CONFIG_HOME': xdg};
+    File(p.join(xdg, 'maprisma', 'windows.json'))
       ..parent.createSync(recursive: true)
       ..writeAsStringSync(jsonEncode({skinKey: 'cozy'}));
 

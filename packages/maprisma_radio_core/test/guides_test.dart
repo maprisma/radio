@@ -38,7 +38,19 @@ class TestSigner {
 
   final String dir;
   late final String publicKey;
-  Map<String, String> get _env => {'HOME': dir, 'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin'};
+  Map<String, String> get _env {
+    if (!Platform.isWindows) {
+      return {'HOME': dir, 'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin'};
+    }
+    return {
+      for (final e in Platform.environment.entries)
+        if (!const {'HOME', 'USERPROFILE', 'SSH_AUTH_SOCK', 'SSH_AGENT_PID'}
+            .contains(e.key.toUpperCase()))
+          e.key: e.value,
+      'HOME': dir,
+      'USERPROFILE': dir,
+    };
+  }
 
   String sign(String text, {String namespace = guidesNamespace}) {
     final f = File(p.join(dir, 'msg-${DateTime.now().microsecondsSinceEpoch}'))..writeAsStringSync(text);
