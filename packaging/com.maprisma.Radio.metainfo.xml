@@ -13,6 +13,11 @@
   </description>
   <launchable type="desktop-id">com.maprisma.Radio.desktop</launchable>
   <releases>
+    <release version="1.1.2" date="2026-12-26">
+      <description>
+        <p>Accept player views and saved favorite controls from the Windows Settings tray.</p>
+      </description>
+    </release>
     <release version="1.1.1" date="2026-12-25">
       <description>
         <p>Fixed TopicSearchView narrow-layout pill wrapping using rendered label width measurements, and aligned Windows and Linux test suite parity.</p>
