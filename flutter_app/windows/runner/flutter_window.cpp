@@ -449,8 +449,45 @@ bool FlutterWindow::OnCreate() {
         }
       });
 
+  tray_host_.Initialize(
+      flutter_controller_->engine()->messenger(), GetHandle(),
+      WindowsTrayConfig{L"radio", L"Maprisma Audio Atlas",
+                        L"Maprisma Audio Atlas", false},
+      [this]() {
+        HWND hwnd = GetHandle();
+        if (guard_ && window_channel_) {
+          window_channel_->InvokeMethod("close-request", nullptr);
+        } else if (hwnd) {
+          ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+      });
+  tray_host_.SetOpenArgsHandler([this](const std::vector<std::string>& args) {
+    if (!window_channel_ || args.empty()) return;
+    flutter::EncodableList open_args;
+    std::vector<std::string> controls;
+    for (size_t i = 0; i < args.size(); ++i) {
+      if (args[i] == "--control" && i + 1 < args.size()) {
+        controls.push_back(args[i + 1]);
+        ++i;
+      } else {
+        open_args.emplace_back(args[i]);
+      }
+    }
+    if (!open_args.empty()) {
+      window_channel_->InvokeMethod(
+          "open",
+          std::make_unique<flutter::EncodableValue>(std::move(open_args)));
+    }
+    for (const auto& cmd : controls) {
+      window_channel_->InvokeMethod(
+          "control", std::make_unique<flutter::EncodableValue>(cmd));
+    }
+  });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    if (!tray_host_.ShouldStartHidden()) {
+      this->Show();
+    }
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -462,6 +499,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  tray_host_.Shutdown();
   if (smtc_state_) {
     std::lock_guard<std::mutex> lock(smtc_state_->mu);
     smtc_state_->alive = false;
@@ -496,6 +534,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (result) {
       return *result;
     }
+  }
+
+  if (auto tray_res =
+          tray_host_.HandleMessage(hwnd, message, wparam, lparam)) {
+    return *tray_res;
   }
 
   switch (message) {
@@ -545,6 +588,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       if (closing_) {
         closing_ = false;
         break;
+      }
+      if (tray_host_.ShouldHideOnClose()) {
+        tray_host_.HideWindowToTray();
+        return 0;
       }
       if (guard_ && window_channel_) {
         window_channel_->InvokeMethod("close-request", nullptr);

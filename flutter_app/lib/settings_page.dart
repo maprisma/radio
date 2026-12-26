@@ -2043,7 +2043,14 @@ class _RadioSettingsPageState extends State<RadioSettingsPage> {
     );
 
     final activeChildren = switch (activeCategory) {
-      'window' => <Widget>[sectionApp, sectionPlayer],
+      'window' => <Widget>[
+        sectionApp,
+        sectionPlayer,
+        WindowsTraySettingsSection(
+          language: currentLanguage,
+          appTitle: 'Maprisma Audio Atlas',
+        ),
+      ],
       'map' => <Widget>[sectionMainMap, sectionRadio, sectionGuides, footerAttribution],
       'podcasts' => <Widget>[sectionPodcasts],
       'music' => <Widget>[sectionMusic],

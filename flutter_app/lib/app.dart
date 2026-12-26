@@ -8,6 +8,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:maprisma_core_kit/process.dart' as kit show ProcessRunner;
 import 'package:maprisma_radio_core/maprisma_radio_core.dart';
 import 'package:maprisma_ui/screenshot.dart';
+import 'package:maprisma_ui/settings.dart' show TrayStrings, WindowsTrayClient;
 import 'package:maprisma_ui/skin.dart';
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
@@ -225,6 +226,15 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
     _windowSize = _createFullSizeController();
     _windowPlace = _createPlaceController(_isWidgetMode);
     configureLanguage(settings['language'] as String?);
+    if (Platform.isWindows) {
+      final ts = TrayStrings(currentLanguage);
+      unawaited(
+        WindowsTrayClient.defaultClient.setLabels(
+          open: '${ts.tr('Open')} – Maprisma Audio Atlas',
+          quit: ts.tr('Quit'),
+        ),
+      );
+    }
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
     if (Platform.isLinux) {

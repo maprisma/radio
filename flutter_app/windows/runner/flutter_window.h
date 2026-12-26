@@ -15,6 +15,7 @@
 #include <unordered_map>
 
 #include "win32_window.h"
+#include "windows_tray.h"
 
 struct SmtcDispatchState {
   std::mutex mu;
@@ -68,6 +69,8 @@ class FlutterWindow : public Win32Window {
   bool guard_ = false;
   bool busy_ = false;
   bool closing_ = false;
+
+  WindowsTrayHost tray_host_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

@@ -1,7 +1,7 @@
 name: maprisma_radio
 description: Maprisma Audio Atlas — world radio, colorful Widget Player with floating overlay support, mixed audio playlists, Spotify & Apple Podcasts, Planned Topics in radio & podcasts, Ask AI curation, topic pools, and live translation on a 3D Earth globe.
 publish_to: 'none'
-version: 1.1.2+54
+version: 1.1.3+55
 
 environment:
   sdk: ^3.13.5
@@ -16,7 +16,7 @@ dependencies:
       url: https://github.com/maprisma/maprisma-kit.git
       path: packages/maprisma_core_kit
       tag_pattern: v{{version}}
-    version: ^0.8.12
+    version: ^0.8.14
   maprisma_radio_core:
     path: ../packages/maprisma_radio_core
   maprisma_ui:
@@ -24,7 +24,7 @@ dependencies:
       url: https://github.com/maprisma/maprisma-kit.git
       path: packages/maprisma_ui
       tag_pattern: v{{version}}
-    version: ^0.8.12
+    version: ^0.8.14
   crypto: ^3.0.6
   path: ^1.9.1
 

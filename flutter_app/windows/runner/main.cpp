@@ -10,6 +10,7 @@
 
 #include "flutter_window.h"
 #include "utils.h"
+#include "windows_tray.h"
 
 namespace {
 
@@ -137,6 +138,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+  if (WindowsTrayHost::ActivateExistingInstance(
+          L"radio", WindowsTrayHost::HasTrayArg())) {
+    ::CoUninitialize();
+    return EXIT_SUCCESS;
+  }
 
   flutter::DartProject project(L"data");
 
