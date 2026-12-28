@@ -477,7 +477,7 @@ class BoundedLineSplitter extends StreamTransformerBase<List<int>, String> {
 String? findMpvExecutable([Map<String, String>? environment]) {
   if (!Platform.isWindows) return whichCommand('mpv', environment);
   final env = environment ?? Platform.environment;
-  final onPath = whichCommand('mpv.exe', env);
+  final onPath = whichCommand('mpv', env);
   if (onPath != null) return onPath;
 
   final local = env['LOCALAPPDATA'];
