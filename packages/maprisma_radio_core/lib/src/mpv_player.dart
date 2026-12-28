@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -92,25 +91,16 @@ typedef _CloseHandleNative = ffi.Int32 Function(ffi.IntPtr hObject);
 typedef _CloseHandleDart = int Function(int hObject);
 
 final class _WindowsPipeIpc implements _MpvIpc {
-  _WindowsPipeIpc._(this._handle, this._receivePort, this._readerIsolate) {
+  _WindowsPipeIpc._(this._handle) {
     lines = _bytesController.stream.transform(const BoundedLineSplitter(maxMpvIpcLineBytes));
-    _receivePort.listen((msg) {
-      if (msg is Uint8List) {
-        if (!_bytesController.isClosed) _bytesController.add(msg);
-      } else if (msg == null) {
-        _receivePort.close();
-        unawaited(_bytesController.close());
-      }
-    });
+    _timer = Timer.periodic(const Duration(milliseconds: 25), (_) => _readAvailable());
   }
 
   static const _invalidHandle = -1;
   static const _genericRead = 0x80000000;
   static const _genericWrite = 0x40000000;
   static const _openExisting = 3;
-  static const _fileFlagOverlapped = 0x40000000;
   static const _securitySqosPresent = 0x00100000;
-  static const _errorIoPending = 997;
   static const _heapZeroMemory = 0x00000008;
 
   static final ffi.DynamicLibrary _k32 = ffi.DynamicLibrary.open('kernel32.dll');
@@ -118,16 +108,11 @@ final class _WindowsPipeIpc implements _MpvIpc {
   static final _readFile = _k32.lookupFunction<_ReadWriteFileNative, _ReadWriteFileDart>('ReadFile');
   static final _writeFile = _k32.lookupFunction<_ReadWriteFileNative, _ReadWriteFileDart>('WriteFile');
   static final _closeHandle = _k32.lookupFunction<_CloseHandleNative, _CloseHandleDart>('CloseHandle');
-  static final _getLastError = _k32.lookupFunction<ffi.Uint32 Function(), int Function()>('GetLastError');
-  static final _createEventW = _k32.lookupFunction<
-      ffi.IntPtr Function(ffi.Pointer<ffi.Void>, ffi.Int32, ffi.Int32, ffi.Pointer<ffi.Void>),
-      int Function(ffi.Pointer<ffi.Void>, int, int, ffi.Pointer<ffi.Void>)>('CreateEventW');
-  static final _getOverlappedResult = _k32.lookupFunction<
-      ffi.Int32 Function(ffi.IntPtr, ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Uint32>, ffi.Int32),
-      int Function(int, ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Uint32>, int)>('GetOverlappedResult');
-  static final _cancelIoEx = _k32.lookupFunction<
-      ffi.Int32 Function(ffi.IntPtr, ffi.Pointer<ffi.Void>),
-      int Function(int, ffi.Pointer<ffi.Void>)>('CancelIoEx');
+  static final _peekNamedPipe = _k32.lookupFunction<
+      ffi.Int32 Function(ffi.IntPtr, ffi.Pointer<ffi.Void>, ffi.Uint32,
+          ffi.Pointer<ffi.Uint32>, ffi.Pointer<ffi.Uint32>, ffi.Pointer<ffi.Uint32>),
+      int Function(int, ffi.Pointer<ffi.Void>, int,
+          ffi.Pointer<ffi.Uint32>, ffi.Pointer<ffi.Uint32>, ffi.Pointer<ffi.Uint32>)>('PeekNamedPipe');
   static final _malloc = _k32.lookupFunction<
       ffi.Pointer<ffi.Void> Function(ffi.IntPtr, ffi.Uint32, ffi.Size),
       ffi.Pointer<ffi.Void> Function(int, int, int)>('HeapAlloc');
@@ -146,12 +131,6 @@ final class _WindowsPipeIpc implements _MpvIpc {
     if (ptr != ffi.nullptr) _free(_getProcessHeap(), 0, ptr);
   }
 
-  static ffi.Pointer<ffi.Void> _makeOverlapped(int eventHandle) {
-    final ov = _alloc(32); // 64-bit OVERLAPPED is 32 bytes; hEvent is at offset 24.
-    ov.asTypedList(32).buffer.asByteData().setInt64(24, eventHandle, Endian.host);
-    return ov.cast();
-  }
-
   static Future<_WindowsPipeIpc?> connect(String pipePath) async {
     final units = pipePath.codeUnits;
     final ptr = _alloc((units.length + 1) * 2).cast<ffi.Uint16>();
@@ -166,7 +145,7 @@ final class _WindowsPipeIpc implements _MpvIpc {
         0,
         ffi.nullptr,
         _openExisting,
-        _fileFlagOverlapped | _securitySqosPresent,
+        _securitySqosPresent,
         0,
       );
     } finally {
@@ -174,47 +153,30 @@ final class _WindowsPipeIpc implements _MpvIpc {
     }
     if (handle == _invalidHandle || handle == 0) return null;
 
-    final port = ReceivePort();
-    try {
-      final iso = await Isolate.spawn(_readLoop, (handle, port.sendPort));
-      return _WindowsPipeIpc._(handle, port, iso);
-    } catch (_) {
-      port.close();
-      _closeHandle(handle);
-      rethrow;
-    }
-  }
-
-  static void _readLoop((int, SendPort) args) {
-    final (handle, send) = args;
-    final buf = _alloc(4096);
-    final bytesReadPtr = _alloc(4).cast<ffi.Uint32>();
-    final event = _createEventW(ffi.nullptr, 1, 0, ffi.nullptr);
-    final ov = _makeOverlapped(event);
-    try {
-      while (event != 0) {
-        bytesReadPtr.value = 0;
-        final ok = _readFile(handle, buf, 4096, bytesReadPtr, ov);
-        if (ok == 0) {
-          if (_getLastError() != _errorIoPending) break;
-          if (_getOverlappedResult(handle, ov, bytesReadPtr, 1) == 0) break;
-        }
-        final count = bytesReadPtr.value;
-        if (count == 0) break;
-        send.send(Uint8List.fromList(buf.asTypedList(count)));
-      }
-    } finally {
-      _dealloc(ov);
-      if (event != 0) _closeHandle(event);
-      _dealloc(buf.cast());
-      _dealloc(bytesReadPtr.cast());
-      send.send(null);
-    }
+    return _WindowsPipeIpc._(handle);
   }
 
   final int _handle;
-  final ReceivePort _receivePort;
-  final Isolate _readerIsolate;
+  final _buffer = _alloc(4096);
+  final _count = _alloc(4).cast<ffi.Uint32>();
+  late final Timer _timer;
+
+  // This is the only reader. Read only bytes already waiting in the pipe so
+  // a silent player never blocks the UI isolate on a synchronous ReadFile.
+  void _readAvailable() {
+    if (_peekNamedPipe(_handle, ffi.nullptr, 0, ffi.nullptr, _count, ffi.nullptr) == 0) {
+      destroy();
+      return;
+    }
+    final available = math.min(_count.value, 4096);
+    if (available == 0) return;
+    if (_readFile(_handle, _buffer, available, _count, ffi.nullptr) == 0 || _count.value == 0) {
+      destroy();
+      return;
+    }
+    _bytesController.add(Uint8List.fromList(_buffer.asTypedList(_count.value)));
+  }
+
   final _bytesController = StreamController<List<int>>();
   bool _closed = false;
 
@@ -227,29 +189,20 @@ final class _WindowsPipeIpc implements _MpvIpc {
     final encoded = utf8.encode(line);
     if (encoded.isEmpty) return;
     final buf = _alloc(encoded.length);
-    final writtenPtr = _alloc(4).cast<ffi.Uint32>();
-    final event = _createEventW(ffi.nullptr, 1, 0, ffi.nullptr);
-    final ov = _makeOverlapped(event);
     try {
-      if (event == 0) return;
       buf.asTypedList(encoded.length).setAll(0, encoded);
       var offset = 0;
       while (offset < encoded.length) {
-        writtenPtr.value = 0;
-        final ok = _writeFile(_handle, buf + offset, encoded.length - offset, writtenPtr, ov);
-        if (ok == 0) {
-          if (_getLastError() != _errorIoPending) break;
-          if (_getOverlappedResult(_handle, ov, writtenPtr, 1) == 0) break;
+        if (_writeFile(_handle, buf + offset, encoded.length - offset, _count, ffi.nullptr) == 0) {
+          destroy();
+          break;
         }
-        final n = writtenPtr.value;
+        final n = _count.value;
         if (n == 0) break;
         offset += n;
       }
     } finally {
-      _dealloc(ov);
-      if (event != 0) _closeHandle(event);
       _dealloc(buf.cast());
-      _dealloc(writtenPtr.cast());
     }
   }
 
@@ -260,10 +213,10 @@ final class _WindowsPipeIpc implements _MpvIpc {
   void destroy() {
     if (_closed) return;
     _closed = true;
-    _cancelIoEx(_handle, ffi.nullptr);
+    _timer.cancel();
     _closeHandle(_handle);
-    _readerIsolate.kill(priority: Isolate.immediate);
-    _receivePort.close();
+    _dealloc(_buffer.cast());
+    _dealloc(_count.cast());
     unawaited(_bytesController.close());
   }
 }
@@ -520,6 +473,29 @@ class BoundedLineSplitter extends StreamTransformerBase<List<int>, String> {
   }
 }
 
+/// A running Windows desktop app may have inherited PATH before WinGet installed mpv.
+String? findMpvExecutable([Map<String, String>? environment]) {
+  if (!Platform.isWindows) return whichCommand('mpv', environment);
+  final env = environment ?? Platform.environment;
+  final onPath = whichCommand('mpv.exe', env);
+  if (onPath != null) return onPath;
+
+  final local = env['LOCALAPPDATA'];
+  final system = env['ProgramFiles'];
+  for (final root in [
+    if (local != null && local.isNotEmpty) p.join(local, 'Microsoft', 'WinGet'),
+    if (system != null && system.isNotEmpty) p.join(system, 'WinGet'),
+  ]) {
+    final link = File(p.join(root, 'Links', 'mpv.exe'));
+    if (link.existsSync()) return link.path;
+    for (final id in ['mpv-player.mpv', 'mpv-player.mpv-CI.MSVC', 'mpv-player.mpv-CI']) {
+      final exe = File(p.join(root, 'Packages', '${id}_Microsoft.Winget.Source_8wekyb3d8bbwe', 'mpv.exe'));
+      if (exe.existsSync()) return exe.path;
+    }
+  }
+  return null;
+}
+
 class MpvRadioPlayer implements RadioPlayer {
   MpvRadioPlayer({
     required this.socketPath,
@@ -674,7 +650,7 @@ class MpvRadioPlayer implements RadioPlayer {
 
   Future<bool> _startInternal() async {
     if (_disposed) return false;
-    final exe = mpvExecutable ?? whichCommand('mpv');
+    final exe = mpvExecutable ?? findMpvExecutable();
     if (exe == null || exe.isEmpty) {
       _emit(
         _snapshot.copyWith(
@@ -1495,7 +1471,7 @@ class MpvRadioPlayer implements RadioPlayer {
 
   bool _usingFfmpegBackend() {
     if (mpvExecutable != null && mpvExecutable!.isNotEmpty) return false;
-    if (whichCommand('mpv') != null) return false;
+    if (findMpvExecutable() != null) return false;
     final ff = ffmpegExecutable ?? whichCommand('ffmpeg');
     return ff != null && ff.isNotEmpty;
   }
