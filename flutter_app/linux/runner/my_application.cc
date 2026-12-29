@@ -528,6 +528,21 @@ static void schedule_hypr_sync(MyApplication* self) {
   }
 }
 
+// Shows and presents an existing main window, re-mapping its FlView child when it was
+// hidden so Wayland re-attaches the Flutter surface and restores keyboard focus.
+static void show_main_window(GtkWindow* window) {
+  const gboolean was_visible = gtk_widget_get_visible(GTK_WIDGET(window));
+  gtk_widget_show(GTK_WIDGET(window));
+  gtk_window_present(window);
+  if (GtkWidget* child = gtk_bin_get_child(GTK_BIN(window))) {
+    if (!was_visible) {
+      gtk_widget_hide(child);
+      gtk_widget_show(child);
+    }
+    gtk_widget_grab_focus(child);
+  }
+}
+
 static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
                            gpointer user_data) {
   g_autoptr(FlMethodResponse) response = nullptr;
@@ -636,8 +651,7 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
           gtk_window_set_default_size(window, 380, 520);
           gtk_window_resize(window, 380, 520);
         }
-        gtk_widget_show(GTK_WIDGET(window));
-        gtk_window_present(window);
+        show_main_window(window);
       } else {
         apply_wayland_app_id(window, is_float ? kWidgetAppId : APPLICATION_ID);
       }
@@ -788,8 +802,7 @@ static void my_application_activate(GApplication* application) {
     return;
   }
   if (existing != nullptr) {
-    gtk_widget_show(GTK_WIDGET(existing));
-    gtk_window_present(existing);
+    show_main_window(existing);
     return;
   }
   GtkWindow* window =
