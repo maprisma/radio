@@ -1886,7 +1886,7 @@ class RadioHomeState extends State<RadioHome> {
             const SizedBox(height: 3),
             UpdateHeaderButton(
               updater: updater,
-              onOpenSettings: () => _openSettingsCategory(null),
+              onOpenSettings: () => _openSettingsCategory('updates'),
               language: currentLanguage,
               compact: !extended,
             ),
@@ -2079,7 +2079,7 @@ class RadioHomeState extends State<RadioHome> {
         if (widget.updater case final updater?)
           UpdateHeaderButton(
             updater: updater,
-            onOpenSettings: () => _openSettingsCategory(null),
+            onOpenSettings: () => _openSettingsCategory('updates'),
             language: currentLanguage,
             compact: true,
           ),
@@ -3513,7 +3513,7 @@ class RadioHomeState extends State<RadioHome> {
                         updater: updater,
                         onOpenSettings: () {
                           _exitSmallView();
-                          _openSettingsCategory(null);
+                          _openSettingsCategory('updates');
                         },
                         language: currentLanguage,
                         compact: true,
