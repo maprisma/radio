@@ -391,6 +391,7 @@ class RadioAppState extends State<RadioApp> with WidgetsBindingObserver {
   }
 
   static String _readInstalledAppVersion({String fallback = '0.10.3'}) {
+    if (Platform.isLinux) return readInstalledAppVersion(fallback: '0.0.0-dev');
     try {
       final exeDir = File(Platform.resolvedExecutable).parent.path;
       final file = File('$exeDir/data/flutter_assets/version.json');
